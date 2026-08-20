@@ -597,3 +597,19 @@ def test_released_plan_is_not_readopted_until_file_changes(tmp_path):
     session.queue("get_option_quotes", _option_quote_payload(bid=1.18, ask=1.24))
     _tick(daemon)
     assert daemon.state == fl.MANAGING                     # changed file may re-adopt
+
+
+def test_average_price_is_per_share_never_premium():
+    # 2026-08-20 first live daemon exit: processed_premium (price x 100) journaled a $0.93 fill
+    # as $93.00 and +$9,185 realized on a -$22 trade. Executions win; premium normalizes.
+    row = {"id": "o1", "state": "filled", "chain_symbol": "SPY", "quantity": "1.00000",
+           "processed_quantity": "1.00000", "price": "0.95000000",
+           "premium": "93.00000000", "processed_premium": "93",
+           "legs": [{"option_id": "opt-x", "side": "sell", "executions": [
+               {"price": "0.93000000", "quantity": "1.00000"}]}]}
+    out = fl._order_row_to_guard(row)
+    assert out["average_price"] == 0.93
+    # No executions -> premium fallback normalizes by 100 x quantity.
+    row2 = {**row, "legs": [{"option_id": "opt-x", "side": "sell"}]}
+    out2 = fl._order_row_to_guard(row2)
+    assert out2["average_price"] == 0.93

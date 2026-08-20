@@ -208,7 +208,23 @@ def _order_row_to_guard(row: Any, account_symbol: str | None = None) -> dict:
         # option_id alone (2026-08-06 collision audit).
         "legs": row.get("legs"),
     }
-    avg = _num(row.get("average_price") or row.get("processed_premium"))
+    # AVERAGE FILL PRICE IS PER-SHARE (2026-08-20, first live daemon exit): the old fallback
+    # read `processed_premium` — PER-CONTRACT dollars (price × 100) — so a $0.93 exit journaled
+    # as $93.00 and realized_pnl +$9,185 on a −$22 trade. Prefer the leg executions' true
+    # per-share prices; a premium fallback must be normalized by 100 × filled quantity.
+    avg = _num(row.get("average_price"))
+    if avg is None:
+        execs = [e for e in (leg.get("executions") or []) if isinstance(e, dict)]
+        prices = [(_num(e.get("price")), _num(e.get("quantity")) or 1.0) for e in execs]
+        prices = [(p, q) for p, q in prices if p is not None]
+        if prices:
+            total_q = sum(q for _, q in prices)
+            avg = round(sum(p * q for p, q in prices) / total_q, 4) if total_q else None
+    if avg is None:
+        prem = _num(row.get("processed_premium") or row.get("premium"))
+        fqty = _num(row.get("processed_quantity") or row.get("quantity")) or 1.0
+        if prem is not None and fqty:
+            avg = round(prem / (100.0 * fqty), 4)
     if avg is not None:
         out["average_price"] = avg
     if row.get("reject_reason") not in (None, ""):
