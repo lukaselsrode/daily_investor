@@ -272,3 +272,21 @@ def test_detached_chain_refuses_to_spawn_under_pytest(monkeypatch):
     monkeypatch.setattr(cd.subprocess, "Popen", lambda *a, **k: spawned.append(a))
     cd._detached_chain([["echo", "poke"]])
     assert spawned == []
+
+
+def test_day_over_parks_the_poke_rail(tmp_path, monkeypatch):
+    # 2026-08-20: 11 pokes fired after the daily loss floor tripped — every one woke the
+    # controller for a day that cannot trade. Floor-hit (or exhausted budget without the a_plus
+    # exception) suppresses pokes; detection/journaling continue.
+    import data.odte_config as oc
+    monkeypatch.setattr(oc, "DAILY_LOSS_FLOOR_DOLLARS", 15.0)
+    det, calls = _detector(tmp_path)
+    _seed_candidate(tmp_path)
+    floor_day = [
+        {"event_type": "order_filled", "trade_id": "t1", "option_id": "o1",
+         "ts": NOW.isoformat()},
+        {"event_type": "order_closed", "trade_id": "t1", "option_id": "o1",
+         "realized_pnl": -32.0, "ts": NOW.isoformat()},
+    ]
+    det.step(_tape(), NOW, events=floor_day)
+    assert calls == []                                     # confirm-ready, but the day is over

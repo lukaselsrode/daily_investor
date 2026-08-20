@@ -246,6 +246,22 @@ class ConfirmDetector:
                 pass
         if (self.base_dir / PAUSE_FILENAME).exists():
             return
+        # DAY-OVER PARK (2026-08-20): 11 pokes fired after the daily loss floor tripped — each
+        # woke the controller for a day that structurally cannot trade. Same math as the rails'
+        # fences.day_over: floor reached, or budget exhausted with no a_plus exception active.
+        if events:
+            try:
+                from data.odte_config import DAILY_LOSS_FLOOR_DOLLARS
+                from data.odte_journal import daily_trade_budget
+                budget = daily_trade_budget(events, now=now)
+                day_net = budget.get("day_net_pnl")
+                floor_hit = (DAILY_LOSS_FLOOR_DOLLARS > 0 and isinstance(day_net, (int, float))
+                             and day_net <= -DAILY_LOSS_FLOOR_DOLLARS)
+                if floor_hit or (budget.get("exhausted")
+                                 and not budget.get("aplus_uncapped_active")):
+                    return
+            except Exception:
+                pass                                       # fail-open: poking is the safe default
         if not self._controller_pokeable():
             return
         self._poke(symbol, direction, kind, payload, now)
