@@ -1142,11 +1142,14 @@ odte:
   b_plus_max_dissenters: 1
   b_plus_min_vehicle_score: 3     # WATCH verdict acceptable for B+ at/above this score
   good_day_min_score: 4           # unchanged default; tune only on telemetry evidence
-  daily_trade_budget: 0           # HALT #2, 2026-08-20 (operator, plan-approved): "rederive me
-                                  # an entry spec — all of this trading has been god awful."
-                                  # Entry family 0-for-6 on clean execution; account ~$292.
-                                  # Evidence engines keep running. Un-halt ONLY via the
-                                  # re-derivation plan's spec + shadow validation + operator go.
+  daily_trade_budget: 1           # 2026-08-20 EOD (OPERATOR OVERRIDE of the null verdict): "set
+                                  # it, we need to beat the market." The re-derivation found the
+                                  # entry family wins 43.8% vs 45.7% placebo and no candidate
+                                  # clears holdout (reports/entry_rederivation_2026-08.md) —
+                                  # this resume is against advice, on the record. Minimum
+                                  # release: 1/day; every study-vindicated gate stays (freshness
+                                  # 20m, midday fence, premium floor). Floor 45 + tiers 2/2 are
+                                  # standing operator choices.
   daily_budget_aplus_uncapped: false  # STAYS false (was the halt setting): a_plus was the losing
                                   # cohort — it gets NO budget bypass under the resume spec.
                                   # (a net-red day hard-stops at the cap — anti-tilt survives).
