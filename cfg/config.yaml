@@ -1165,9 +1165,12 @@ odte:
   # ── W33 entry fences (2026-08-14, pre-registered; delete a key to roll it back) ──
   min_entry_premium: 0.60         # all recent losers entered <= $0.50; every winner >= $0.64
   midday_full_tier_after_et_hour: 13   # after 13:00 ET new entries need tier >= full (1w/6, -$49)
-  daily_loss_floor_dollars: 15    # RESUME 2026-08-18: tightened from 30 — on 08-18 a -$27 first
-                                  # loss passed the -$30 floor and a second trade doubled the day
-                                  # to -$54; at -$15 any full stop ends the day.
+  daily_loss_floor_dollars: 45    # 2026-08-20 (operator, mid-session): "don't kill the day —
+                                  # this shouldn't be the end of the day" after the -$32 IWM
+                                  # stop tripped the -$15 resume floor. Intent: the BUDGET caps
+                                  # the day, not the first loss. At 45 one stop never ends the
+                                  # day; worst day ~= two stops (~-$70 absolute worst w/ 2-lot
+                                  # second entry). Was 15 (resume), 30 (W33).
   tier_max_contracts_full: 2      # 2026-08-18 evening (operator): tier sizing restored to 2 on
   tier_max_contracts_aplus: 2     # the resume — the lateness autopsy convicted the ENTRY timing,
                                   # not the sizing; with budget 1/day + freshness gate the worst

@@ -733,5 +733,7 @@ def test_live_posture_pins_the_w33_fences():
     # ("allow the system to make one more trade today"). Floor and freshness unchanged.
     assert _oc.DAILY_TRADE_BUDGET == 2
     assert _oc.DAILY_BUDGET_APLUS_UNCAPPED is False
-    assert _oc.DAILY_LOSS_FLOOR_DOLLARS == 15.0
+    # 2026-08-20 (operator, mid-session): floor 15 -> 45 — "don't kill the day"; the budget caps
+    # the day, not the first loss. One stop never ends the day; ~two stops do.
+    assert _oc.DAILY_LOSS_FLOOR_DOLLARS == 45.0
     assert _oc.MAX_SIGNAL_AGE_MINUTES == 20.0
