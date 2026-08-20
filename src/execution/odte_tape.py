@@ -87,8 +87,15 @@ def parse_historicals(payload: Any) -> dict[str, list[dict]]:
             v = _num(bar.get("volume"))
             if ts is None or None in (o, h, low, c):
                 continue
-            bars.append({"ts": ts, "open": o, "high": h, "low": low, "close": c,
-                         "volume": v or 0.0, "session": str(bar.get("session") or "")})
+            norm = {"ts": ts, "open": o, "high": h, "low": low, "close": c,
+                    "volume": v or 0.0, "session": str(bar.get("session") or "")}
+            # 2026-08-20 re-derivation plan: interpolated bars are SYNTHESIZED gap-fill (the
+            # server's own words: "carry no new information") — dropping the flag silently would
+            # let fake bars into backtests indistinguishable from real ones. Carried only when
+            # true; live tape behavior unchanged.
+            if bar.get("interpolated") is True:
+                norm["interpolated"] = True
+            bars.append(norm)
         if symbol:
             out[symbol] = bars
     return out

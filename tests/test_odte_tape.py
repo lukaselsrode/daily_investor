@@ -227,3 +227,19 @@ def test_build_tape_fetches_bars_once_per_boundary(tmp_path):
     assert "span" not in args
     assert snap1["SPY"]["above_vwap"] is True and snap2["spy_orb_state"] == "above"
     assert snap1["gap_pct"] == snap2["gap_pct"]
+
+
+def test_parse_historicals_carries_the_interpolated_flag():
+    # 2026-08-20 re-derivation plan: synthesized gap-fill bars must stay distinguishable —
+    # dropping the flag let fake bars into backtests as real ones. Only true is carried.
+    from execution.odte_tape import parse_historicals
+    payload = {"data": {"results": [{"symbol": "SPY", "bars": [
+        {"begins_at": "2026-08-20T13:30:00Z", "open_price": "1", "high_price": "2",
+         "low_price": "0.5", "close_price": "1.5", "volume": 10, "session": "reg",
+         "interpolated": True},
+        {"begins_at": "2026-08-20T13:35:00Z", "open_price": "1", "high_price": "2",
+         "low_price": "0.5", "close_price": "1.6", "volume": 12, "session": "reg"},
+    ]}]}, "guide": ""}
+    bars = parse_historicals(payload)["SPY"]
+    assert bars[0].get("interpolated") is True
+    assert "interpolated" not in bars[1]
