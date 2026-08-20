@@ -731,7 +731,9 @@ def test_live_posture_pins_the_w33_fences():
     # pre-halt posture (budget 2, floor 30) does not return without O2-grade evidence.
     # 2026-08-19 (operator, mid-session): budget 1 -> 2 after the 10:17 QQQ thesis-stop scratch
     # ("allow the system to make one more trade today"). Floor and freshness unchanged.
-    assert _oc.DAILY_TRADE_BUDGET == 2
+    # HALT #2 (2026-08-20, operator + approved re-derivation plan): entry family 0-for-6 on
+    # clean execution — budget 0 until the re-derived spec passes shadow validation.
+    assert _oc.DAILY_TRADE_BUDGET == 0
     assert _oc.DAILY_BUDGET_APLUS_UNCAPPED is False
     # 2026-08-20 (operator, mid-session): floor 15 -> 45 — "don't kill the day"; the budget caps
     # the day, not the first loss. One stop never ends the day; ~two stops do.

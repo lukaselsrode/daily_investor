@@ -1142,10 +1142,11 @@ odte:
   b_plus_max_dissenters: 1
   b_plus_min_vehicle_score: 3     # WATCH verdict acceptable for B+ at/above this score
   good_day_min_score: 4           # unchanged default; tune only on telemetry evidence
-  daily_trade_budget: 2           # 2026-08-19 (operator, mid-session): "allow the system to make
-                                  # one more trade today" after the 10:17 QQQ scratch (thesis
-                                  # stop at 104s, ~$0). Freshness gate + floor unchanged; the
-                                  # resume's 1/day returns only by operator decision.
+  daily_trade_budget: 0           # HALT #2, 2026-08-20 (operator, plan-approved): "rederive me
+                                  # an entry spec — all of this trading has been god awful."
+                                  # Entry family 0-for-6 on clean execution; account ~$292.
+                                  # Evidence engines keep running. Un-halt ONLY via the
+                                  # re-derivation plan's spec + shadow validation + operator go.
   daily_budget_aplus_uncapped: false  # STAYS false (was the halt setting): a_plus was the losing
                                   # cohort — it gets NO budget bypass under the resume spec.
                                   # (a net-red day hard-stops at the cap — anti-tilt survives).
