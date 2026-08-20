@@ -1877,12 +1877,15 @@ def test_live_rails_advertise_the_fences():
 
 
 def test_fences_day_over_folds_floor_and_budget():
-    # A closed trade at -$40 (past any armed floor) plus an exhausted budget both flip day_over.
+    import data.odte_config as _oc
+    # A closed loss just past the LIVE floor flips day_over. (This test hardcoded -$40 and broke
+    # the moment the operator moved the floor to 45 — compute from the constant instead.)
+    past_floor = -(_oc.DAILY_LOSS_FLOOR_DOLLARS + 5.0)
     events = [
         {"event_type": "order_filled", "trade_id": "t1", "option_id": "o1",
          "ts": NOW.isoformat()},
         {"event_type": "order_closed", "trade_id": "t1", "option_id": "o1",
-         "realized_pnl": -40.0, "ts": NOW.isoformat()},
+         "realized_pnl": past_floor, "ts": NOW.isoformat()},
     ]
     r = ls.derive_loop_state(journal_events=events, now=NOW)
     f = r["live_rails"]["fences"]
