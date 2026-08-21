@@ -900,11 +900,16 @@ def test_written_candidate_gets_a_mint_clock_that_does_not_walk(tmp_path):
     assert second.get("created_at") == minted, "mint clock walked forward — the TTL can never fire"
 
     # And the age must be measured from that anchor, not from the refreshed updated_at.
+    # FIXED CLOCK (2026-08-21): this block used wall-clock `minted`, so the session-anchored
+    # clamp (age <= minutes-since-open, correct in production) capped the synthetic 45-minute
+    # anchor whenever the suite ran between 09:30 and ~10:14 ET — a time-of-day-flaky test.
+    # A fixed mid-session timestamp tests the anchor property deterministically.
+    from datetime import datetime, timezone
+    fixed_now = datetime(2026, 7, 10, 19, 0, tzinfo=timezone.utc)   # 15:00 ET, deep in-session
     anchored = dict(second)
-    old = cw._parse_ts(minted) - timedelta(minutes=45)
-    anchored["created_at"] = old.isoformat()
-    anchored["updated_at"] = minted                      # refreshed "just now"
-    age = cw._candidate_age_minutes(anchored, cw._parse_ts(minted))
+    anchored["created_at"] = (fixed_now - timedelta(minutes=45)).isoformat()
+    anchored["updated_at"] = fixed_now.isoformat()       # refreshed "just now"
+    age = cw._candidate_age_minutes(anchored, fixed_now)
     assert age is not None and age >= 44, age
 
 
