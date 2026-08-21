@@ -731,10 +731,10 @@ def test_live_posture_pins_the_w33_fences():
     # pre-halt posture (budget 2, floor 30) does not return without O2-grade evidence.
     # 2026-08-19 (operator, mid-session): budget 1 -> 2 after the 10:17 QQQ thesis-stop scratch
     # ("allow the system to make one more trade today"). Floor and freshness unchanged.
-    # 2026-08-20 EOD OPERATOR OVERRIDE of the re-derivation's null verdict ("set it, we need to
-    # beat the market"): resume at the MINIMUM release, 1/day, against advice, on the record.
-    # Every study-vindicated gate stays live.
-    assert _oc.DAILY_TRADE_BUDGET == 1
+    # FINAL HALT 2026-08-21 (operator-approved rework plan): long side measured below random;
+    # seller side triple-locked (level_2 + cash account + $2k margin minimum). Research rig
+    # posture. Un-halting = a revival trigger from the plan file + operator go.
+    assert _oc.DAILY_TRADE_BUDGET == 0
     assert _oc.DAILY_BUDGET_APLUS_UNCAPPED is False
     # 2026-08-20 (operator, mid-session): floor 15 -> 45 — "don't kill the day"; the budget caps
     # the day, not the first loss. One stop never ends the day; ~two stops do.
