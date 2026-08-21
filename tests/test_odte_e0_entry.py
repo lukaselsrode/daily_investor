@@ -1,0 +1,246 @@
+"""E0-15MIN entry family — mechanism tests (2026-08-21 early-entry study).
+
+Every test monkeypatches the family/window constants it exercises (test philosophy: mechanism
+tests pin behavior, posture tests pin live YAML). The signal RULE itself (3-bar range,
+bar-close confirmation, SPY ref, −0.60 raced stop) is frozen spec — these tests are the drift
+alarm for it.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import data.odte_candidate_watch as cw
+import data.odte_entry_gate as gate
+from data.odte_journal import e0_stop_rule_status
+from execution.odte_tape import e0_signals
+
+UTC = timezone.utc
+# Monday 2026-08-24: bars begin 13:30Z == 09:30 ET.
+OPEN = datetime(2026, 8, 24, 13, 30, tzinfo=UTC)
+
+
+def _bar(i: int, close: float, hi: float | None = None, lo: float | None = None,
+         volume: float = 1000.0, interpolated: bool = False) -> dict:
+    b = {"ts": OPEN + timedelta(minutes=5 * i), "open": close, "close": close,
+         "high": hi if hi is not None else close + 0.05,
+         "low": lo if lo is not None else close - 0.05,
+         "volume": volume, "session": "reg"}
+    if interpolated:
+        b["interpolated"] = True
+    return b
+
+
+def _flat_bars(px: float, n: int) -> list[dict]:
+    return [_bar(i, px) for i in range(n)]
+
+
+class TestE0Signals:
+    def test_first_break_fires_with_spy_ref(self):
+        # QQQ breaks above its 3-bar range on bar 3; SPY/IWM stay inside their ranges.
+        bars = {
+            "SPY": _flat_bars(645.0, 4),
+            "QQQ": [_bar(0, 570.0), _bar(1, 570.1), _bar(2, 569.9), _bar(3, 571.5)],
+            "IWM": _flat_bars(230.0, 4),
+        }
+        now = OPEN + timedelta(minutes=21)          # bar 3 (13:45-13:50Z) completed at :50
+        fires = e0_signals(bars, now)
+        assert set(fires) == {"bullish"}
+        fire = fires["bullish"]
+        assert fire["symbol"] == "QQQ"
+        assert fire["ref"] == 645.0                  # SPY's close of the signal bar, not QQQ's
+        assert fire["fired_at"] == (OPEN + timedelta(minutes=20)).isoformat(timespec="seconds")
+
+    def test_bar_close_discipline_excludes_in_progress_bar(self):
+        # The breaking bar exists but its 5-minute window has NOT closed: no fire yet.
+        bars = {
+            "SPY": _flat_bars(645.0, 4),
+            "QQQ": [_bar(0, 570.0), _bar(1, 570.1), _bar(2, 569.9), _bar(3, 571.5)],
+            "IWM": _flat_bars(230.0, 4),
+        }
+        now = OPEN + timedelta(minutes=17)          # bar 3 began 13:45Z, closes 13:50Z
+        assert e0_signals(bars, now) == {}
+
+    def test_intrabar_poke_through_range_never_fires(self):
+        # Bar 3's LOW pokes under the 3-bar range but the CLOSE is back inside: the study
+        # confirmed on closes, so a wick through the level is not a signal.
+        bars = {
+            "SPY": _flat_bars(645.0, 4),
+            "QQQ": [_bar(0, 570.0, hi=570.2, lo=570.0), _bar(1, 570.1), _bar(2, 570.1),
+                    _bar(3, 570.1, hi=570.15, lo=569.4)],
+            "IWM": _flat_bars(230.0, 4),
+        }
+        now = OPEN + timedelta(minutes=25)
+        assert e0_signals(bars, now) == {}
+
+    def test_one_fire_per_direction_keeps_first(self):
+        bars = {
+            "SPY": [_bar(0, 645.0), _bar(1, 645.0), _bar(2, 645.0), _bar(3, 646.0),
+                    _bar(4, 647.0)],
+            "QQQ": _flat_bars(570.0, 5),
+            "IWM": _flat_bars(230.0, 5),
+        }
+        now = OPEN + timedelta(minutes=30)
+        fires = e0_signals(bars, now)
+        assert fires["bullish"]["bar_ts"] == (OPEN + timedelta(minutes=15)).isoformat(
+            timespec="seconds")                     # bar 3, not the later bar 4
+
+    def test_interpolated_bars_never_fire(self):
+        bars = {
+            "SPY": _flat_bars(645.0, 4),
+            "QQQ": [_bar(0, 570.0), _bar(1, 570.0), _bar(2, 570.0),
+                    _bar(3, 571.5, interpolated=True)],
+            "IWM": _flat_bars(230.0, 4),
+        }
+        now = OPEN + timedelta(minutes=25)
+        assert e0_signals(bars, now) == {}
+
+    def test_short_tape_reads_neutral(self):
+        bars = {"SPY": _flat_bars(645.0, 3), "QQQ": _flat_bars(570.0, 3),
+                "IWM": _flat_bars(230.0, 3)}
+        assert e0_signals(bars, OPEN + timedelta(minutes=20)) == {}
+
+
+def _e0_market(fired_minutes_ago: float, now: datetime, ref: float = 645.30,
+               direction: str = "bullish") -> dict:
+    fired = now - timedelta(minutes=fired_minutes_ago)
+    return {
+        "minutes_to_close": 300.0,
+        "e0": {direction: {"symbol": "QQQ", "direction": direction,
+                           "bar_ts": (fired - timedelta(minutes=5)).isoformat(timespec="seconds"),
+                           "fired_at": fired.isoformat(timespec="seconds"),
+                           "ref": ref}},
+    }
+
+
+class TestE0CandidateWatch:
+    NOW = datetime(2026, 8, 24, 15, 0, tzinfo=UTC)       # 11:00 ET — clear of both day fences
+
+    def _patch(self, monkeypatch, window: float = 10.0):
+        monkeypatch.setattr(cw, "ENTRY_FAMILY", "e0_15min")
+        monkeypatch.setattr(cw, "E0_CONFIRM_WINDOW_MINUTES", window)
+
+    def test_fresh_fire_confirms_spy_at_b_plus_with_raced_stop(self, monkeypatch):
+        self._patch(monkeypatch)
+        market = _e0_market(2.0, self.NOW)
+        out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
+        assert out["decision"] == cw.CONFIRM_ENTRY
+        cand = out["candidate"]
+        assert cand["ticker"] == "SPY"                    # study raced SPY from every fire
+        assert cand["tier"] == "b_plus"                   # narrow rail, never a_plus
+        assert out["checks"]["entry_family"] == "e0_15min"
+        assert out["checks"]["e0_symbol"] == "QQQ"
+        inv = cand["invalidation"]
+        assert inv["underlying_stop"] == round(645.30 - cw.E0_ADVERSE_PTS, 4)
+
+    def test_aged_fire_keeps_watching(self, monkeypatch):
+        self._patch(monkeypatch)
+        market = _e0_market(11.0, self.NOW)               # outside the 10-minute window
+        out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
+        assert out["decision"] != cw.CONFIRM_ENTRY
+        # An aged fire mints no candidate at all — it could never confirm.
+        assert out["candidate"].get("ticker") is None
+
+    def test_bearish_fire_confirms_with_stop_above_ref(self, monkeypatch):
+        self._patch(monkeypatch)
+        market = _e0_market(2.0, self.NOW, direction="bearish")
+        out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
+        assert out["decision"] == cw.CONFIRM_ENTRY
+        assert out["candidate"]["direction"] == "bearish"
+        inv = out["candidate"]["invalidation"]
+        assert inv["underlying_stop"] == round(645.30 + cw.E0_ADVERSE_PTS, 4)
+
+    def test_avoid_day_does_not_veto_e0(self, monkeypatch):
+        # The study corpus had no day filter — its measured edge already includes AVOID days.
+        self._patch(monkeypatch)
+        market = _e0_market(2.0, self.NOW)
+        out = cw.evaluate_candidate_watch(None, market=market,
+                                          day_score={"verdict": "AVOID"}, now=self.NOW)
+        assert out["decision"] == cw.CONFIRM_ENTRY
+        assert out["checks"]["day_verdict"] == "AVOID"    # still journaled honestly
+
+    def test_alignment_family_ignores_e0_fires(self, monkeypatch):
+        monkeypatch.setattr(cw, "ENTRY_FAMILY", "alignment")
+        market = _e0_market(2.0, self.NOW)
+        out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
+        assert out["decision"] != cw.CONFIRM_ENTRY
+        assert "entry_family" not in out["checks"]
+
+
+def _closed(ts: str, pnl: float, trade_id: str) -> dict:
+    return {"event_type": "order_closed", "ts": ts, "trade_id": trade_id,
+            "realized_pnl": pnl}
+
+
+class TestE0StopRule:
+    def test_exhausted_after_bullets_net_red(self):
+        events = [_closed(f"2026-08-2{4 + i}T15:00:00+00:00", -10.0, f"t{i}") for i in range(4)]
+        s = e0_stop_rule_status(events, "2026-08-24", 4)
+        assert s["closed"] == 4 and s["net_pnl"] == -40.0 and s["exhausted"] is True
+
+    def test_net_positive_record_keeps_trading(self):
+        events = ([_closed(f"2026-08-2{4 + i}T15:00:00+00:00", -10.0, f"t{i}") for i in range(3)]
+                  + [_closed("2026-08-27T15:00:00+00:00", 50.0, "t3")])
+        s = e0_stop_rule_status(events, "2026-08-24", 4)
+        assert s["closed"] == 4 and s["exhausted"] is False
+
+    def test_trades_before_armed_date_never_count(self):
+        events = [_closed("2026-08-21T15:00:00+00:00", -50.0, "old"),
+                  _closed("2026-08-24T15:00:00+00:00", -10.0, "t0")]
+        s = e0_stop_rule_status(events, "2026-08-24", 4)
+        assert s["closed"] == 1 and s["net_pnl"] == -10.0
+
+    def test_same_trade_completion_spellings_collapse(self):
+        events = [_closed("2026-08-24T15:00:00+00:00", -10.0, "t0"),
+                  {"event_type": "postmortem", "ts": "2026-08-24T15:05:00+00:00",
+                   "trade_id": "t0", "realized_pnl": -12.0}]
+        s = e0_stop_rule_status(events, "2026-08-24", 4)
+        assert s["closed"] == 1 and s["net_pnl"] == -12.0  # latest record wins
+
+    def test_unarmed_rule_is_inert(self):
+        s = e0_stop_rule_status([_closed("2026-08-24T15:00:00+00:00", -10.0, "t0")], "", 4)
+        assert s["active"] is False and s["exhausted"] is False
+
+
+class TestE0GateFences:
+    NOW = datetime(2026, 8, 28, 15, 0, tzinfo=UTC)
+
+    def _patch(self, monkeypatch):
+        monkeypatch.setattr(gate, "ENTRY_FAMILY", "e0_15min")
+        monkeypatch.setattr(gate, "E0_STOP_RULE_ARMED_AT", "2026-08-24")
+        monkeypatch.setattr(gate, "E0_STOP_RULE_BULLETS", 4)
+
+    def test_stop_rule_vetoes_after_four_net_red(self, monkeypatch):
+        self._patch(monkeypatch)
+        events = [_closed(f"2026-08-2{4 + i}T15:00:00+00:00", -10.0, f"t{i}") for i in range(4)]
+        out = gate.build_entry_gate_decision(
+            candidate={"ticker": "SPY", "direction": "bullish"},
+            journal_events=events, now=self.NOW)
+        assert gate.E0_STOP_RULE_VETO in out["veto_reasons"]
+        assert out["e0_stop_rule"]["exhausted"] is True
+
+    def test_stop_rule_open_while_net_positive(self, monkeypatch):
+        self._patch(monkeypatch)
+        events = ([_closed(f"2026-08-2{4 + i}T15:00:00+00:00", -10.0, f"t{i}") for i in range(3)]
+                  + [_closed("2026-08-27T16:00:00+00:00", 50.0, "t3")])
+        out = gate.build_entry_gate_decision(
+            candidate={"ticker": "SPY", "direction": "bullish"},
+            journal_events=events, now=self.NOW)
+        assert gate.E0_STOP_RULE_VETO not in out["veto_reasons"]
+
+    def test_freshness_uses_e0_fire_clock_not_journal_clock(self, monkeypatch):
+        self._patch(monkeypatch)
+        monkeypatch.setattr(gate, "MAX_SIGNAL_AGE_MINUTES", 20.0)
+        # Journal shows a 40-minute-old same-direction evaluation (would read stale)…
+        stale_eval = {"event_type": "candidate_evaluation", "symbol": "SPY",
+                      "direction": "bullish",
+                      "ts": (self.NOW - timedelta(minutes=40)).isoformat(),
+                      "checks": {"underlying_orb_state": "above"}}
+        # …but the e0 fire itself is 3 minutes old: the fire's own clock must win.
+        decision = {"decision": "CONFIRM_ENTRY",
+                    "checks": {"entry_family": "e0_15min",
+                               "e0_fired_at": (self.NOW - timedelta(minutes=3)).isoformat()}}
+        out = gate.build_entry_gate_decision(
+            candidate={"ticker": "SPY", "direction": "bullish"},
+            candidate_decision=decision, journal_events=[stale_eval], now=self.NOW)
+        assert gate.STALE_SIGNAL_VETO not in out["veto_reasons"]
+        assert out["signal_age_minutes"] == 3.0

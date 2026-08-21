@@ -716,6 +716,9 @@ def _fences_block(budget: dict, events: list[dict] | None = None,
                   now: datetime | None = None) -> dict:
     from data.odte_config import (
         DAILY_LOSS_FLOOR_DOLLARS,
+        E0_STOP_RULE_ARMED_AT,
+        E0_STOP_RULE_BULLETS,
+        ENTRY_FAMILY,
         MAX_SIGNAL_AGE_MINUTES,
         MIDDAY_FULL_TIER_AFTER_ET_HOUR,
         MIN_ENTRY_PREMIUM,
@@ -745,7 +748,17 @@ def _fences_block(budget: dict, events: list[dict] | None = None,
     floor_armed = DAILY_LOSS_FLOOR_DOLLARS > 0
     floor_reached = bool(floor_armed and isinstance(day_net, (int, float))
                          and day_net <= -DAILY_LOSS_FLOOR_DOLLARS)
+    # E0 4-bullet stop rule: advertised so the controller can SEE the remaining bullets and the
+    # cumulative record instead of paying a convert to discover an exhausted rule.
+    e0_stop_rule = None
+    if ENTRY_FAMILY == "e0_15min" and E0_STOP_RULE_ARMED_AT and events is not None:
+        from data.odte_journal import e0_stop_rule_status
+        status = e0_stop_rule_status(events, E0_STOP_RULE_ARMED_AT, E0_STOP_RULE_BULLETS, now=now)
+        e0_stop_rule = {k: status.get(k) for k in
+                        ("armed_at", "bullets", "closed", "net_pnl", "exhausted")}
     return {
+        "entry_family": ENTRY_FAMILY,
+        "e0_stop_rule": e0_stop_rule,
         "min_entry_premium": (MIN_ENTRY_PREMIUM if MIN_ENTRY_PREMIUM > 0 else None),
         "midday_full_tier_after_et_hour": (MIDDAY_FULL_TIER_AFTER_ET_HOUR
                                            if MIDDAY_FULL_TIER_AFTER_ET_HOUR > 0 else None),

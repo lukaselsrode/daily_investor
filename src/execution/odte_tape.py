@@ -27,6 +27,11 @@ from datetime import time as dtime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+# ONE shared E0 implementation (data/odte_e0.py) feeds this tape AND the controller-lane
+# snapshot builder — two producers computing one signal separately is how orb_state vocabulary
+# drifted across 46 rows. Re-exported so execution-side callers keep a single import surface.
+from data.odte_e0 import e0_signals
+
 _ET = ZoneInfo("America/New_York")
 
 TAPE_SYMBOLS = ("SPY", "QQQ", "IWM", "VIXY")   # one historicals call covers all four (cap: 10)
@@ -203,6 +208,12 @@ def compute_tape(bars_by_symbol: dict[str, list[dict]], quotes: dict[str, dict],
             snapshot[f"{key}_orb_state"] = block["orb_state"]
         if symbol == "VIXY" and "change_pct" in block:
             snapshot["vixy_change_pct"] = block["change_pct"]
+
+    # E0-15MIN fires ride the snapshot so candidate-watch (and its daemon-side detector) read the
+    # SAME signal the study raced. Omitted when nothing fired — partial tape reads neutral.
+    fires = e0_signals(bars_by_symbol, now)
+    if fires:
+        snapshot["e0"] = fires
 
     return snapshot, state
 

@@ -38,6 +38,11 @@ def _bool(key: str, default: bool) -> bool:
     return val if isinstance(val, bool) else default
 
 
+def _str(key: str, default: str) -> str:
+    val = _CFG.get(key)
+    return val.strip() if isinstance(val, str) else default
+
+
 def _symbols(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     val = _CFG.get(key)
     if not isinstance(val, (list, tuple)) or not val:
@@ -164,6 +169,25 @@ CONFIRM_POKE_COOLDOWN_SECONDS: float = _num("confirm_poke_cooldown_seconds", 90.
 SHADOW_VALIDATION_ENABLED: bool = _bool("shadow_validation_enabled", False)
 SHADOW_VALIDATION_HOLD_MINUTES: float = _num("shadow_validation_hold_minutes", 45.0)
 SHADOW_VALIDATION_POLL_SECONDS: float = _num("shadow_validation_poll_seconds", 30.0)
+
+# ── Entry family (2026-08-21 early-entry study) ────────────────────────────────
+# "alignment" = the incumbent 3-index confirmation chain. "e0_15min" = first-break entry: the
+# FIRST of SPY/QQQ/IWM to close beyond its 15-minute opening range with VWAP agreement confirms
+# (candidate is always SPY — the study raced SPY from every fire). The study's monotone lateness
+# ladder measured alignment-waiting as the WORST family (holdout 33.3% scalp vs E0's 60.9%);
+# E0 is the only family ever to clear placebo + incumbent + structural breakeven on holdout.
+# The signal RULE itself (symbols, 3-bar range, bar-close confirmation, SPY ref, −0.60 stop
+# geometry) is frozen in execution/odte_tape.py and deliberately NOT tunable here.
+ENTRY_FAMILY: str = _str("entry_family", "alignment")
+# A fire confirms only this many minutes after its signal bar closes — earliness IS the edge, so
+# a fire nobody converted in time parks instead of entering late (the 0-for-7 lateness failure).
+E0_CONFIRM_WINDOW_MINUTES: float = _num("e0_confirm_window_minutes", 10.0)
+# 4-bullet stop rule (operator agreement, 2026-08-21): once armed_at is set, the gate refuses new
+# E0 entries as soon as >= bullets trades have CLOSED since that ET date with cumulative realized
+# net <= 0 — the code-enforced self-halt. A net-positive record keeps trading (earned
+# continuation). Empty armed_at = rule off.
+E0_STOP_RULE_ARMED_AT: str = _str("e0_stop_rule_armed_at", "")
+E0_STOP_RULE_BULLETS: int = _int("e0_stop_rule_bullets", 4)
 
 # ── Watchdog ───────────────────────────────────────────────────────────────────
 WATCHDOG_REALERT_MINUTES: int = _int("watchdog_realert_minutes", 10)

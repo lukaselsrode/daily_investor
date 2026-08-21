@@ -44,6 +44,9 @@ from core.paths import ODTE_REPORT_DIR
 from data.odte_config import (
     B_PLUS_MIN_VEHICLE_SCORE,
     DAILY_LOSS_FLOOR_DOLLARS,
+    E0_STOP_RULE_ARMED_AT,
+    E0_STOP_RULE_BULLETS,
+    ENTRY_FAMILY,
     GREEN_REENTRY_AUTO_ARM,
     GREEN_REENTRY_MIN_BP_MULTIPLE,
     GREEN_REENTRY_REQUIRE_BETTER_TIER,
@@ -90,6 +93,11 @@ DAILY_LOSS_FLOOR_VETO = "daily_loss_floor_reached"
 # than MAX_SIGNAL_AGE_MINUTES; an UNKNOWN age (telemetry hole) never vetoes — fail-open, noted.
 STALE_SIGNAL_VETO = "entry_signal_stale"
 COOLDOWN_VETO = "post_trade_cooldown_active"
+# E0 4-BULLET STOP RULE (2026-08-21 operator agreement): the re-arm on the E0-15MIN family was
+# conditioned on a CODE-enforced self-halt — once >= E0_STOP_RULE_BULLETS trades have closed
+# since the armed_at ET date with cumulative net <= 0, no new entries, no exceptions. A
+# net-positive record at the bullet count keeps trading (earned continuation).
+E0_STOP_RULE_VETO = "e0_stop_rule_exhausted"
 # A+ UNCAPPED (2026-08-06 user policy): an a_plus-tier candidate passes an exhausted daily
 # budget WHILE the day is net-green (budget.aplus_uncapped_active). Everything else about the
 # entry is unchanged — sizing, cooldown, chase band, green re-entry tier bar all still apply.
@@ -644,16 +652,39 @@ def build_entry_gate_decision(trigger: dict | None = None, candidate: dict | Non
                 and day_net <= -DAILY_LOSS_FLOOR_DOLLARS):
             veto_reasons.append(DAILY_LOSS_FLOOR_VETO)
 
+    # E0 4-BULLET STOP RULE: cross-day, journal-derived, tier-blind. Sits beside the daily
+    # fences because it is the same shape of rail — dollars and count, not judgment.
+    e0_stop_rule = None
+    if (ENTRY_FAMILY == "e0_15min" and E0_STOP_RULE_ARMED_AT
+            and journal_events is not None):
+        from data.odte_journal import e0_stop_rule_status
+        e0_stop_rule = e0_stop_rule_status(journal_events, E0_STOP_RULE_ARMED_AT,
+                                           E0_STOP_RULE_BULLETS, now=current_now)
+        if e0_stop_rule.get("exhausted"):
+            veto_reasons.append(E0_STOP_RULE_VETO)
+
     # FRESHNESS GATE (2026-08-18 autopsy, resume spec): the move's age at entry is the strongest
     # win/loss separator in the record — >15 min late went 0-for-7 (-$156), winners entered ~11
     # min in, and a_plus unanimity was lateness in disguise (48-72 min, three climaxes, -$86).
     # NO tier exception, a_plus least of all. Unknown age (no matching evaluation in the
     # lookback) is a telemetry hole, not evidence of staleness: fail OPEN, surfaced in the
     # payload as signal_age_minutes: null.
+    #
+    # E0-15MIN OVERRIDE: an e0 confirm carries its own clock (`checks.e0_fired_at` — the signal
+    # bar's close, tape-true by construction). The journal-derived move clock can pre-date it
+    # (a 30-min ORB break without VWAP agreement anchors evaluations before the e0 fire exists),
+    # and vetoing on that clock would re-create the exact false-stale failure the clock-pollution
+    # fix removed. The fire's own age gates instead — same threshold, truer anchor.
     signal_age = None
     if journal_events is not None and MAX_SIGNAL_AGE_MINUTES > 0:
-        from data.odte_journal import first_signal_age_minutes
-        signal_age = first_signal_age_minutes(journal_events, sym, direction, now=current_now)
+        e0_checks = _dict(candidate_decision.get("checks"))
+        e0_fired = (_parse_ts(e0_checks.get("e0_fired_at"))
+                    if e0_checks.get("entry_family") == "e0_15min" else None)
+        if e0_fired is not None:
+            signal_age = round((current_now - e0_fired).total_seconds() / 60.0, 1)
+        else:
+            from data.odte_journal import first_signal_age_minutes
+            signal_age = first_signal_age_minutes(journal_events, sym, direction, now=current_now)
         if signal_age is not None and signal_age > MAX_SIGNAL_AGE_MINUTES:
             veto_reasons.append(STALE_SIGNAL_VETO)
 
@@ -788,6 +819,8 @@ def build_entry_gate_decision(trigger: dict | None = None, candidate: dict | Non
         "tier": tier,
         "signal_age_minutes": signal_age,
         "max_signal_age_minutes": (MAX_SIGNAL_AGE_MINUTES if MAX_SIGNAL_AGE_MINUTES > 0 else None),
+        "entry_family": ENTRY_FAMILY,
+        "e0_stop_rule": e0_stop_rule,
         "sizing_tier": ("half" if tier == "b_plus" else "full"),
         "daily_trade_budget": budget,
         "places_orders": False,

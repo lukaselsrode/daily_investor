@@ -1,0 +1,126 @@
+"""E0-15MIN first-break entry signal — the ONE shared implementation (2026-08-21).
+
+Both market-snapshot producers emit this signal — the fast-lane tape engine
+(execution/odte_tape.py) and the controller-lane snapshot builder (data/odte_snapshot_build.py).
+Two lanes computing one concept separately is how `orb_state` vocabulary drifted across 46
+recorded rows and how day_score/candidate_watch graded the same tape differently on 2026-08-07;
+this module exists so the two snapshots CANNOT disagree about a fire.
+
+FROZEN SPEC (data/odte/reports/early_entry_study_2026-08-21.md — the study that measured it):
+  * 15-minute opening range per symbol: bars beginning inside [09:30, 09:45) ET, high/low,
+    frozen thereafter. A partial range (fewer than three 5-minute bars) reads neutral.
+  * Fire: the FIRST completed 5-minute bar at/after 09:45 ET where ANY of SPY/QQQ/IWM CLOSES
+    beyond its own range with cumulative-session-VWAP agreement. At most one fire per
+    direction per session; the earliest bar wins; within a bar, symbols scan in E0_SYMBOLS
+    order.
+  * Bar-close confirmation only — an intrabar wick through the level is not a signal.
+  * Interpolated bars are synthesized gap-fill and never fire (nor feed range/VWAP).
+  * `ref` — the raced entry reference — is E0_REF_SYMBOL's close of the signal bar, whichever
+    symbol broke: every study race was measured on SPY. The raced adverse distance
+    (E0_ADVERSE_PTS) hangs off `ref`; the measured 60.9% holdout win rate is conditional on
+    BOTH, so none of these constants are config keys on purpose.
+  * The spec assumes 5-minute bars (E0_BAR_MINUTES); both producers pull `5minute`.
+
+Corpus replay: reproduces the study's 64 entries exactly, plus one 15:55 ET final-bar fire the
+study excluded mechanically (its race needed a following bar) — un-enterable live behind the
+late-day fences, so the TRADEABLE set is identical.
+
+Leaf module: stdlib only, so every producer and test can import it without layering knots.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from datetime import time as dtime
+from zoneinfo import ZoneInfo
+
+_ET = ZoneInfo("America/New_York")
+
+E0_SYMBOLS = ("SPY", "QQQ", "IWM")
+E0_REF_SYMBOL = "SPY"
+E0_RANGE_MINUTES = 15
+E0_BAR_MINUTES = 5
+E0_ADVERSE_PTS = 0.60
+_SESSION_OPEN = dtime(9, 30)
+_RANGE_BARS = E0_RANGE_MINUTES // E0_BAR_MINUTES
+
+
+def _usable(bar: object) -> bool:
+    if not isinstance(bar, dict) or bar.get("interpolated"):
+        return False
+    ts = bar.get("ts")
+    if not isinstance(ts, datetime) or ts.tzinfo is None:
+        return False
+    session = bar.get("session")
+    if session not in (None, "", "reg"):
+        return False
+    return all(isinstance(bar.get(k), (int, float)) for k in ("high", "low", "close"))
+
+
+def e0_signals(bars_by_symbol: dict[str, list[dict]], now: datetime) -> dict[str, dict]:
+    """PURE: the session's first-break fires, at most one per direction —
+    {"bullish"|"bearish": {symbol, direction, bar_ts, fired_at, ref}}, {} when nothing fired.
+
+    Bars are normalized dicts ({ts: tz-aware datetime, high/low/close/volume, optional
+    session/interpolated}); this function owns EVERY filter (session date, RTH open, regular
+    session, interpolated, bar-completed) so producers cannot drift on them. Bars only append
+    within a session, so recomputing each tick always yields the same first fires."""
+    et_now = now.astimezone(_ET)
+    open_dt = datetime.combine(et_now.date(), _SESSION_OPEN, tzinfo=_ET)
+    range_end = open_dt + timedelta(minutes=E0_RANGE_MINUTES)
+    completed_cutoff = now - timedelta(minutes=E0_BAR_MINUTES)
+
+    series: dict[str, list[dict]] = {}
+    for sym in E0_SYMBOLS:
+        rows = [b for b in (bars_by_symbol.get(sym) or []) if _usable(b)
+                and open_dt <= b["ts"].astimezone(_ET)
+                and b["ts"].astimezone(_ET).date() == et_now.date()
+                and b["ts"] <= completed_cutoff]
+        rows.sort(key=lambda b: b["ts"])
+        series[sym] = rows
+
+    orb: dict[str, tuple[float, float]] = {}
+    for sym, rows in series.items():
+        window = [b for b in rows if b["ts"].astimezone(_ET) < range_end]
+        if len(window) < _RANGE_BARS:
+            return {}                       # partial range reads neutral, never approximate
+        orb[sym] = (max(b["high"] for b in window), min(b["low"] for b in window))
+
+    # Cumulative session VWAP per symbol through each of its own bars, keyed by bar ts.
+    vwap_at: dict[str, dict[datetime, float]] = {}
+    for sym, rows in series.items():
+        num = den = 0.0
+        at: dict[datetime, float] = {}
+        for b in rows:
+            vol = float(b.get("volume") or 0.0)
+            num += ((b["high"] + b["low"] + b["close"]) / 3.0) * vol
+            den += vol
+            if den > 0:
+                at[b["ts"]] = num / den
+        vwap_at[sym] = at
+
+    bars_at = {sym: {b["ts"]: b for b in rows} for sym, rows in series.items()}
+    ref_at = bars_at[E0_REF_SYMBOL]
+    scan_ts = sorted(ts for ts in ref_at
+                     if ts.astimezone(_ET) >= range_end)
+
+    fires: dict[str, dict] = {}
+    for ts in scan_ts:
+        for sym in E0_SYMBOLS:
+            bar = bars_at[sym].get(ts)
+            vwap = vwap_at[sym].get(ts)
+            if bar is None or vwap is None:
+                continue
+            hi, lo = orb[sym]
+            direction = ("bullish" if bar["close"] > vwap and bar["close"] > hi
+                         else "bearish" if bar["close"] < vwap and bar["close"] < lo else None)
+            if direction and direction not in fires:
+                fires[direction] = {
+                    "symbol": sym, "direction": direction,
+                    "bar_ts": ts.isoformat(timespec="seconds"),
+                    "fired_at": (ts + timedelta(minutes=E0_BAR_MINUTES)).isoformat(
+                        timespec="seconds"),
+                    "ref": ref_at[ts]["close"],
+                }
+        if len(fires) == 2:
+            break
+    return fires

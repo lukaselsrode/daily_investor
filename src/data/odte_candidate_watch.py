@@ -32,9 +32,16 @@ from data.odte_config import (
     B_PLUS_MAX_DISSENTERS,
     B_PLUS_MIN_CONFIRMATIONS,
     BREADTH_MIN_SCORE,
+    E0_CONFIRM_WINDOW_MINUTES,
+    ENTRY_FAMILY,
     EXECUTABLE_UNIVERSE,
     SCAN_UNIVERSE,
 )
+
+# E0-15MIN raced stop geometry (frozen study spec — see data/odte_e0.py). The measured 60.9%
+# holdout win rate is conditional on this exact adverse distance; a tighter stop (e.g. the
+# 15-min range edge) would stop out trades the race counted as wins.
+from data.odte_e0 import E0_ADVERSE_PTS
 
 SCHEMA_VERSION = 1
 DEFAULT_STATE_DIR = ODTE_DATA_DIR
@@ -203,8 +210,30 @@ def _is_synthetic_scorecard(candidate: dict) -> bool:
             or candidate.get("synthetic_market_scorecard") is True)
 
 
-def _extract_candidate(candidate: dict, market: dict) -> dict:
+def _e0_fire(market: dict, direction: str | None, now: datetime) -> tuple[dict, float | None]:
+    """The snapshot's E0 first-break fire for `direction` (or the EARLIEST fire when direction is
+    None), plus its age in minutes since the signal bar closed. ({}, None) when nothing fired.
+    The fire is authored by execution/odte_tape.e0_signals — this module only reads it."""
+    fires = market.get("e0") if isinstance(market.get("e0"), dict) else {}
+    rows = []
+    for d, fire in fires.items():
+        if not isinstance(fire, dict):
+            continue
+        if direction is not None and str(d).lower() != direction:
+            continue
+        fired = _parse_ts(fire.get("fired_at"))
+        if fired is None:
+            continue
+        rows.append((fired, {**fire, "direction": str(d).lower()}))
+    if not rows:
+        return {}, None
+    fired, fire = min(rows, key=lambda r: r[0])
+    return fire, round((now - fired).total_seconds() / 60.0, 1)
+
+
+def _extract_candidate(candidate: dict, market: dict, now: datetime | None = None) -> dict:
     """Return an explicit candidate or a simple ETF tape candidate from market-only inputs."""
+    now = now or datetime.now(timezone.utc)
     cand = dict(candidate or {})
     sym = _norm_symbol(cand.get("ticker") or cand.get("underlying") or cand.get("symbol"))
     direction = _norm_direction(cand.get("direction") or cand.get("option_type"))
@@ -226,7 +255,18 @@ def _extract_candidate(candidate: dict, market: dict) -> dict:
     # Tape-only ETF lane: choose the strongest visible ETF candidate without social dependency.
     # Iterates only the EXECUTABLE universe so it never manufactures a scan-only (XSP) candidate.
     if market.get("candidate") and isinstance(market.get("candidate"), dict):
-        return _extract_candidate(market["candidate"], market)
+        return _extract_candidate(market["candidate"], market, now)
+    # E0-15MIN family: the tape lane mints from the first-break fire, never from 30-min
+    # alignment — waiting for alignment IS the lateness the family exists to remove. Ticker is
+    # ALWAYS SPY: the study raced SPY from every fire regardless of which index broke; trading
+    # the breaker would be an untested variant. Fires outside the confirm window mint nothing
+    # (a candidate that could never confirm would only anchor the freshness clock and burn
+    # detector cycles).
+    if ENTRY_FAMILY == "e0_15min":
+        fire, age = _e0_fire(market, None, now)
+        if fire and age is not None and 0.0 <= age <= E0_CONFIRM_WINDOW_MINUTES:
+            return {"ticker": "SPY", "direction": fire["direction"], "source": "e0_15min_tape"}
+        return cand
     for etf in EXECUTABLE_UNIVERSE:
         block = _symbol_block(market, etf)
         if not block:
@@ -282,6 +322,22 @@ def _invalidation(market: dict, symbol: str, direction: str) -> dict | None:
     ticks across the line. Returns None when the snapshot carries no opening range, so a missing
     field can never masquerade as a stop at 0.
     """
+    # E0-15MIN carries the RACED stop geometry, not the range edge: the measured 60.9% holdout
+    # win rate is conditional on adverse = E0_ADVERSE_PTS from the signal bar's SPY close. The
+    # 15-min range edge sits tighter than that on most fires, and a tighter stop kills trades
+    # the race counted as wins (dip through the breakout, then run).
+    if ENTRY_FAMILY == "e0_15min":
+        fire = market.get("e0") if isinstance(market.get("e0"), dict) else {}
+        ref = _num(_dict(fire.get(direction)).get("ref"))
+        if ref is None or ref <= 0:
+            return None
+        stop = ref - E0_ADVERSE_PTS if direction == "bullish" else ref + E0_ADVERSE_PTS
+        return {"underlying_stop": round(stop, 4),
+                f"{symbol.lower()}_stop": round(stop, 4),
+                "e0_ref": ref,
+                "basis": ("E0-15MIN raced geometry: thesis dies at the signal bar's SPY close "
+                          f"-/+ {E0_ADVERSE_PTS:g} pts (frozen study spec 2026-08-21); tighter "
+                          "stops invalidate the measured win rate")}
     block = _symbol_block(market, symbol)
     level = _num(block.get("orb_high") if direction == "bullish" else block.get("orb_low"))
     if level is None or level <= 0:
@@ -417,7 +473,7 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
     vehicle_score = _dict(vehicle_score)
     gamma_map = _dict(gamma_map)
     broker = _dict(broker_health)
-    cand = _extract_candidate(_dict(candidate), market)
+    cand = _extract_candidate(_dict(candidate), market, now)
 
     sym = _norm_symbol(cand.get("ticker") or cand.get("underlying") or cand.get("symbol"))
     direction = _norm_direction(cand.get("direction") or cand.get("option_type"))
@@ -451,7 +507,7 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
         # reading the tape, and the expired identity then blocked the tape-only ETF lane for the
         # rest of the session (68 blind ticks). Expiry now closes the OLD cycle and, in the SAME
         # run, lets the live tape manufacture a FRESH candidate (new identity, new clock).
-        fresh = _extract_candidate({}, market)
+        fresh = _extract_candidate({}, market, now)
         if fresh.get("ticker") and _norm_direction(fresh.get("direction")):
             fresh.setdefault("created_at", now.isoformat(timespec="seconds"))
             payload = evaluate_candidate_watch(
@@ -498,7 +554,11 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
 
     day = _day_verdict(market, day_score)
     checks["day_verdict"] = day or None
-    if day == "AVOID":
+    # E0-15MIN trades through AVOID by design: the study corpus had no day filter, so its measured
+    # edge already INCLUDES whatever days day_score would have vetoed — adding the filter here
+    # would be untested spec drift (the clock-pollution lesson: literal extra rules veto winners).
+    # The verdict still journals above for the forward record.
+    if day == "AVOID" and ENTRY_FAMILY != "e0_15min":
         reasons.append("day_score=AVOID")
         return _payload(DEGRADED_NO_TRADE, cand, reasons, checks, now)
 
@@ -532,7 +592,27 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
     if breadth.vol_divergence(market):
         checks["vixy_divergence"] = True
 
-    if direction == "bullish":
+    if ENTRY_FAMILY == "e0_15min":
+        # E0-15MIN confirm: the snapshot's first-break fire for this direction, inside the
+        # confirm window, on the SPY candidate the mint lane produced. No breadth, no VIXY, no
+        # 30-min ORB — each of those is a later confirmation the lateness ladder measured as
+        # edge-destroying (holdout: E0 60.9% scalp vs 3-of-3 alignment 33.3%). They all still
+        # journal in `checks` above for the forward record. No tape invalidation either: the
+        # study raced every fire; the window is the only expiry.
+        fire, fire_age = _e0_fire(market, direction, now)
+        checks["entry_family"] = "e0_15min"
+        if fire:
+            checks["e0_symbol"] = fire.get("symbol")
+            checks["e0_fired_at"] = fire.get("fired_at")
+            checks["e0_ref"] = fire.get("ref")
+            checks["e0_signal_age_minutes"] = fire_age
+        invalidated = False
+        confirmed = (sym == "SPY" and bool(fire) and fire_age is not None
+                     and 0.0 <= fire_age <= E0_CONFIRM_WINDOW_MINUTES)
+        if fire and not confirmed and fire_age is not None and fire_age > E0_CONFIRM_WINDOW_MINUTES:
+            reasons.append(f"e0 fire aged out ({fire_age:.1f}m > {E0_CONFIRM_WINDOW_MINUTES:g}m "
+                           "confirm window) — entering late is the measured failure mode")
+    elif direction == "bullish":
         invalidated = underlying_above is False or underlying_orb == "below"
         confirmed = (underlying_above is True and underlying_orb == "above"
                      and breadth_score >= BREADTH_MIN_SCORE and _vixy_weak(market))
@@ -572,6 +652,12 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
     tier = ("a_plus" if a_plus
             else "b_plus" if (b_plus and (day == "CHOP" or half_derived))
             else "full")
+    if ENTRY_FAMILY == "e0_15min":
+        # Narrow rail by construction: a first break is the THINNEST evidence the chain accepts,
+        # so it always takes b_plus sizing (half debit fraction, DEFAULT_MAX_CONTRACTS ceiling)
+        # and can never reach the a_plus budget exemption. Routing weaker evidence to a narrower
+        # rail is the one direction that is always safe.
+        a_plus, b_plus, tier = False, True, "b_plus"
     # JOURNALED tier is None until confirmation (2026-08-18): the ladder's else-branch reads
     # "full" for an UNCONFIRMED candidate — zero evidence — and scan events journaling that
     # misled analytics and a live investigation. The internal `tier` variable keeps the ladder

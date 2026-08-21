@@ -53,7 +53,7 @@ OPENING_RANGE_MINUTES = 30
 ORB_ABOVE, ORB_BELOW, ORB_INSIDE = "above", "below", "inside"
 CANONICAL_ORB_STATES = (ORB_ABOVE, ORB_BELOW, ORB_INSIDE)
 
-_TS_KEYS = ("begins_at", "timestamp", "time", "t", "date", "datetime")
+_TS_KEYS = ("begins_at", "ts", "timestamp", "time", "t", "date", "datetime")
 _OPEN_KEYS = ("open_price", "open", "o")
 _HIGH_KEYS = ("high_price", "high", "h")
 _LOW_KEYS = ("low_price", "low", "l")
@@ -120,8 +120,15 @@ def normalize_bar(bar: Any) -> dict | None:
         return None
     if h is None or low is None or c is None:
         return None
-    return {"ts": ts, "open": o, "high": h, "low": low, "close": c,
-            "volume": v if v is not None else 0.0}
+    out = {"ts": ts, "open": o, "high": h, "low": low, "close": c,
+           "volume": v if v is not None else 0.0}
+    # Interpolated bars are server-synthesized gap-fill ("carry no new information") — the flag
+    # must survive normalization or fake bars become indistinguishable from real ones downstream
+    # (the E0 signal refuses to fire on them; the 2026-08-20 re-derivation carried them the same
+    # way in the tape engine). Carried only when true, so existing consumers see no new key.
+    if isinstance(bar, dict) and bar.get("interpolated") is True:
+        out["interpolated"] = True
+    return out
 
 
 def session_bars(bars: Iterable[Any], *, session_date=None) -> list[dict]:
@@ -306,6 +313,19 @@ def build_market_snapshot(bars_by_symbol: dict, last_by_symbol: dict, *,
     spot = _num((last_by_symbol or {}).get(spot_symbol))
     if spot is not None:
         out["spot"] = spot
+
+    # E0-15MIN fires: the SAME shared implementation the fast-lane tape emits
+    # (data/odte_e0.e0_signals), so the controller snapshot and the daemon tape cannot disagree
+    # about a fire. session_bars re-normalizes; e0_signals owns every filter beyond that.
+    from data.odte_e0 import E0_SYMBOLS, e0_signals
+    by_upper = {str(sym).upper(): bars for sym, bars in (bars_by_symbol or {}).items()}
+    if all(by_upper.get(sym) for sym in E0_SYMBOLS):
+        fires = e0_signals(
+            {sym: session_bars(by_upper.get(sym), session_date=session_date)
+             for sym in E0_SYMBOLS}, now)
+        if fires:
+            out["e0"] = fires
+
     if extra:
         out.update(extra)
     return out

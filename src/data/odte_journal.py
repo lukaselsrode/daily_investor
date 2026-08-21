@@ -380,6 +380,43 @@ def green_day_preservation(events: list[dict] | None, active_trade: dict | None 
             "completed_trades": all_rows}
 
 
+def e0_stop_rule_status(events: list[dict] | None, armed_at: str, bullets: int,
+                        now: datetime | None = None) -> dict:
+    """PURE: the E0-15MIN 4-bullet stop rule (operator agreement 2026-08-21). Counts completed
+    trades whose completion falls on/after the `armed_at` ET date and sums their realized P/L —
+    the same per-trade completion dedupe `green_day_preservation` uses (latest same-trade record
+    wins; ingested copies never count). `exhausted` goes True once >= `bullets` trades have
+    closed with cumulative net <= 0: the code-enforced self-halt the re-arm was conditioned on.
+    A net-positive record at the bullet count keeps trading — earned continuation."""
+    armed = str(armed_at or "").strip()
+    if not armed:
+        return {"active": False, "armed_at": None, "bullets": int(bullets),
+                "closed": 0, "net_pnl": 0.0, "exhausted": False}
+    realized_by_trade: dict[str, dict] = {}
+    for i, e in enumerate(events or []):
+        if not isinstance(e, dict) or e.get("event_type") not in _COMPLETED_EVENTS:
+            continue
+        if str(e.get("source") or "").startswith("ingest:"):
+            continue
+        closed_date = _et_date(e.get("ts"))
+        if closed_date is None or closed_date < armed:
+            continue
+        pnl = _realized(e)
+        if pnl is None:
+            continue
+        key = str(e.get("trade_id") or f"event#{e.get('seq', i)}")
+        row = {"trade_id": e.get("trade_id"), "realized_pnl": pnl, "closed_ts": e.get("ts")}
+        prev = realized_by_trade.get(key)
+        if prev is None or str(row.get("closed_ts") or "") >= str(prev.get("closed_ts") or ""):
+            realized_by_trade[key] = row
+    rows = sorted(realized_by_trade.values(), key=lambda r: str(r.get("closed_ts") or ""))
+    net = round(sum(r["realized_pnl"] for r in rows), 4)
+    return {"active": True, "armed_at": armed, "bullets": int(bullets),
+            "closed": len(rows), "net_pnl": net,
+            "exhausted": len(rows) >= int(bullets) and net <= 0,
+            "trades": rows}
+
+
 def execution_safety_lockout(events: list[dict] | None, now: datetime | None = None) -> dict:
     """PURE: has an `execution_safety_incident` been journaled for the current ET day?
 

@@ -219,7 +219,19 @@ class ConfirmDetector:
         from data.odte_config import MAX_SIGNAL_AGE_MINUTES
         if MAX_SIGNAL_AGE_MINUTES > 0:
             age_min = None
-            if events:
+            # E0-15MIN confirms carry their own tape-true clock (`checks.e0_fired_at` — the
+            # signal bar's close). The journal move clock can pre-date the fire (a 30-min ORB
+            # break without VWAP agreement anchors earlier evaluations), and parking on that
+            # clock would silently kill fresh first-break pokes — the gate uses the fire's own
+            # age (same override), so the two lanes still cannot disagree.
+            checks = payload.get("checks") if isinstance(payload.get("checks"), dict) else {}
+            if checks.get("entry_family") == "e0_15min" and checks.get("e0_fired_at"):
+                try:
+                    fired = datetime.fromisoformat(str(checks["e0_fired_at"]))
+                    age_min = (now - fired).total_seconds() / 60.0
+                except (ValueError, TypeError):
+                    age_min = None
+            if age_min is None and events:
                 from data.odte_journal import first_signal_age_minutes
                 age_min = first_signal_age_minutes(events, symbol, direction, now=now)
             if age_min is None and move.get("first_seen"):
