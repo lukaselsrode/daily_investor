@@ -66,6 +66,10 @@ KEEP_DIRS: frozenset[str] = frozenset({
     # 2026-08-18 halt: freshness-spec validation data (would-be entries + quote paths) — the
     # evidence the un-halt decision consumes; a sweep here erases the resume case.
     "shadow_validation",
+    # 2026-08-21: the 8-week backfilled bars corpus behind the entry re-derivation — the
+    # 2026-08-20 EOD sweep archived all 39 days the night they were created (recovered from
+    # the archive next morning). Long-lived research data, not per-tick exhaust.
+    "bars_history",
 })
 
 # Scrape snapshot kinds (data/odte/scrape/<kind>_text_YYYY_MM_DD_HH_MM.txt + stable pointer).

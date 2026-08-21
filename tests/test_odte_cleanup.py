@@ -76,7 +76,9 @@ def test_keep_list_covers_the_loop_state_contract():
         assert name in cl.KEEP_FILES, name
     for d in ("days", "reports", "scrape", "swarm", "precompute", "archive",
               # 2026-08-18: freshness-spec validation evidence
-              "shadow_validation"):
+              "shadow_validation",
+              # 2026-08-21: the re-derivation bars corpus — swept the night it was created
+              "bars_history"):
         assert d in cl.KEEP_DIRS, d
 
 
