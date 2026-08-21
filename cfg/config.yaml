@@ -1142,15 +1142,22 @@ odte:
   b_plus_max_dissenters: 1
   b_plus_min_vehicle_score: 3     # WATCH verdict acceptable for B+ at/above this score
   good_day_min_score: 4           # unchanged default; tune only on telemetry evidence
-  daily_trade_budget: 0           # FINAL HALT 2026-08-21 (operator-approved rework plan): the
-                                  # long-premium family is measured below random AND the only
-                                  # viable rework (fade-side credit spreads) is triple-locked
-                                  # for this account (option_level_2 + CASH account + $2k FINRA
-                                  # margin minimum vs $242). Lane = research rig: bars archive +
-                                  # harness keep accruing. Revival triggers in the plan file:
-                                  # $2k+margin+L3 (seller build) or a >=55% sustained cohort
-                                  # over >=4 weeks (long side). Stop-rule ledger closed at
-                                  # 1-of-5, -$50.
+  daily_trade_budget: 1           # E0 RE-ARM 2026-08-21 evening (operator GO "do it" on the
+                                  # early-entry study): the halt's long-side revival trigger is
+                                  # exercised early on a QUALIFIED pass — E0-15MIN first-break
+                                  # is the only family ever to clear placebo + incumbent + the
+                                  # structural breakeven on holdout (60.9% scalp / 64 entries;
+                                  # data/odte/reports/early_entry_study_2026-08-21.md). Bounded
+                                  # by the 4-bullet stop rule below; the 2026-08-21 FINAL-HALT
+                                  # rationale (seller side triple-locked) is unchanged and its
+                                  # $2k+margin+L3 trigger still stands.
+  # ── E0-15MIN entry family (2026-08-21 study; armed for 2026-08-24 open) ──
+  # The signal RULE (15-min range, first-break on bar close + VWAP, SPY ref, -0.60 raced stop)
+  # is FROZEN in src/data/odte_e0.py and deliberately not tunable here.
+  entry_family: e0_15min          # 'alignment' restores the incumbent 3-index chain
+  e0_confirm_window_minutes: 10   # a fire older than this parks — lateness is the failure mode
+  e0_stop_rule_armed_at: "2026-08-24"  # 4-bullet self-halt clock starts Monday's open
+  e0_stop_rule_bullets: 4         # gate refuses once 4 closed since armed_at at net <= 0
   daily_budget_aplus_uncapped: false  # STAYS false (was the halt setting): a_plus was the losing
                                   # cohort — it gets NO budget bypass under the resume spec.
                                   # (a net-red day hard-stops at the cap — anti-tilt survives).

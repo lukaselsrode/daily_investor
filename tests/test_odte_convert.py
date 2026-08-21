@@ -731,11 +731,19 @@ def test_live_posture_pins_the_w33_fences():
     # pre-halt posture (budget 2, floor 30) does not return without O2-grade evidence.
     # 2026-08-19 (operator, mid-session): budget 1 -> 2 after the 10:17 QQQ thesis-stop scratch
     # ("allow the system to make one more trade today"). Floor and freshness unchanged.
-    # FINAL HALT 2026-08-21 (operator-approved rework plan): long side measured below random;
-    # seller side triple-locked (level_2 + cash account + $2k margin minimum). Research rig
-    # posture. Un-halting = a revival trigger from the plan file + operator go.
-    assert _oc.DAILY_TRADE_BUDGET == 0
+    # E0 RE-ARM 2026-08-21 evening (operator GO "do it"): the FINAL HALT's long-side revival
+    # trigger exercised early on the early-entry study's qualified pass — E0-15MIN first-break
+    # is the only family ever to clear placebo + incumbent + structural breakeven on holdout.
+    # Budget 1/day, bounded by the 4-bullet stop rule pinned below; the seller-side triple lock
+    # and its $2k+margin+L3 trigger are unchanged.
+    assert _oc.DAILY_TRADE_BUDGET == 1
     assert _oc.DAILY_BUDGET_APLUS_UNCAPPED is False
+    # E0-15MIN family posture (armed for the 2026-08-24 open): the entry rule lives in
+    # data/odte_e0.py (frozen spec, not config); these pins are the ARM itself.
+    assert _oc.ENTRY_FAMILY == "e0_15min"
+    assert _oc.E0_CONFIRM_WINDOW_MINUTES == 10.0
+    assert _oc.E0_STOP_RULE_ARMED_AT == "2026-08-24"
+    assert _oc.E0_STOP_RULE_BULLETS == 4
     # 2026-08-20 (operator, mid-session): floor 15 -> 45 — "don't kill the day"; the budget caps
     # the day, not the first loss. One stop never ends the day; ~two stops do.
     assert _oc.DAILY_LOSS_FLOOR_DOLLARS == 45.0

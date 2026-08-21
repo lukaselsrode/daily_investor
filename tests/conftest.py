@@ -161,3 +161,13 @@ def pre_halt_trade_budget(request, monkeypatch):
     import data.odte_config as _oc
     monkeypatch.setattr(_oc, "DAILY_TRADE_BUDGET", 2)
     monkeypatch.setattr(_oc, "DAILY_BUDGET_APLUS_UNCAPPED", True)
+    # E0 RE-ARM (2026-08-21): cfg sets entry_family: e0_15min. Mechanism tests across the suite
+    # exercise the alignment confirmation chain and were written against it; restore it at the
+    # SOURCE every consumer imports from. E0 mechanism tests (test_odte_e0_entry.py) opt in by
+    # monkeypatching the family to e0_15min themselves; the arm itself is pinned by the
+    # halt_posture tests, which see the live value.
+    import data.odte_candidate_watch as _cw
+    import data.odte_entry_gate as _eg
+    monkeypatch.setattr(_oc, "ENTRY_FAMILY", "alignment")
+    monkeypatch.setattr(_cw, "ENTRY_FAMILY", "alignment")
+    monkeypatch.setattr(_eg, "ENTRY_FAMILY", "alignment")
