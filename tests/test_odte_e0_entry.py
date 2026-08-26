@@ -100,6 +100,9 @@ class TestE0Signals:
         assert e0_signals(bars, OPEN + timedelta(minutes=20)) == {}
 
 
+REFS = {"SPY": 645.30, "QQQ": 570.10, "IWM": 230.00}
+
+
 def _e0_market(fired_minutes_ago: float, now: datetime, ref: float = 645.30,
                direction: str = "bullish") -> dict:
     fired = now - timedelta(minutes=fired_minutes_ago)
@@ -108,7 +111,7 @@ def _e0_market(fired_minutes_ago: float, now: datetime, ref: float = 645.30,
         "e0": {direction: {"symbol": "QQQ", "direction": direction,
                            "bar_ts": (fired - timedelta(minutes=5)).isoformat(timespec="seconds"),
                            "fired_at": fired.isoformat(timespec="seconds"),
-                           "ref": ref}},
+                           "ref": ref, "refs": dict(REFS)}},
     }
 
 
@@ -119,18 +122,23 @@ class TestE0CandidateWatch:
         monkeypatch.setattr(cw, "ENTRY_FAMILY", "e0_15min")
         monkeypatch.setattr(cw, "E0_CONFIRM_WINDOW_MINUTES", window)
 
-    def test_fresh_fire_confirms_spy_at_b_plus_with_raced_stop(self, monkeypatch):
+    def test_fresh_fire_confirms_affordable_vehicle_with_translated_stop(self, monkeypatch):
         self._patch(monkeypatch)
         market = _e0_market(2.0, self.NOW)
         out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
         assert out["decision"] == cw.CONFIRM_ENTRY
         cand = out["candidate"]
-        assert cand["ticker"] == "SPY"                    # study raced SPY from every fire
+        # 2026-08-26 affordability autopsy: the vehicle is the first affordable index, not SPY —
+        # three fresh SPY-pinned confirms in a row died in convert's budget_check.
+        assert cand["ticker"] == "IWM"
         assert cand["tier"] == "b_plus"                   # narrow rail, never a_plus
         assert out["checks"]["entry_family"] == "e0_15min"
         assert out["checks"]["e0_symbol"] == "QQQ"
         inv = cand["invalidation"]
-        assert inv["underlying_stop"] == round(645.30 - cw.E0_ADVERSE_PTS, 4)
+        # Raced SPY geometry, percentage-translated into IWM's frame.
+        expected = round(230.00 * (1.0 - cw.E0_ADVERSE_PTS / 645.30), 4)
+        assert inv["underlying_stop"] == expected
+        assert inv["iwm_stop"] == expected
 
     def test_aged_fire_keeps_watching(self, monkeypatch):
         self._patch(monkeypatch)
@@ -147,7 +155,7 @@ class TestE0CandidateWatch:
         assert out["decision"] == cw.CONFIRM_ENTRY
         assert out["candidate"]["direction"] == "bearish"
         inv = out["candidate"]["invalidation"]
-        assert inv["underlying_stop"] == round(645.30 + cw.E0_ADVERSE_PTS, 4)
+        assert inv["underlying_stop"] == round(230.00 * (1.0 + cw.E0_ADVERSE_PTS / 645.30), 4)
 
     def test_avoid_day_does_not_veto_e0(self, monkeypatch):
         # The study corpus had no day filter — its measured edge already includes AVOID days.
@@ -164,6 +172,28 @@ class TestE0CandidateWatch:
         out = cw.evaluate_candidate_watch(None, market=market, now=self.NOW)
         assert out["decision"] != cw.CONFIRM_ENTRY
         assert "entry_family" not in out["checks"]
+
+
+class TestE0VehicleStop:
+    def test_spy_vehicle_reduces_to_flat_points(self):
+        from data.odte_e0 import E0_ADVERSE_PTS, e0_vehicle_stop
+        fire = {"direction": "bullish", "ref": 645.30, "refs": dict(REFS)}
+        assert e0_vehicle_stop(fire, "SPY") == round(645.30 - E0_ADVERSE_PTS, 4)
+
+    def test_iwm_vehicle_preserves_percentage(self):
+        from data.odte_e0 import E0_ADVERSE_PTS, e0_vehicle_stop
+        fire = {"direction": "bearish", "ref": 645.30, "refs": dict(REFS)}
+        stop = e0_vehicle_stop(fire, "IWM")
+        assert stop == round(230.00 * (1.0 + E0_ADVERSE_PTS / 645.30), 4)
+        # Same percentage adverse move in both frames (tolerance = the 4-dp rounding of stop).
+        assert abs((stop / 230.00 - 1.0) - (E0_ADVERSE_PTS / 645.30)) < 1e-6
+
+    def test_missing_vehicle_ref_returns_none(self):
+        from data.odte_e0 import e0_vehicle_stop
+        fire = {"direction": "bullish", "ref": 645.30, "refs": {"SPY": 645.30}}
+        assert e0_vehicle_stop(fire, "IWM") is None
+        # SPY itself still works off the flat ref when refs are absent entirely.
+        assert e0_vehicle_stop({"direction": "bullish", "ref": 645.30}, "SPY") is not None
 
 
 def _closed(ts: str, pnl: float, trade_id: str) -> dict:

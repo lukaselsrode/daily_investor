@@ -41,7 +41,7 @@ from data.odte_config import (
 # E0-15MIN raced stop geometry (frozen study spec — see data/odte_e0.py). The measured 60.9%
 # holdout win rate is conditional on this exact adverse distance; a tighter stop (e.g. the
 # 15-min range edge) would stop out trades the race counted as wins.
-from data.odte_e0 import E0_ADVERSE_PTS
+from data.odte_e0 import E0_ADVERSE_PTS, E0_VEHICLE_PREFERENCE, e0_vehicle_stop
 
 SCHEMA_VERSION = 1
 DEFAULT_STATE_DIR = ODTE_DATA_DIR
@@ -257,15 +257,20 @@ def _extract_candidate(candidate: dict, market: dict, now: datetime | None = Non
     if market.get("candidate") and isinstance(market.get("candidate"), dict):
         return _extract_candidate(market["candidate"], market, now)
     # E0-15MIN family: the tape lane mints from the first-break fire, never from 30-min
-    # alignment — waiting for alignment IS the lateness the family exists to remove. Ticker is
-    # ALWAYS SPY: the study raced SPY from every fire regardless of which index broke; trading
-    # the breaker would be an untested variant. Fires outside the confirm window mint nothing
-    # (a candidate that could never confirm would only anchor the freshness clock and burn
-    # detector cycles).
+    # alignment — waiting for alignment IS the lateness the family exists to remove. The VEHICLE
+    # is the first affordable index (E0_VEHICLE_PREFERENCE — 2026-08-26 autopsy: three fresh
+    # SPY-pinned confirms in a row died in convert's budget_check because near-money SPY 0DTE
+    # cannot fit 0.30 x $242 BP); the signal and race stay SPY-referenced, the stop translates
+    # into the vehicle's frame (odte_e0.e0_vehicle_stop). Fires outside the confirm window mint
+    # nothing (a candidate that could never confirm would only anchor the freshness clock and
+    # burn detector cycles).
     if ENTRY_FAMILY == "e0_15min":
         fire, age = _e0_fire(market, None, now)
         if fire and age is not None and 0.0 <= age <= E0_CONFIRM_WINDOW_MINUTES:
-            return {"ticker": "SPY", "direction": fire["direction"], "source": "e0_15min_tape"}
+            vehicle = next((s for s in E0_VEHICLE_PREFERENCE if s in EXECUTABLE_UNIVERSE),
+                           "SPY")
+            return {"ticker": vehicle, "direction": fire["direction"],
+                    "source": "e0_15min_tape"}
         return cand
     for etf in EXECUTABLE_UNIVERSE:
         block = _symbol_block(market, etf)
@@ -327,17 +332,20 @@ def _invalidation(market: dict, symbol: str, direction: str) -> dict | None:
     # 15-min range edge sits tighter than that on most fires, and a tighter stop kills trades
     # the race counted as wins (dip through the breakout, then run).
     if ENTRY_FAMILY == "e0_15min":
-        fire = market.get("e0") if isinstance(market.get("e0"), dict) else {}
-        ref = _num(_dict(fire.get(direction)).get("ref"))
-        if ref is None or ref <= 0:
+        fires = market.get("e0") if isinstance(market.get("e0"), dict) else {}
+        fire = _dict(fires.get(direction))
+        stop = e0_vehicle_stop(fire, symbol)
+        if stop is None or stop <= 0:
             return None
-        stop = ref - E0_ADVERSE_PTS if direction == "bullish" else ref + E0_ADVERSE_PTS
-        return {"underlying_stop": round(stop, 4),
-                f"{symbol.lower()}_stop": round(stop, 4),
-                "e0_ref": ref,
-                "basis": ("E0-15MIN raced geometry: thesis dies at the signal bar's SPY close "
-                          f"-/+ {E0_ADVERSE_PTS:g} pts (frozen study spec 2026-08-21); tighter "
-                          "stops invalidate the measured win rate")}
+        refs = fire.get("refs") if isinstance(fire.get("refs"), dict) else {}
+        return {"underlying_stop": stop,
+                f"{symbol.lower()}_stop": stop,
+                "e0_ref": _num(fire.get("ref")),
+                "e0_vehicle_ref": _num(refs.get(symbol)) or _num(fire.get("ref")),
+                "basis": ("E0-15MIN raced geometry translated into the vehicle's frame: the "
+                          f"same percentage move as SPY -/+ {E0_ADVERSE_PTS:g} pts from the "
+                          "signal bar (frozen study spec 2026-08-21); tighter stops invalidate "
+                          "the measured win rate")}
     block = _symbol_block(market, symbol)
     level = _num(block.get("orb_high") if direction == "bullish" else block.get("orb_low"))
     if level is None or level <= 0:
@@ -607,7 +615,7 @@ def evaluate_candidate_watch(candidate: dict | None = None, *, market: dict | No
             checks["e0_ref"] = fire.get("ref")
             checks["e0_signal_age_minutes"] = fire_age
         invalidated = False
-        confirmed = (sym == "SPY" and bool(fire) and fire_age is not None
+        confirmed = (sym in E0_VEHICLE_PREFERENCE and bool(fire) and fire_age is not None
                      and 0.0 <= fire_age <= E0_CONFIRM_WINDOW_MINUTES)
         if fire and not confirmed and fire_age is not None and fire_age > E0_CONFIRM_WINDOW_MINUTES:
             reasons.append(f"e0 fire aged out ({fire_age:.1f}m > {E0_CONFIRM_WINDOW_MINUTES:g}m "

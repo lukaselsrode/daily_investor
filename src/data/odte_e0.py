@@ -120,7 +120,52 @@ def e0_signals(bars_by_symbol: dict[str, list[dict]], now: datetime) -> dict[str
                     "fired_at": (ts + timedelta(minutes=E0_BAR_MINUTES)).isoformat(
                         timespec="seconds"),
                     "ref": ref_at[ts]["close"],
+                    # Every index's close at the signal bar: the raced stop geometry translates
+                    # into whichever VEHICLE converts (percentage-preserving — see
+                    # e0_vehicle_stop), so an affordable IWM/QQQ contract carries a frame-true
+                    # stop instead of a SPY-points level pasted onto the wrong chart.
+                    "refs": {s: bars_at[s][ts]["close"] for s in E0_SYMBOLS
+                             if ts in bars_at[s]},
                 }
         if len(fires) == 2:
             break
     return fires
+
+
+# Vehicle preference for CONVERTING an E0 fire (2026-08-26 affordability autopsy). The signal is
+# index-wide — the study raced SPY POINTS — but the traded contract need not be SPY: at $242
+# buying power the b_plus rail caps the debit at ~$73 while morning near-money SPY 0DTE asks run
+# $0.75-2.50, so Mon/Tue's perfectly-fresh confirms died in convert's budget_check by DOLLARS
+# ($76 and $112 vs a $72.66 cap) and Wednesday could only buy the $0.60 wing the premium fence
+# exists to discourage. Cheapest underlying first: IWM (~$230) near-money asks sit inside the
+# [premium floor, tier cap] band; SPY stays last, not banned — the order re-sorts itself when
+# the account grows. The incumbent alignment lane always traded the affordable leader; this
+# restores that property as CODE (the vehicle scorer's "rotate toward" advice is a positive
+# instruction the controller demonstrably does not follow).
+E0_VEHICLE_PREFERENCE = ("IWM", "QQQ", "SPY")
+
+
+def e0_vehicle_stop(fire: dict, vehicle: str) -> float | None:
+    """The raced stop translated into `vehicle`'s own price frame, percentage-preserving.
+
+    The study measured adverse = E0_ADVERSE_PTS on SPY from the signal bar's SPY close; the
+    equivalent level on another index is the SAME percentage move from ITS close at that bar:
+    stop = ref_vehicle * (1 -/+ E0_ADVERSE_PTS / ref_spy). For vehicle == SPY this reduces
+    exactly to ref - / + E0_ADVERSE_PTS. None when the fire lacks the needed refs."""
+    if not isinstance(fire, dict):
+        return None
+    refs = fire.get("refs") if isinstance(fire.get("refs"), dict) else {}
+    ref_spy = refs.get(E0_REF_SYMBOL) or fire.get("ref")
+    ref_veh = refs.get(vehicle)
+    if vehicle == E0_REF_SYMBOL and ref_veh is None:
+        ref_veh = ref_spy
+    if not isinstance(ref_spy, (int, float)) or not isinstance(ref_veh, (int, float)) \
+            or ref_spy <= 0 or ref_veh <= 0:
+        return None
+    frac = E0_ADVERSE_PTS / ref_spy
+    direction = str(fire.get("direction") or "").lower()
+    if direction == "bullish":
+        return round(ref_veh * (1.0 - frac), 4)
+    if direction == "bearish":
+        return round(ref_veh * (1.0 + frac), 4)
+    return None
