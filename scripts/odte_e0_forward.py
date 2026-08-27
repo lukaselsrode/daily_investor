@@ -18,6 +18,14 @@ Pre-registered gates (from the study + the plan file's revival trigger):
   ARM  : scalp win rate >= 55% sustained over >= 4 forward weeks (n >= 20).
   KILL : scalp win rate < 45% (placebo) over >= 20 forward entries.
 Backtest reference (39 days, 2026-06-25..2026-08-19): scalp 60.9%/64, trend $+5.97/trade.
+
+FADE SIDE (added 2026-08-27, PRE-REGISTERED before any fade number was observed): each fire is
+also raced from the OPPOSITE side (bull fire -> bearish position at the same SPY ref, same
++0.50-before-−0.60 shape in the fade's favor) — the untested family the mean-reverting tape
+suggests. Phase 3 killed fading at ALIGNMENT onset; fading the FIRST break is a different,
+never-tested trigger. Gate to arm it: fade_scalp >= 55% sustained >= 4 weeks (n >= 20) on the
+FORWARD walk AND >= 50% on the full corpus replay — paper only until both hold; it inherits
+the same regime-gate/stop-rule/KILL machinery if ever armed.
 """
 from __future__ import annotations
 
@@ -86,9 +94,11 @@ def score_day(path: Path, date: str) -> list[dict]:
                     hit = True
             if hit:
                 done.add(d)
+                fade_dir = "bear" if d == "bull" else "bull"
                 out.append({"date": date, "dir": d, "bar": i,
                             "et": str(spy[i]["dt"])[11:16],
-                            **{k: _race(spy, i, d, f) for k, f in RACES.items()}})
+                            **{k: _race(spy, i, d, f) for k, f in RACES.items()},
+                            "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"])})
     return out
 
 
@@ -99,10 +109,10 @@ def main() -> int:
     print(f"forward sessions since {FREEZE}: "
           f"{len(set(e['date'] for e in entries))} | entries: {len(entries)}")
     report = {"freeze": FREEZE, "entries": entries, "summary": {}}
-    for rn, fav in RACES.items():
+    for rn, fav in [*RACES.items(), ("fade_scalp", RACES["scalp"])]:
         nn = len(entries)
-        f = sum(1 for e in entries if e[rn] == "favorable")
-        a = sum(1 for e in entries if e[rn] == "adverse")
+        f = sum(1 for e in entries if e.get(rn) == "favorable")
+        a = sum(1 for e in entries if e.get(rn) == "adverse")
         win = f / nn if nn else 0.0
         exp = ((f * fav - a * LOSS) / nn * 50 - 2) if nn else 0.0
         report["summary"][rn] = {"n": nn, "win": round(win, 3), "exp_usd": round(exp, 2)}
