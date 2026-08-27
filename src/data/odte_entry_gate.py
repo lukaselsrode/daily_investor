@@ -44,6 +44,7 @@ from core.paths import ODTE_REPORT_DIR
 from data.odte_config import (
     B_PLUS_MIN_VEHICLE_SCORE,
     DAILY_LOSS_FLOOR_DOLLARS,
+    E0_REGIME_GATE_TRAILING,
     E0_STOP_RULE_ARMED_AT,
     E0_STOP_RULE_BULLETS,
     ENTRY_FAMILY,
@@ -98,6 +99,11 @@ COOLDOWN_VETO = "post_trade_cooldown_active"
 # since the armed_at ET date with cumulative net <= 0, no new entries, no exceptions. A
 # net-positive record at the bullet count keeps trading (earned continuation).
 E0_STOP_RULE_VETO = "e0_stop_rule_exhausted"
+# REGIME GATE (2026-08-26 week-one review): live E0 entries only while the paper forward walk's
+# trailing decided record is at/above the floor. The walk went 2-for-10 in the five sessions
+# after the study froze; walk-forward replay separates taken 58% vs skipped 45% using NO market
+# feature (nothing to curve-fit). The gate re-arms itself when the paper record recovers.
+E0_REGIME_COLD_VETO = "e0_regime_cold"
 # A+ UNCAPPED (2026-08-06 user policy): an a_plus-tier candidate passes an exhausted daily
 # budget WHILE the day is net-green (budget.aplus_uncapped_active). Everything else about the
 # entry is unchanged — sizing, cooldown, chase band, green re-entry tier bar all still apply.
@@ -454,6 +460,7 @@ def build_entry_gate_decision(trigger: dict | None = None, candidate: dict | Non
                               scan_only: bool | None = None,
                               promote_to_execution: bool = False,
                               journal_events: list[dict] | None = None,
+                              e0_regime: dict | None = None,
                               now: datetime | None = None) -> dict:
     """PURE: assemble a journalable entry-gate decision record. No IO/network/broker/orders.
 
@@ -663,6 +670,18 @@ def build_entry_gate_decision(trigger: dict | None = None, candidate: dict | Non
         if e0_stop_rule.get("exhausted"):
             veto_reasons.append(E0_STOP_RULE_VETO)
 
+    # E0 REGIME GATE: PARK entries while the paper forward walk's trailing record is cold. The
+    # status is loaded by the IO wrappers (run_entry_gate / odte_convert) and passed in to keep
+    # this builder pure; a call site that fails to supply it while the gate is configured ON
+    # fails CLOSED with the reason named — dead telemetry or a forgotten caller must never
+    # silently arm live entries (same contract as every other missing gate input).
+    if ENTRY_FAMILY == "e0_15min" and E0_REGIME_GATE_TRAILING > 0:
+        if e0_regime is None:
+            e0_regime = {"armed": False, "reason": "regime_status_not_supplied",
+                         "decided": None, "wins": None, "win_rate": None}
+        if not e0_regime.get("armed"):
+            veto_reasons.append(E0_REGIME_COLD_VETO)
+
     # FRESHNESS GATE (2026-08-18 autopsy, resume spec): the move's age at entry is the strongest
     # win/loss separator in the record — >15 min late went 0-for-7 (-$156), winners entered ~11
     # min in, and a_plus unanimity was lateness in disguise (48-72 min, three climaxes, -$86).
@@ -821,12 +840,24 @@ def build_entry_gate_decision(trigger: dict | None = None, candidate: dict | Non
         "max_signal_age_minutes": (MAX_SIGNAL_AGE_MINUTES if MAX_SIGNAL_AGE_MINUTES > 0 else None),
         "entry_family": ENTRY_FAMILY,
         "e0_stop_rule": e0_stop_rule,
+        "e0_regime": e0_regime,
         "sizing_tier": ("half" if tier == "b_plus" else "full"),
         "daily_trade_budget": budget,
         "places_orders": False,
         "basis": ("offline entry-gate decision: day_regime + vehicle + directional_thesis + account "
                   "gates; records intent only, places NO orders"),
     }
+
+
+def _load_e0_regime(now: datetime | None) -> dict | None:
+    """The regime-gate status for IO call sites (run_entry_gate / odte_convert). None when the
+    family or gate is off — the pure builder then skips the fence entirely."""
+    from data.odte_config import E0_REGIME_GATE_MIN_WINRATE
+    if ENTRY_FAMILY != "e0_15min" or E0_REGIME_GATE_TRAILING <= 0:
+        return None
+    from data.odte_e0 import load_e0_regime_status
+    return load_e0_regime_status(E0_REGIME_GATE_TRAILING, E0_REGIME_GATE_MIN_WINRATE,
+                                 now=now or datetime.now(timezone.utc))
 
 
 def run_entry_gate(trigger_json: str | None = None, trigger_path: str | None = None,
@@ -878,6 +909,7 @@ def run_entry_gate(trigger_json: str | None = None, trigger_path: str | None = N
         scan_only=scan_only,
         promote_to_execution=promote_to_execution,
         journal_events=journal_events,
+        e0_regime=_load_e0_regime(now),
         now=now,
     )
     if write:

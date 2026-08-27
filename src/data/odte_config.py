@@ -188,6 +188,14 @@ E0_CONFIRM_WINDOW_MINUTES: float = _num("e0_confirm_window_minutes", 10.0)
 # continuation). Empty armed_at = rule off.
 E0_STOP_RULE_ARMED_AT: str = _str("e0_stop_rule_armed_at", "")
 E0_STOP_RULE_BULLETS: int = _int("e0_stop_rule_bullets", 4)
+# Regime gate (2026-08-26 week-one review): live E0 entries only while the paper forward walk's
+# trailing decided record holds >= the win-rate floor. Walk-forward on the 44-session corpus:
+# taken fires 58% vs skipped 45%; no market feature involved, so nothing to curve-fit. The gate
+# PARKS entries in a measured-cold regime (as it would tonight at 2-of-10) and re-arms itself
+# when the paper record recovers — bullets are never spent proving a dead regime is dead.
+# 0 = gate off (code default); YAML arms trailing: 10.
+E0_REGIME_GATE_TRAILING: int = _int("e0_regime_gate_trailing", 0)
+E0_REGIME_GATE_MIN_WINRATE: float = _num("e0_regime_gate_min_winrate", 0.50)
 
 # ── Watchdog ───────────────────────────────────────────────────────────────────
 WATCHDOG_REALERT_MINUTES: int = _int("watchdog_realert_minutes", 10)

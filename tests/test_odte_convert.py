@@ -744,6 +744,11 @@ def test_live_posture_pins_the_w33_fences():
     assert _oc.E0_CONFIRM_WINDOW_MINUTES == 10.0
     assert _oc.E0_STOP_RULE_ARMED_AT == "2026-08-24"
     assert _oc.E0_STOP_RULE_BULLETS == 4
+    # REGIME GATE (2026-08-26 week-one review): entries only while the paper forward walk's
+    # trailing-10 decided record >= 50% (walk-forward: taken 58% vs skipped 45%). Parked at
+    # arm time (2-of-10) — bullets wait for a measured-live regime; re-arms itself.
+    assert _oc.E0_REGIME_GATE_TRAILING == 10
+    assert _oc.E0_REGIME_GATE_MIN_WINRATE == 0.50
     # 2026-08-20 (operator, mid-session): floor 15 -> 45 — "don't kill the day"; the budget caps
     # the day, not the first loss. One stop never ends the day; ~two stops do.
     assert _oc.DAILY_LOSS_FLOOR_DOLLARS == 45.0

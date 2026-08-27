@@ -7,6 +7,7 @@ alarm for it.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import data.odte_candidate_watch as cw
@@ -231,6 +232,65 @@ class TestE0StopRule:
         assert s["active"] is False and s["exhausted"] is False
 
 
+class TestE0RegimeStatus:
+    NOW = datetime(2026, 8, 27, 15, 0, tzinfo=UTC)
+
+    def _report(self, results, dates=None):
+        entries = []
+        for i, r in enumerate(results):
+            entries.append({"date": (dates[i] if dates else "2026-08-26"), "scalp": r})
+        return {"entries": entries}
+
+    def test_armed_at_five_of_ten(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["favorable"] * 5 + ["adverse"] * 5)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is True and s["win_rate"] == 0.5
+
+    def test_parked_at_four_of_ten(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["favorable"] * 4 + ["adverse"] * 6)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is False and s["reason"] == "e0_regime_cold"
+
+    def test_short_history_is_armed(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["adverse"] * 9)            # 9 decided < trailing 10
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is True and "history_short" in s["reason"]
+
+    def test_neither_rows_carry_no_information(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["neither"] * 20 + ["favorable"] * 5 + ["adverse"] * 4)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is True and "history_short" in s["reason"]
+
+    def test_stale_report_parks(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["favorable"] * 10, dates=["2026-08-15"] * 10)  # 12 days old
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is False and s["reason"] == "forward_walk_report_stale"
+
+    def test_missing_report_parks(self):
+        from data.odte_e0 import e0_regime_status
+        assert e0_regime_status(None, 10, 0.50, now=self.NOW)["armed"] is False
+
+    def test_gate_off_is_armed(self):
+        from data.odte_e0 import e0_regime_status
+        assert e0_regime_status(None, 0, 0.50, now=self.NOW)["armed"] is True
+
+    def test_loader_reads_file_and_fails_closed(self, tmp_path):
+        from data.odte_e0 import load_e0_regime_status
+        p = tmp_path / "walk.json"
+        p.write_text(json.dumps(self._report(["favorable"] * 10,
+                                             dates=["2026-08-27"] * 10)))
+        s = load_e0_regime_status(10, 0.50, now=self.NOW, report_path=str(p))
+        assert s["armed"] is True and s["win_rate"] == 1.0
+        missing = load_e0_regime_status(10, 0.50, now=self.NOW,
+                                        report_path=str(tmp_path / "nope.json"))
+        assert missing["armed"] is False
+
+
 class TestE0GateFences:
     NOW = datetime(2026, 8, 28, 15, 0, tzinfo=UTC)
 
@@ -256,6 +316,32 @@ class TestE0GateFences:
             candidate={"ticker": "SPY", "direction": "bullish"},
             journal_events=events, now=self.NOW)
         assert gate.E0_STOP_RULE_VETO not in out["veto_reasons"]
+
+    def test_regime_cold_vetoes(self, monkeypatch):
+        self._patch(monkeypatch)
+        monkeypatch.setattr(gate, "E0_REGIME_GATE_TRAILING", 10)
+        out = gate.build_entry_gate_decision(
+            candidate={"ticker": "IWM", "direction": "bullish"},
+            e0_regime={"armed": False, "reason": "e0_regime_cold",
+                       "decided": 10, "wins": 2, "win_rate": 0.2},
+            journal_events=[], now=self.NOW)
+        assert gate.E0_REGIME_COLD_VETO in out["veto_reasons"]
+        assert out["e0_regime"]["win_rate"] == 0.2
+
+    def test_regime_armed_passes_and_missing_status_fails_closed(self, monkeypatch):
+        self._patch(monkeypatch)
+        monkeypatch.setattr(gate, "E0_REGIME_GATE_TRAILING", 10)
+        ok = gate.build_entry_gate_decision(
+            candidate={"ticker": "IWM", "direction": "bullish"},
+            e0_regime={"armed": True, "reason": "regime_alive", "win_rate": 0.6},
+            journal_events=[], now=self.NOW)
+        assert gate.E0_REGIME_COLD_VETO not in ok["veto_reasons"]
+        # A configured-on gate with NO status supplied fails CLOSED, reason named.
+        bad = gate.build_entry_gate_decision(
+            candidate={"ticker": "IWM", "direction": "bullish"},
+            journal_events=[], now=self.NOW)
+        assert gate.E0_REGIME_COLD_VETO in bad["veto_reasons"]
+        assert bad["e0_regime"]["reason"] == "regime_status_not_supplied"
 
     def test_freshness_uses_e0_fire_clock_not_journal_clock(self, monkeypatch):
         self._patch(monkeypatch)

@@ -548,11 +548,13 @@ def run_convert(candidate_json: str | dict | None = None, candidate_path: str | 
     payload["confirmation_detail"] = confirmation_detail
 
     # ── entry gate under the same clock ───────────────────────────────────────────────────────
+    from data.odte_entry_gate import _load_e0_regime
     gate = build_entry_gate_decision(candidate=locked, candidate_decision=cd,
                                      day_score=day_score, vehicle_score=vehicle_score,
                                      gamma_map=gamma, broker_snapshot=broker,
                                      confirmations=confirmations,
-                                     journal_events=journal_events, now=now)
+                                     journal_events=journal_events,
+                                     e0_regime=_load_e0_regime(now), now=now)
     payload["entry_gate"] = gate
     if journal:
         # confirmation_detail rides on the journaled gate event (2026-08-14): the spread at entry

@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import uuid
 from datetime import datetime, timezone
 from datetime import time as dtime
@@ -1065,6 +1066,21 @@ async def run_fast_lane(client: Any, *, account_number: str,
                      "bars": bars}, default=str))
         except Exception:
             logger.exception("bars archive failed (non-fatal)")
+        # FORWARD-WALK REFRESH (2026-08-26 regime gate): the gate's ARMED/PARKED verdict reads
+        # data/odte/reports/e0_forward_walk.json and fails CLOSED on a stale file, so the report
+        # must refresh nightly. Run the scorer AFTER the bars archive (it scores today from the
+        # file just written). Subprocess, not import: the scorer lives in scripts/ and reuses
+        # study loaders — importing it here would knot the layering. Best-effort like the
+        # archive: a failed refresh can never break shutdown (the gate then parks on staleness,
+        # which is the safe direction).
+        try:
+            import subprocess
+            script = Path(__file__).resolve().parents[2] / "scripts" / "odte_e0_forward.py"
+            if script.exists():
+                subprocess.run([sys.executable, str(script)], timeout=120,
+                               capture_output=True, check=False)
+        except Exception:
+            logger.exception("e0 forward-walk refresh failed (non-fatal)")
         if hasattr(client, "aclose"):
             await client.aclose()
     return {"state": daemon.state, "counts": daemon.counts}

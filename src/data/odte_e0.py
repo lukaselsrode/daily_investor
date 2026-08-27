@@ -25,10 +25,12 @@ Corpus replay: reproduces the study's 64 entries exactly, plus one 15:55 ET fina
 study excluded mechanically (its race needed a following bar) — un-enterable live behind the
 late-day fences, so the TRADEABLE set is identical.
 
-Leaf module: stdlib only, so every producer and test can import it without layering knots.
+Leaf module: core/stdlib only, so every producer and test can import it without layering knots.
 """
 from __future__ import annotations
 
+import json
+import os
 from datetime import datetime, timedelta
 from datetime import time as dtime
 from zoneinfo import ZoneInfo
@@ -143,6 +145,81 @@ def e0_signals(bars_by_symbol: dict[str, list[dict]], now: datetime) -> dict[str
 # restores that property as CODE (the vehicle scorer's "rotate toward" advice is a positive
 # instruction the controller demonstrably does not follow).
 E0_VEHICLE_PREFERENCE = ("IWM", "QQQ", "SPY")
+
+
+# ── Regime gate (2026-08-26 week-one review) ───────────────────────────────────────────────────
+# The first-break edge is regime-dependent: the same rule that held 60.9% on the study holdout
+# went 2-for-10 in the five sessions after the freeze, and every confirmation-style filter
+# tested on the corpus INVERTED (clean-tape fires lose to dissent-present ones — the fourth
+# replication of confirmation = lateness). The one separation that survives walk-forward replay
+# uses no market feature at all: the trailing record of the paper forward walk itself (corpus:
+# taken fires 58% vs skipped 45%, robust across trailing 8/10/12). Regimes persist; trade only
+# while the measured one is alive.
+E0_REGIME_STALE_DAYS = 5          # a report this old is dead telemetry → PARKED, never armed
+
+
+def e0_regime_status(report: dict | None, trailing: int, min_winrate: float,
+                     now: datetime | None = None) -> dict:
+    """PURE: ARMED/PARKED from the forward-walk report's trailing decided record.
+
+    `decided` = entries whose scalp race resolved (favorable/adverse; `neither` rows carry no
+    information). Fewer than `trailing` decided entries = ARMED (unknown regime trades — the
+    walk-forward replay was scored under exactly this convention). A missing report, an
+    unreadable one, or one whose newest entry is older than E0_REGIME_STALE_DAYS calendar days
+    is PARKED with the reason named — dead telemetry must never silently arm live entries."""
+    if trailing <= 0:
+        return {"armed": True, "reason": "gate_off", "decided": None, "wins": None,
+                "win_rate": None}
+    entries = (report or {}).get("entries")
+    if not isinstance(entries, list) or not entries:
+        return {"armed": False, "reason": "forward_walk_report_missing_or_empty",
+                "decided": 0, "wins": 0, "win_rate": None}
+    if now is not None:
+        newest = None
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            try:
+                d = datetime.fromisoformat(str(e.get("date"))).date()
+            except (TypeError, ValueError):
+                continue
+            newest = d if newest is None or d > newest else newest
+        if newest is None or (now.astimezone(_ET).date() - newest).days > E0_REGIME_STALE_DAYS:
+            return {"armed": False, "reason": "forward_walk_report_stale",
+                    "decided": 0, "wins": 0, "win_rate": None,
+                    "newest_entry": newest.isoformat() if newest else None}
+    decided = [e for e in entries if isinstance(e, dict)
+               and e.get("scalp") in ("favorable", "adverse")]
+    window = decided[-trailing:]
+    if len(window) < trailing:
+        return {"armed": True, "reason": f"history_short ({len(window)}/{trailing})",
+                "decided": len(window),
+                "wins": sum(1 for e in window if e["scalp"] == "favorable"),
+                "win_rate": None}
+    wins = sum(1 for e in window if e["scalp"] == "favorable")
+    rate = wins / len(window)
+    return {"armed": rate >= min_winrate,
+            "reason": ("regime_alive" if rate >= min_winrate else "e0_regime_cold"),
+            "decided": len(window), "wins": wins, "win_rate": round(rate, 3)}
+
+
+def load_e0_regime_status(trailing: int, min_winrate: float,
+                          now: datetime | None = None,
+                          report_path: str | None = None) -> dict:
+    """File-reading wrapper over `e0_regime_status` (default: the nightly forward-walk report
+    the daemon refreshes at session end). Unreadable file = PARKED, same fail-closed contract."""
+    now = now or datetime.now(_ET)
+    if trailing <= 0:
+        return e0_regime_status(None, trailing, min_winrate, now)
+    if report_path is None:
+        from core.paths import ODTE_REPORT_DIR
+        report_path = os.path.join(ODTE_REPORT_DIR, "e0_forward_walk.json")
+    try:
+        with open(report_path) as fh:
+            report = json.load(fh)
+    except (OSError, ValueError):
+        report = None
+    return e0_regime_status(report, trailing, min_winrate, now)
 
 
 def e0_vehicle_stop(fire: dict, vehicle: str) -> float | None:

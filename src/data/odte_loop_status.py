@@ -756,9 +756,18 @@ def _fences_block(budget: dict, events: list[dict] | None = None,
         status = e0_stop_rule_status(events, E0_STOP_RULE_ARMED_AT, E0_STOP_RULE_BULLETS, now=now)
         e0_stop_rule = {k: status.get(k) for k in
                         ("armed_at", "bullets", "closed", "net_pnl", "exhausted")}
+    # E0 regime gate: advertised for the same reason — a parked regime should be visible in one
+    # loop-status read, with the trailing record that parked it.
+    e0_regime = None
+    from data.odte_config import E0_REGIME_GATE_MIN_WINRATE, E0_REGIME_GATE_TRAILING
+    if ENTRY_FAMILY == "e0_15min" and E0_REGIME_GATE_TRAILING > 0:
+        from data.odte_e0 import load_e0_regime_status
+        e0_regime = load_e0_regime_status(E0_REGIME_GATE_TRAILING,
+                                          E0_REGIME_GATE_MIN_WINRATE, now=now)
     return {
         "entry_family": ENTRY_FAMILY,
         "e0_stop_rule": e0_stop_rule,
+        "e0_regime_gate": e0_regime,
         "min_entry_premium": (MIN_ENTRY_PREMIUM if MIN_ENTRY_PREMIUM > 0 else None),
         "midday_full_tier_after_et_hour": (MIDDAY_FULL_TIER_AFTER_ET_HOUR
                                            if MIDDAY_FULL_TIER_AFTER_ET_HOUR > 0 else None),

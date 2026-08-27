@@ -274,6 +274,25 @@ class ConfirmDetector:
                     return
             except Exception:
                 pass                                       # fail-open: poking is the safe default
+        # REGIME PARK (2026-08-26): while the paper forward walk reads cold, the gate vetoes
+        # every E0 entry (`e0_regime_cold`) — poking the controller for one burns a run on a
+        # structurally impossible entry, the same waste the day-over park exists for. UNLIKE
+        # the budget park above this fails CLOSED (no poke) on errors: the gate's own status
+        # loader is fail-closed, and the two lanes must agree.
+        try:
+            from data.odte_config import (
+                E0_REGIME_GATE_MIN_WINRATE,
+                E0_REGIME_GATE_TRAILING,
+                ENTRY_FAMILY,
+            )
+            if ENTRY_FAMILY == "e0_15min" and E0_REGIME_GATE_TRAILING > 0:
+                from data.odte_e0 import load_e0_regime_status
+                status = load_e0_regime_status(E0_REGIME_GATE_TRAILING,
+                                               E0_REGIME_GATE_MIN_WINRATE, now=now)
+                if not status.get("armed"):
+                    return
+        except Exception:
+            return
         if not self._controller_pokeable():
             return
         self._poke(symbol, direction, kind, payload, now)

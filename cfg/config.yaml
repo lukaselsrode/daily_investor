@@ -1158,6 +1158,12 @@ odte:
   e0_confirm_window_minutes: 10   # a fire older than this parks — lateness is the failure mode
   e0_stop_rule_armed_at: "2026-08-24"  # 4-bullet self-halt clock starts Monday's open
   e0_stop_rule_bullets: 4         # gate refuses once 4 closed since armed_at at net <= 0
+  # Regime gate (2026-08-26 week-one review): live entries only while the paper forward walk's
+  # trailing-10 decided record >= 50% (walk-forward replay: taken fires 58% vs skipped 45%; no
+  # market feature involved — nothing to curve-fit). Parked at flip time (2-of-10); re-arms
+  # itself when the paper record recovers. Veto: e0_regime_cold. Delete key to disable.
+  e0_regime_gate_trailing: 10
+  e0_regime_gate_min_winrate: 0.50
   daily_budget_aplus_uncapped: false  # STAYS false (was the halt setting): a_plus was the losing
                                   # cohort — it gets NO budget bypass under the resume spec.
                                   # (a net-red day hard-stops at the cap — anti-tilt survives).
