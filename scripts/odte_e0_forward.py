@@ -80,6 +80,39 @@ def forward_paths() -> list[Path]:
     return [seen[k] for k in sorted(seen)]
 
 
+def _journal_fires(date: str) -> dict[str, dict]:
+    """LIVE-OBSERVED fires for `date` from the detector's journal — the daemon's first_sighting
+    rows carry `checks.e0_fired_at` computed from PROVISIONAL intraday bars, which is what live
+    trading actually acts on. Final archived bars revise volumes and flip borderline VWAP fires
+    (first seen 2026-08-27: live bull 09:55 ET, final-data replay 10:20 ET), so when the daemon
+    was watching, its record outranks the replay. {direction: {bar_ts, symbol}} (earliest per
+    direction)."""
+    try:
+        from data.odte_journal import read_events
+        events = read_events(str(ROOT / "data" / "odte" / "decision_journal.jsonl"))
+    except Exception:
+        return {}
+    out: dict[str, dict] = {}
+    for e in events:
+        if e.get("event_type") != "candidate_evaluation":
+            continue
+        if not str(e.get("ts") or "").startswith(date):
+            continue
+        checks = e.get("checks") if isinstance(e.get("checks"), dict) else {}
+        fired = checks.get("e0_fired_at")
+        direction = str(e.get("direction") or "").lower()
+        if not fired or direction not in ("bullish", "bearish"):
+            continue
+        try:
+            bar_ts = datetime.fromisoformat(str(fired)) - timedelta(minutes=5)
+        except ValueError:
+            continue
+        prev = out.get(direction)
+        if prev is None or bar_ts < prev["bar_ts"]:
+            out[direction] = {"bar_ts": bar_ts, "symbol": checks.get("e0_symbol")}
+    return out
+
+
 def score_day(path: Path, date: str) -> list[dict]:
     day = _load_day(path)
     if day is None:
@@ -97,21 +130,30 @@ def score_day(path: Path, date: str) -> list[dict]:
             rows.append(r)
         tape_bars[s] = rows
     end = max(b["ts"] for rows in tape_bars.values() for b in rows) + timedelta(minutes=10)
-    fires = e0_signals(tape_bars, end)
+
+    # Live-observed fires outrank final-data replay; replay fills directions the daemon
+    # never sighted (and whole days before the family was armed / the daemon was down).
+    live = _journal_fires(date)
+    replay = e0_signals(tape_bars, end)
+    fires: dict[str, dict] = {}
+    for direction, f in replay.items():
+        fires[direction] = {"bar_ts": datetime.fromisoformat(f["bar_ts"]),
+                            "symbol": f.get("symbol"), "src": "replay"}
+    for direction, f in live.items():
+        fires[direction] = {**f, "src": "live"}
 
     spy = tape_bars["SPY"]
     spy_index = {b["ts"]: i for i, b in enumerate(spy)}
     out = []
     for direction in sorted(fires, key=lambda d: fires[d]["bar_ts"]):
         fire = fires[direction]
-        ts = datetime.fromisoformat(fire["bar_ts"])
-        i = spy_index.get(ts)
+        i = spy_index.get(fire["bar_ts"])
         if i is None:
             continue
         d = "bull" if direction == "bullish" else "bear"
         fade_dir = "bear" if d == "bull" else "bull"
-        out.append({"date": date, "dir": d, "bar": i,
-                    "et": str(ts.astimezone(timezone.utc))[11:16],
+        out.append({"date": date, "dir": d, "bar": i, "src": fire["src"],
+                    "et": str(fire["bar_ts"].astimezone(timezone.utc))[11:16],
                     "symbol": fire.get("symbol"),
                     **{k: _race(spy, i, d, f) for k, f in RACES.items()},
                     "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"])})
