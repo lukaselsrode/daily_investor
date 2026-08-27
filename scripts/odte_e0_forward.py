@@ -31,12 +31,22 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "src"))
 
-from odte_entry_study import SYMS, _load_day, _vwap_series  # noqa: E402
+from odte_entry_study import SYMS, _load_day  # noqa: E402
+
+# FIRE DETECTION IS THE SHARED LIVE IMPLEMENTATION (2026-08-27). This scorer originally rolled
+# its own fire loop and drifted from the live signal on its first automated night: the live
+# detector fired bull on the 09:50 ET bar (index-aligned replay fired 10:20 instead — volume
+# revisions and min-length alignment flip borderline VWAP fires). The walk is the regime gate's
+# GROUND TRUTH, so its fires must be the same function the daemon and controller compute —
+# data/odte_e0.e0_signals — or the gate arms/parks on a record live trading would not produce.
+from data.odte_e0 import e0_signals  # noqa: E402
 
 FREEZE = "2026-08-19"
 DAYS_DIR = ROOT / "data" / "odte" / "days"
@@ -74,31 +84,37 @@ def score_day(path: Path, date: str) -> list[dict]:
     day = _load_day(path)
     if day is None:
         return []
-    n = min(len(day[s]) for s in SYMS)
-    rows = {s: day[s][:n] for s in SYMS}
-    vw = {s: _vwap_series(rows[s]) for s in SYMS}
-    spy = rows["SPY"]
-    orb = {s: (max(b["high"] for b in rows[s][:3]),
-               min(b["low"] for b in rows[s][:3])) for s in SYMS}
-    out, done = [], set()
-    for i in range(3, n - 1):
-        for d in ("bull", "bear"):
-            if d in done:
-                continue
-            hit = False
-            for s in SYMS:
-                b, (hi, lo) = rows[s][i], orb[s]
-                if d == "bull" and b["close"] > vw[s][i] and b["close"] > hi:
-                    hit = True
-                if d == "bear" and b["close"] < vw[s][i] and b["close"] < lo:
-                    hit = True
-            if hit:
-                done.add(d)
-                fade_dir = "bear" if d == "bull" else "bull"
-                out.append({"date": date, "dir": d, "bar": i,
-                            "et": str(spy[i]["dt"])[11:16],
-                            **{k: _race(spy, i, d, f) for k, f in RACES.items()},
-                            "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"])})
+    # Shared-implementation shape: e0_signals expects tz-aware "ts" bars.
+    tape_bars = {}
+    for s in SYMS:
+        rows = []
+        for b in day[s]:
+            r = dict(b)
+            ts = b["dt"]
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            r["ts"] = ts
+            rows.append(r)
+        tape_bars[s] = rows
+    end = max(b["ts"] for rows in tape_bars.values() for b in rows) + timedelta(minutes=10)
+    fires = e0_signals(tape_bars, end)
+
+    spy = tape_bars["SPY"]
+    spy_index = {b["ts"]: i for i, b in enumerate(spy)}
+    out = []
+    for direction in sorted(fires, key=lambda d: fires[d]["bar_ts"]):
+        fire = fires[direction]
+        ts = datetime.fromisoformat(fire["bar_ts"])
+        i = spy_index.get(ts)
+        if i is None:
+            continue
+        d = "bull" if direction == "bullish" else "bear"
+        fade_dir = "bear" if d == "bull" else "bull"
+        out.append({"date": date, "dir": d, "bar": i,
+                    "et": str(ts.astimezone(timezone.utc))[11:16],
+                    "symbol": fire.get("symbol"),
+                    **{k: _race(spy, i, d, f) for k, f in RACES.items()},
+                    "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"])})
     return out
 
 
