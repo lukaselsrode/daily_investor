@@ -257,3 +257,35 @@ def test_session_runner_once_and_stale_token_downgrade(tmp_path):
     events = [json.loads(line) for line in shadow_path.read_text().splitlines()]
     starts = [e for e in events if e["event_type"] == "shadow_session_start"]
     assert starts and starts[0]["effective_mode"] == "shadow"
+
+
+def test_wedged_tick_exits_for_launchd_restart(tmp_path, monkeypatch):
+    # 2026-08-28: one hung MCP request blinded the lane ~90 minutes — the loop was stuck inside
+    # a single `await tick()`, so no in-loop staleness check could ever fire. The hard timeout
+    # converts a wedged transport into a deliberate SystemExit(1) (launchd restarts with a fresh
+    # connection), and the session-end finally still runs on the way out.
+    import pytest
+
+    token = tmp_path / "token.json"
+    token.write_text(json.dumps({"access_token": "fake",
+                                 "expires_at": time.time() + 400_000.0}))
+    session = FakeMcpSession()
+
+    async def factory():
+        return session
+    client = mc.OdteMcpClient(token_path=str(token), session_factory=factory)
+
+    async def hung_tick(self, now):
+        await asyncio.sleep(5.0)
+
+    monkeypatch.setattr(fl.FastLaneDaemon, "tick", hung_tick)
+    monkeypatch.setattr(fl, "TICK_HARD_TIMEOUT_SECONDS", 0.05)
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(fl.run_fast_lane(client, account_number="435050133",
+                                     state_dir=tmp_path, mode="shadow", once=True))
+    assert exc.value.code == 1
+    shadow_path = tmp_path / "shadow" / "decision_journal.jsonl"
+    events = [json.loads(line) for line in shadow_path.read_text().splitlines()]
+    kinds = [e["event_type"] for e in events]
+    assert "transport_wedged_restart" in kinds     # the wedge is journaled…
+    assert "shadow_session_end" in kinds           # …and the finally still ran

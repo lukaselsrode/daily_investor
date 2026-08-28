@@ -1005,6 +1005,15 @@ class FastLaneDaemon:
 
 TICK_SECONDS = {IDLE: 15.0, WATCHING: 3.0, FIRING: 0.5, PENDING: 2.0, MANAGING: 3.0}
 OFF_SESSION_SLEEP_SECONDS = 60.0
+# TICK HARD TIMEOUT (2026-08-28): one wedged MCP request blinded the lane for ~90 minutes —
+# the tape froze at ~10:00 ET while a single hung `await` inside tick() blocked the whole loop
+# (no in-loop staleness check can run while the loop itself is stuck), and BOTH of the day's
+# winning fires went unsighted. A tick that cannot finish inside this budget means the
+# transport is wedged, not slow: exit deliberately so launchd restarts with a fresh
+# connection — session-end finally still runs (bars archive + forward-walk refresh), capping
+# blindness at ~2 minutes instead of 90. Generous vs the slowest healthy tick (bars-boundary
+# pull ~10-20s); never tightened casually.
+TICK_HARD_TIMEOUT_SECONDS = 120.0
 
 
 async def run_fast_lane(client: Any, *, account_number: str,
@@ -1034,10 +1043,23 @@ async def run_fast_lane(client: Any, *, account_number: str,
                         "shadow_session_start", shadow=True, now=datetime.now(timezone.utc))
     if hasattr(client, "connect"):
         await client.connect()
+    transport_wedged = False
     try:
         while True:
             now = datetime.now(timezone.utc)
-            status = await daemon.tick(now)
+            try:
+                status = await asyncio.wait_for(daemon.tick(now), TICK_HARD_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                transport_wedged = True
+                logger.error("tick exceeded %ss — transport wedged; exiting for launchd "
+                             "restart", TICK_HARD_TIMEOUT_SECONDS)
+                try:
+                    daemon._journal({"tick_timeout_seconds": TICK_HARD_TIMEOUT_SECONDS},
+                                    "transport_wedged_restart", shadow=True,
+                                    now=datetime.now(timezone.utc))
+                except Exception:
+                    pass
+                break
             if once:
                 return status
             et = now.astimezone(_ET)
@@ -1082,5 +1104,12 @@ async def run_fast_lane(client: Any, *, account_number: str,
         except Exception:
             logger.exception("e0 forward-walk refresh failed (non-fatal)")
         if hasattr(client, "aclose"):
-            await client.aclose()
+            # A wedged transport can hang aclose() too — the shutdown path must never block
+            # the restart the timeout just bought.
+            try:
+                await asyncio.wait_for(client.aclose(), timeout=10.0)
+            except Exception:
+                logger.warning("client close failed/timed out during shutdown (non-fatal)")
+    if transport_wedged:
+        raise SystemExit(1)
     return {"state": daemon.state, "counts": daemon.counts}
