@@ -279,6 +279,28 @@ class TestE0RegimeStatus:
         from data.odte_e0 import e0_regime_status
         assert e0_regime_status(None, 0, 0.50, now=self.NOW)["armed"] is True
 
+    def test_kill_outranks_hot_trailing_streak(self):
+        # 15 losses then 5 straight wins: trailing-10 reads 5-of-10 (would re-arm), but the
+        # overall record is 5/20 = 25% < the pre-registered 45% KILL bar — family retired.
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["adverse"] * 15 + ["favorable"] * 5)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is False and s["reason"] == "e0_family_killed"
+        assert s["decided"] == 20 and s["win_rate"] == 0.25
+
+    def test_kill_needs_full_sample(self):
+        # Same shape at n=19: KILL cannot fire early; trailing rules (5-of-10 -> armed).
+        from data.odte_e0 import e0_regime_status
+        rep = self._report(["adverse"] * 14 + ["favorable"] * 5)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)
+        assert s["armed"] is True
+
+    def test_healthy_record_at_n20_stays_armed(self):
+        from data.odte_e0 import e0_regime_status
+        rep = self._report((["favorable", "adverse"] * 10)[:20] + ["favorable"] * 2)
+        s = e0_regime_status(rep, 10, 0.50, now=self.NOW)   # overall 12/22 = 55%
+        assert s["armed"] is True and s["reason"] == "regime_alive"
+
     def test_loader_reads_file_and_fails_closed(self, tmp_path):
         from data.odte_e0 import load_e0_regime_status
         p = tmp_path / "walk.json"

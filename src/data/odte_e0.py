@@ -156,6 +156,12 @@ E0_VEHICLE_PREFERENCE = ("IWM", "QQQ", "SPY")
 # taken fires 58% vs skipped 45%, robust across trailing 8/10/12). Regimes persist; trade only
 # while the measured one is alive.
 E0_REGIME_STALE_DAYS = 5          # a report this old is dead telemetry → PARKED, never armed
+# Pre-registered family KILL (frozen 2026-08-21 with the forward walk, wired into the gate
+# 2026-08-31 when the ledgers exposed the race): overall forward record < 45% (the placebo
+# rate) once >= 20 entries have decided retires the FAMILY — and it OUTRANKS the trailing
+# re-arm, else a hot streak inside a dead record could arm live money into a killed family.
+E0_KILL_MIN_DECIDED = 20
+E0_KILL_WINRATE = 0.45
 
 
 def e0_regime_status(report: dict | None, trailing: int, min_winrate: float,
@@ -190,6 +196,16 @@ def e0_regime_status(report: dict | None, trailing: int, min_winrate: float,
                     "newest_entry": newest.isoformat() if newest else None}
     decided = [e for e in entries if isinstance(e, dict)
                and e.get("scalp") in ("favorable", "adverse")]
+    # KILL outranks the trailing window: a family measured below placebo over the full
+    # pre-registered sample is retired even while a hot trailing streak reads >= the floor.
+    if len(decided) >= E0_KILL_MIN_DECIDED:
+        overall_wins = sum(1 for e in decided if e["scalp"] == "favorable")
+        overall = overall_wins / len(decided)
+        if overall < E0_KILL_WINRATE:
+            return {"armed": False, "reason": "e0_family_killed",
+                    "decided": len(decided), "wins": overall_wins,
+                    "win_rate": round(overall, 3),
+                    "kill_bar": f"<{E0_KILL_WINRATE:.0%} at n>={E0_KILL_MIN_DECIDED}"}
     window = decided[-trailing:]
     if len(window) < trailing:
         return {"armed": True, "reason": f"history_short ({len(window)}/{trailing})",
