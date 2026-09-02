@@ -68,6 +68,25 @@ def _race(spy, i, d, fav_pts):
     return "neither"
 
 
+def _race_wide(spy, i, d):
+    """2026-09-02 sweep survivor F7:t1/s0.8/eod — the WIDE exit shape on the same fires:
+    target +1.0 before stop -0.8, horizon to close. The sweep's coherent structural finding:
+    every 0.4-stop cell was deeply negative and every 0.8-stop cell positive on holdout —
+    the ±0.5/0.6 race was death by whipsaw, not (only) a dead entry. Paper-only."""
+    base = spy[i]["close"]
+    for b in spy[i + 1:]:
+        adv = (base - b["low"]) if d == "bull" else (b["high"] - base)
+        fav = (b["high"] - base) if d == "bull" else (base - b["low"])
+        if adv >= 0.8:
+            return "adverse"
+        if fav >= 1.0:
+            return "favorable"
+    if not spy[i + 1:]:
+        return "neither"
+    pts = (spy[-1]["close"] - base) if d == "bull" else (base - spy[-1]["close"])
+    return "favorable" if pts > 0 else "adverse" if pts < 0 else "neither"
+
+
 def forward_paths() -> list[Path]:
     seen: dict[str, Path] = {}
     for p in sorted(HIST_DIR.glob("*.json")):
@@ -156,25 +175,71 @@ def score_day(path: Path, date: str) -> list[dict]:
                     "et": str(fire["bar_ts"].astimezone(timezone.utc))[11:16],
                     "symbol": fire.get("symbol"),
                     **{k: _race(spy, i, d, f) for k, f in RACES.items()},
-                    "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"])})
+                    "fade_scalp": _race(spy, i, fade_dir, RACES["scalp"]),
+                    "wide": _race_wide(spy, i, d)})
+
+    # F2:follow-day overnight (sweep survivor, SHARES vehicle): 15:55 -> next-open in the
+    # direction of the day. Scored as its own row so the summary tracks it separately; the
+    # next session's open resolves it, so the row lands one day late by construction.
+    first = spy[0] if spy else None
+    close_b = next((b for b in spy if str(b["dt"])[11:16] == "19:55"), None)
+    if first and close_b:
+        day_ret = close_b["close"] - first["open"]
+        if abs(day_ret) >= 0.10:
+            out.append({"date": date, "dir": "bull" if day_ret > 0 else "bear",
+                        "et": "19:55", "family": "overnight_follow",
+                        "close_px": close_b["close"]})
     return out
 
 
 def main() -> int:
-    entries: list[dict] = []
+    rows: list[dict] = []
     for p in forward_paths():
-        entries.extend(score_day(p, p.stem if p.stem != "bars_5m" else p.parent.name))
+        rows.extend(score_day(p, p.stem if p.stem != "bars_5m" else p.parent.name))
+    # Overnight rows resolve against the NEXT session's 09:35 close; unresolved ones stay
+    # pending (no outcome key) and never count.
+    paths = {(p.stem if p.stem != "bars_5m" else p.parent.name): p for p in forward_paths()}
+    dates_sorted = sorted(paths)
+    for r in rows:
+        if r.get("family") != "overnight_follow":
+            continue
+        later = [d for d in dates_sorted if d > r["date"]]
+        if not later:
+            continue
+        nxt = _load_day(paths[later[0]])
+        if nxt is None:
+            continue
+        open_b = next((b for b in nxt["SPY"] if str(b["dt"])[11:16] == "13:35"), None)
+        if open_b is None:
+            continue
+        pts = (open_b["close"] - r["close_px"]) if r["dir"] == "bull" else \
+              (r["close_px"] - open_b["close"])
+        r["overnight"] = "favorable" if pts > 0 else "adverse" if pts < 0 else "neither"
+        r["pts"] = round(pts, 2)
+    entries = [r for r in rows if r.get("family") != "overnight_follow"]
+    overnight = [r for r in rows if r.get("family") == "overnight_follow"]
     print(f"forward sessions since {FREEZE}: "
-          f"{len(set(e['date'] for e in entries))} | entries: {len(entries)}")
-    report = {"freeze": FREEZE, "entries": entries, "summary": {}}
-    for rn, fav in [*RACES.items(), ("fade_scalp", RACES["scalp"])]:
+          f"{len(set(e['date'] for e in entries))} | entries: {len(entries)} "
+          f"| overnight rows: {len(overnight)}")
+    report = {"freeze": FREEZE, "entries": rows, "summary": {}}
+    for rn, fav in [*RACES.items(), ("fade_scalp", RACES["scalp"]), ("wide", 1.0)]:
         nn = len(entries)
         f = sum(1 for e in entries if e.get(rn) == "favorable")
         a = sum(1 for e in entries if e.get(rn) == "adverse")
         win = f / nn if nn else 0.0
-        exp = ((f * fav - a * LOSS) / nn * 50 - 2) if nn else 0.0
+        loss_pts = 0.8 if rn == "wide" else LOSS
+        exp = ((f * fav - a * loss_pts) / nn * 50 - 2) if nn else 0.0
         report["summary"][rn] = {"n": nn, "win": round(win, 3), "exp_usd": round(exp, 2)}
         print(f"  {rn}: n={nn} win={win:.1%} exp=${exp:+.2f}/trade")
+    decided_on = [r for r in overnight if r.get("overnight") in ("favorable", "adverse")]
+    if decided_on:
+        w = sum(1 for r in decided_on if r["overnight"] == "favorable")
+        report["summary"]["overnight_follow"] = {
+            "n": len(decided_on), "win": round(w / len(decided_on), 3),
+            "avg_pts": round(sum(r["pts"] for r in decided_on) / len(decided_on), 3),
+            "vehicle": "shares"}
+        print(f"  overnight_follow (shares): n={len(decided_on)} win={w/len(decided_on):.1%} "
+              f"avg={report['summary']['overnight_follow']['avg_pts']:+.2f} SPY pts")
     s = report["summary"].get("scalp", {})
     if s.get("n", 0) >= 20:
         verdict = ("ARM-ELIGIBLE (check 4-week sustain)" if s["win"] >= 0.55
