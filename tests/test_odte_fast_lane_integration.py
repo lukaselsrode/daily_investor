@@ -289,3 +289,41 @@ def test_wedged_tick_exits_for_launchd_restart(tmp_path, monkeypatch):
     kinds = [e["event_type"] for e in events]
     assert "transport_wedged_restart" in kinds     # the wedge is journaled…
     assert "shadow_session_end" in kinds           # …and the finally still ran
+
+
+def test_stale_bars_mid_session_exit_for_restart(tmp_path, monkeypatch):
+    # 2026-09-01: quotes kept flowing while the bars refresh silently died — the loop ticked,
+    # tape_generated_at stayed fresh, and the midday fire was only ever seen by replay. When
+    # the newest bar ages past the threshold mid-session, the daemon must exit for a restart
+    # (journaled), because a lying transport is indistinguishable from a quiet tape otherwise.
+    from datetime import datetime, timedelta, timezone
+
+    import pytest
+
+    token = tmp_path / "token.json"
+    token.write_text(json.dumps({"access_token": "fake",
+                                 "expires_at": time.time() + 400_000.0}))
+    session = FakeMcpSession()
+
+    async def factory():
+        return session
+    client = mc.OdteMcpClient(token_path=str(token), session_factory=factory)
+
+    old = datetime.now(timezone.utc) - timedelta(minutes=45)
+
+    async def quiet_tick(self, now):
+        self.tape_state = {"bars": {"SPY": [{"ts": old, "open": 1.0, "high": 1.0,
+                                             "low": 1.0, "close": 1.0, "volume": 1.0,
+                                             "session": "reg"}]}}
+        return {"session_open": True, "state": self.state}
+
+    monkeypatch.setattr(fl.FastLaneDaemon, "tick", quiet_tick)
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(fl.run_fast_lane(client, account_number="435050133",
+                                     state_dir=tmp_path, mode="shadow", once=False))
+    assert exc.value.code == 1
+    shadow_path = tmp_path / "shadow" / "decision_journal.jsonl"
+    events = [json.loads(line) for line in shadow_path.read_text().splitlines()]
+    kinds = [e["event_type"] for e in events]
+    assert "bars_stale_restart" in kinds
+    assert "shadow_session_end" in kinds

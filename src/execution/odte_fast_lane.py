@@ -1014,6 +1014,14 @@ OFF_SESSION_SLEEP_SECONDS = 60.0
 # blindness at ~2 minutes instead of 90. Generous vs the slowest healthy tick (bars-boundary
 # pull ~10-20s); never tightened casually.
 TICK_HARD_TIMEOUT_SECONDS = 120.0
+# BARS-AGE SELF-CHECK (2026-09-01): the week's second transport failure shape — the loop keeps
+# ticking and quotes keep flowing (so tape_generated_at stays fresh) while the BARS refresh
+# silently fails, so new fires never compute; the 09-01 midday fire was sighted only by the
+# nightly replay. The hang timeout cannot see this (nothing hangs). If the newest SPY bar is
+# older than this mid-session while the loop is alive, the transport is lying, not slow —
+# journal and exit for a fresh-connection restart. 20 min = 4 missed 5-minute boundaries;
+# the 16:00-16:05 tail maxes at ~10 min, comfortably inside.
+BARS_STALE_RESTART_SECONDS = 1200.0
 
 
 async def run_fast_lane(client: Any, *, account_number: str,
@@ -1062,6 +1070,20 @@ async def run_fast_lane(client: Any, *, account_number: str,
                 break
             if once:
                 return status
+            if status.get("session_open"):
+                spy_bars = ((daemon.tape_state or {}).get("bars") or {}).get("SPY") or []
+                newest = max((b["ts"] for b in spy_bars), default=None)
+                if newest is not None and (now - newest).total_seconds() > BARS_STALE_RESTART_SECONDS:
+                    transport_wedged = True
+                    logger.error("bars stale %.0fs mid-session — transport lying; exiting "
+                                 "for launchd restart", (now - newest).total_seconds())
+                    try:
+                        daemon._journal({"newest_bar_ts": newest.isoformat(),
+                                         "stale_seconds": round((now - newest).total_seconds())},
+                                        "bars_stale_restart", shadow=True, now=now)
+                    except Exception:
+                        pass
+                    break
             et = now.astimezone(_ET)
             if et.time() >= SESSION_END_ET and et.weekday() < 5:
                 break
