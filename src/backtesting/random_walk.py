@@ -281,6 +281,8 @@ def random_window_backtest(
 
         try:
             win_precomp = _slice_precomp(precomp, s)
+            # archetype_aware is left at its config-following default on purpose: the
+            # robust scan must simulate the same per-archetype exit ladder live runs.
             sim = run_simulation(
                 win_precomp, params,
                 starting_capital=starting_capital,

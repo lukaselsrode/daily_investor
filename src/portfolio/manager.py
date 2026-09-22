@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import math
 import os
 import time
 from typing import TYPE_CHECKING
@@ -121,6 +122,9 @@ class PortfolioManager:
         self._broker = broker
         self._risk = risk
         self._harvest = harvest
+        # Cash a buy must leave free for the broker to accept it (see
+        # BrokerAdapter.buy_cash_buffer_pct). Paper/sim brokers declare 0.
+        self._cash_buffer = max(0.0, float(getattr(broker, "buy_cash_buffer_pct", 0.0) or 0.0))
         self._auto_approve   = AUTO_APPROVE        if auto_approve  is None else auto_approve
         self._use_sentiment  = USE_SENTIMENT_ANALYSIS if use_sentiment is None else use_sentiment
         # Set per-run by rebalance(); guards the end-of-run ETF sweep so a Claude
@@ -353,6 +357,7 @@ class PortfolioManager:
     ) -> None:
         max_ws = RISK_LIMITS["max_whole_share_buys_per_run"]
         max_ws_mult = RISK_LIMITS["max_whole_share_allocation_multiplier"]
+        min_order = RISK_LIMITS["min_order_amount"]
         ws_count = 0
 
         for idx, (symbol, alloc) in enumerate(queue):
@@ -372,30 +377,69 @@ class PortfolioManager:
                 failed.append(symbol)
                 continue
 
-            max_alloc = alloc * max_ws_mult
-            if current_price > max_alloc:
-                logger.warning(
-                    f"{symbol}: price ${current_price:.2f} > {max_ws_mult}× original alloc "
-                    f"${max_alloc:.2f} — skipping whole-share fallback"
+            # Size to the ORIGINAL allocation, not to one share. The fallback used
+            # to hard-code quantity 1, so a $40 ladder budget into a $19.41 name was
+            # re-checked as a $19.41 order and lost to the $30 min_order — while
+            # 2 shares ($38.82) fit (2026-09-16 HMY). One share may still overshoot
+            # the allocation by up to max_ws_mult (the historical tolerance); more
+            # than one share never exceeds it. The broker cash buffer applies to the
+            # per-share cost so the order clears the collar hold.
+            available_cash = self._broker.get_cash()
+            unit_cost = current_price * (1.0 + self._cash_buffer)
+            budget = min(alloc, available_cash)
+            quantity = int(budget // unit_cost)
+            if quantity < 1:
+                max_alloc = alloc * max_ws_mult
+                if unit_cost <= max_alloc and unit_cost <= available_cash:
+                    quantity = 1
+                else:
+                    logger.warning(
+                        f"{symbol}: one share ${current_price:.2f} exceeds "
+                        f"{max_ws_mult}× original alloc ${max_alloc:.2f} or cash "
+                        f"${available_cash:.2f} — skipping whole-share fallback"
+                    )
+                    skipped.append(symbol)
+                    continue
+            order_amount = quantity * current_price
+            if order_amount < min_order:
+                logger.info(
+                    f"Whole-share {symbol}: {quantity} share(s) = ${order_amount:.2f} "
+                    f"below min_order_amount ${min_order:.2f} — skipping"
                 )
                 skipped.append(symbol)
                 continue
 
             if holdings is not None:
-                available_cash = self._broker.get_cash()
                 _d = self._risk.can_buy(
-                    symbol, current_price, holdings, agg_df, portfolio_value, available_cash, sector_exposure
+                    symbol, order_amount, holdings, agg_df, portfolio_value, available_cash,
+                    sector_exposure, cash_buffer_pct=self._cash_buffer,
                 )
                 if not _d.approved:
                     logger.info(f"Whole-share {symbol} blocked by risk re-check: {_d.reason}")
                     skipped.append(symbol)
                     continue
+                # Position/sector caps may have trimmed the allocation: honour them
+                # by dropping shares, never by exceeding the approved amount.
+                if _d.adjusted_allocation < order_amount - 1e-9:
+                    quantity = int(_d.adjusted_allocation // current_price)
+                    order_amount = quantity * current_price
+                    if quantity < 1 or order_amount < min_order:
+                        logger.info(
+                            f"Whole-share {symbol}: risk-trimmed to ${_d.adjusted_allocation:.2f} "
+                            f"= {quantity} share(s) — below min_order, skipping"
+                        )
+                        skipped.append(symbol)
+                        continue
 
-            if self._broker.buy_whole(symbol, 1).success:
+            logger.info(
+                f"Whole-share {symbol}: {quantity} × ${current_price:.2f} = ${order_amount:.2f} "
+                f"(alloc ${alloc:.2f}, cash ${available_cash:.2f})"
+            )
+            if self._broker.buy_whole(symbol, quantity).success:
                 purchased.append(symbol)
                 ws_count += 1
                 self._record_buy(symbol)
-                self._update_local_exposures_after_buy(symbol, current_price, agg_df, sector_exposure)
+                self._update_local_exposures_after_buy(symbol, order_amount, agg_df, sector_exposure)
             else:
                 failed.append(symbol)
 
@@ -1037,9 +1081,19 @@ class PortfolioManager:
                         try:
                             if self._auto_approve or self._confirm(f"Buy ${amt:,.2f} of {etf}?"):
                                 result = self._broker.buy_fractional(etf, amt)
-                                logger.info(f"ETF {etf}: {result.state}")
+                                if result.success:
+                                    logger.info(f"ETF {etf}: {result.state}")
+                                else:
+                                    logger.warning(
+                                        f"ETF {etf}: ${amt:.2f} order failed — {result.detail}"
+                                    )
                         except Exception as e:
                             logger.error(f"ETF buy failed for {etf}: {e}")
+                    # The open-orders cache was filled before these orders existed;
+                    # refresh it so the stock phase's get_cash() subtracts them
+                    # (2026-09-16: $360 of unconfirmed ETF orders were invisible and
+                    # the stock loop sized against $119.99 of phantom cash).
+                    self._broker.clear_orders_cache()
         else:
             # Subsequent iterations: ETF sleeve already funded; all cash is for stocks.
             stock_amount = total_cash
@@ -1574,11 +1628,15 @@ class PortfolioManager:
             # approved) name at >= min_order rather than the below-min_order
             # proportional share. As cash is consumed down the ranks, later names
             # drop below min_order and the loop exits at the cash check above — so
-            # the budget concentrates into the top few names. Risk caps below still
-            # apply (and can push a name back under min_order → skipped, ladder
-            # continues to the next).
+            # the budget concentrates into the top few names. When the remainder
+            # after this order could not fund another one, fold it in: stranded
+            # stock cash is re-split 90/10 next run and leaks to ETFs. Position /
+            # sector caps below still apply; the cash cap in RiskManager.can_buy
+            # never pushes an order below min_order when cash covers one.
             if _concentrate:
                 alloc = min(max(alloc, RISK_LIMITS["min_order_amount"]), cash)
+                if cash - alloc < RISK_LIMITS["min_order_amount"]:
+                    alloc = cash
 
             if (
                 row.get("strategy_bucket") == "contrarian_watchlist"
@@ -1740,6 +1798,7 @@ class PortfolioManager:
             _buy_dec = self._risk.can_buy(
                 symbol, alloc, holdings, agg_df, portfolio_value, cash, sector_exposure,
                 n_remaining_candidates=n_remaining,
+                cash_buffer_pct=self._cash_buffer,
             )
             ok, reason, adj_alloc = (
                 _buy_dec.approved, _buy_dec.reason, _buy_dec.adjusted_allocation
@@ -2026,6 +2085,14 @@ class PortfolioManager:
             )
         elif remaining > 0 and ETFS:
             sweep_amount = self._compute_etf_sweep_amount(remaining, effective_index_pct)
+            if self._cash_buffer > 0:
+                _spendable = math.floor(remaining / (1.0 + self._cash_buffer) * 100.0) / 100.0
+                if sweep_amount > _spendable:
+                    logger.info(
+                        f"ETF sweep ${sweep_amount:.2f} trimmed to ${_spendable:.2f} "
+                        f"(broker cash buffer {self._cash_buffer:.0%})"
+                    )
+                    sweep_amount = _spendable
             if sweep_amount < RISK_LIMITS["min_order_amount"]:
                 logger.info(
                     f"ETF sweep skipped — deficit ${sweep_amount:.2f} < "

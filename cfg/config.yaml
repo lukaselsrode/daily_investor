@@ -290,7 +290,18 @@ sell_rules:
   # on names that would have recovered and compounded.
   stop_loss_pct: -0.3
   # 2026-06-11: -0.39 -> -0.4405 (bear-validated candidate; rode winners looser).
+  # NOTE: with archetype_management enabled every position takes its archetype's
+  # trailing_stop_pct instead (live AND sim) — this global value is the fallback only.
   trailing_stop_pct: -0.4405
+  # 2026-09-09 "hold like Buffett": the trailing stop is PROFIT-ARMED. It only goes
+  # live once the position's peak has been >= cost x (1 + 0.30); until then price
+  # alone never sells — only stop_loss (catastrophe) or a thesis break can. Ledger
+  # evidence (46 trailing-stop exits since 2026-05-25): only 7 were winners at exit,
+  # 39 fired on names merely 1-13% below cost, and 61% of the sold names were higher
+  # 90 days later. The archetype trails below are all <= -0.20, so
+  # (1 + 0.30) x (1 - 0.22) >= 1.0: an armed trail can never realise a loss.
+  # Simulator mirrors this (backtesting.simulator._TRAIL_ARM_GAIN). 0.0 = legacy.
+  trailing_stop_arm_gain: 0.30
   # take_profit_pct raised to 1.50 (2026-05): with harvest now at +50%,
   # full-exit threshold raised to +150% to avoid collision and let true
   # compounders run well past harvest. Section 2 sweep showed +150% ≡ +300%
@@ -317,45 +328,54 @@ sell_rules:
   min_days_held_before_value_exit: 21
 archetype_management:
   enabled: true
+  # 2026-09-09: the four -0.06/-0.07 trails below were hand-set on 2026-05-29, never
+  # validated, and were the ONLY trailing stop that ever ran (they override the
+  # tuned global). Widened to -0.20 (tuner slot bounds -0.25..-0.04) alongside the
+  # profit-armed trail in sell_rules — a Buffett hold gives winners room.
+  # 2026-09-09 (same session): harvest_profit_threshold 0.18..0.70 -> 0.80 for every
+  # archetype. These override sell_rules.take_profit_pct (0.8042) the same way the
+  # trails did, so live was full-exiting winners at +18..+28% while the tuned ladder
+  # said +80%. 0.80 = tuner slot upper bound. The "still fundamentally cheap -> hold"
+  # exception (take_profit_value_floor_multiplier) still applies above it.
   quality_compounder:
     trim_profit_threshold: 0.3
-    harvest_profit_threshold: 0.7
+    harvest_profit_threshold: 0.8
     trailing_stop_pct: -0.22
     minimum_hold_days: 60
     thesis_exit_requires_confirmation: true
     allow_deeper_drawdown: true
   legacy_turnaround:
     trim_profit_threshold: 0.1
-    harvest_profit_threshold: 0.2
-    trailing_stop_pct: -0.06
+    harvest_profit_threshold: 0.8
+    trailing_stop_pct: -0.20
     minimum_hold_days: 5
     thesis_exit_requires_confirmation: false
     allow_deeper_drawdown: false
   speculative_momentum:
     trim_profit_threshold: 0.1
-    harvest_profit_threshold: 0.7
+    harvest_profit_threshold: 0.8
     trailing_stop_pct: -0.22
     minimum_hold_days: 60
     thesis_exit_requires_confirmation: false
     allow_deeper_drawdown: false
   value_recovery:
     trim_profit_threshold: 0.12
-    harvest_profit_threshold: 0.25
-    trailing_stop_pct: -0.07
+    harvest_profit_threshold: 0.8
+    trailing_stop_pct: -0.20
     minimum_hold_days: 7
     thesis_exit_requires_confirmation: false
     allow_deeper_drawdown: false
   defensive_income:
     trim_profit_threshold: 0.08
-    harvest_profit_threshold: 0.18
-    trailing_stop_pct: -0.06
+    harvest_profit_threshold: 0.8
+    trailing_stop_pct: -0.20
     minimum_hold_days: 5
     thesis_exit_requires_confirmation: false
     allow_deeper_drawdown: false
   core_default:
     trim_profit_threshold: 0.15
-    harvest_profit_threshold: 0.28
-    trailing_stop_pct: -0.07
+    harvest_profit_threshold: 0.8
+    trailing_stop_pct: -0.20
     minimum_hold_days: 7
     thesis_exit_requires_confirmation: false
     allow_deeper_drawdown: false

@@ -933,9 +933,12 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
                             if arch_policy is not None:
                                 st.divider()
                                 st.markdown("**Management policy:**")
+                                from util import SELL_RULES as _sr_ui
+                                _arm = float(_sr_ui.get("trailing_stop_arm_gain", 0.0))
+                                _arm_str = f" (arms at +{_arm:.0%})" if _arm > 0 else ""
                                 st.markdown(f"Trim at **{arch_policy.trim_profit_threshold:.0%}** · "
                                             f"Harvest at **{arch_policy.harvest_profit_threshold:.0%}** · "
-                                            f"Stop **{arch_policy.trailing_stop_pct:.0%}** · "
+                                            f"Trail **{arch_policy.trailing_stop_pct:.0%}**{_arm_str} · "
                                             f"Min hold **{arch_policy.minimum_hold_days}d**")
 
             # Decision diagnostics (all non-HOLD/BUY states)

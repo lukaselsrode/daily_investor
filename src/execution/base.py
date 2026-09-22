@@ -30,6 +30,13 @@ class BrokerAdapter(ABC):
 
     is_live: bool = True  # False for PaperBroker — skips side-effects like CSV saves
 
+    # Fraction of cash a buy must leave uncommitted for the order to be accepted.
+    # Robinhood pays fractional orders from cash only and validates the rounded
+    # share quantity at the live ask, so a $40.00 order into $40.00 of cash is
+    # rejected ("You can only purchase N shares"). Sizing code divides available
+    # cash by (1 + buffer) before capping an order; 0.0 means "spend to the cent".
+    buy_cash_buffer_pct: float = 0.0
+
     @abstractmethod
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
         """Place a fractional dollar-amount buy order."""

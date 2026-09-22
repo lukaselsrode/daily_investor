@@ -11,11 +11,18 @@ import datetime
 import logging
 import os
 import sys
+import time
 
 from dotenv import load_dotenv
 
 from data.market import get_data as generate_daily_undervalued_stocks
 from execution.robinhood import RobinhoodBroker
+from portfolio.funding import (
+    deposit_marker_path,
+    plan_deposit,
+    read_last_deposit_date,
+    record_deposit,
+)
 from portfolio.harvest import HarvestManager
 from portfolio.manager import PortfolioManager
 from portfolio.risk import RiskManager
@@ -23,6 +30,7 @@ from strategy.regimes.detector import get_current_regime
 from util import (
     AUTO_APPROVE,
     CONFIDENCE_THRESHOLD,
+    CONTRIBUTION_TIMING_PARAMS,
     DATA_DIRECTORY,
     DIVIDEND_PARAMS,
     METRIC_THRESHOLD,
@@ -88,22 +96,67 @@ def save_holdings_csv(holdings: dict) -> None:
         logger.warning(f"Could not save holdings CSV: {e}")
 
 
+_DEPOSIT_MARKER = deposit_marker_path(DATA_DIRECTORY)
+_DEPOSIT_CREDIT_TIMEOUT_S = 90
+_DEPOSIT_CREDIT_POLL_S = 10
+
+
+def _wait_for_deposit_credit(target: float) -> float:
+    """Robinhood credits an ACH deposit as instant buying power within seconds; wait
+    for it so the run sizes against real cash rather than the pre-deposit balance."""
+    deadline = time.monotonic() + _DEPOSIT_CREDIT_TIMEOUT_S
+    available = _broker.get_cash()
+    while available < target - 0.01 and time.monotonic() < deadline:
+        time.sleep(_DEPOSIT_CREDIT_POLL_S)
+        available = _broker.get_cash()
+    if available >= target - 0.01:
+        logger.info(f"Deposit credited — ${available:,.2f} available")
+    else:
+        logger.warning(
+            f"Deposit not yet reflected after {_DEPOSIT_CREDIT_TIMEOUT_S}s "
+            f"(${available:,.2f} available) — proceeding with what is there"
+        )
+    return available
+
+
 def add_funds_to_account(target_amount: float | None = None) -> None:
     """Deposit up to the weekly target. `target_amount` overrides WEEKLY_INVESTMENT
-    when the contribution-timing overlay recommends a different amount this week —
-    the existing confirmation prompt is unchanged (no new automatic money movement)."""
+    when the contribution-timing overlay recommends a different amount this week.
+
+    Automated op-mode (AUTO_APPROVE) requests the transfer without a prompt; the
+    other modes keep the [y/n] confirmation. Both paths share the same guards:
+    one deposit per calendar day, and never more than the contribution-timing
+    ceiling (`max_weekly_contribution`) in a single request.
+    """
     target = WEEKLY_INVESTMENT if target_amount is None else float(target_amount)
     available = _broker.get_cash()
-    if available >= target:
-        logger.info(f"Sufficient cash (${available:,.2f} ≥ ${target:,.2f}) — no deposit needed")
+    today = datetime.date.today()
+    plan = plan_deposit(
+        available,
+        target,
+        max_deposit=float(CONTRIBUTION_TIMING_PARAMS.get("max_weekly_contribution", 0.0) or 0.0),
+        last_deposit_date=read_last_deposit_date(_DEPOSIT_MARKER),
+        today=today,
+    )
+    if not plan.needed:
+        logger.info(plan.reason)
         return
-    needed = target - available
-    resp = input(
-        f"Cash ${available:,.2f} < target ${target:,.2f}. Deposit ${needed:,.2f}? [y/n] "
-    ).strip().lower()
-    if resp not in ("y", "yes"):
+    if AUTO_APPROVE:
+        logger.info(f"AUTO-APPROVED: deposit ${plan.amount:,.2f} ({plan.reason})")
+    else:
+        resp = input(
+            f"{plan.reason}. Deposit ${plan.amount:,.2f}? [y/n] "
+        ).strip().lower()
+        if resp not in ("y", "yes"):
+            logger.info("Deposit declined at prompt")
+            return
+    result = _broker.add_funds(plan.amount)
+    if result is None:
+        logger.error("Deposit was not accepted by the broker — continuing without it")
         return
-    _broker.add_funds(needed)
+    record_deposit(_DEPOSIT_MARKER, today, plan.amount, result.get("state"))
+    # A capped request cannot reach the full target; wait for what was asked for.
+    _wait_for_deposit_credit(min(target, available + plan.amount))
 
 
 _CONTRIBUTION_LOG_CSV = os.path.join(DATA_DIRECTORY, "contribution_timing_log.csv")

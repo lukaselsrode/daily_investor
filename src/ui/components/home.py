@@ -100,6 +100,7 @@ def render() -> None:
         sr = cfg.get("sell_rules", {})
         st.metric("stop_loss_pct", sr.get("stop_loss_pct", "—"))
         st.metric("trailing_stop_pct", sr.get("trailing_stop_pct", "—"))
+        st.metric("trailing_stop_arm_gain", sr.get("trailing_stop_arm_gain", "—"))
     with c4:
         st.metric("weekly_investment", f"${cfg.get('weekly_investment', '—')}")
         regime_cfg = cfg.get("regime", {})

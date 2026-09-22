@@ -97,6 +97,11 @@ def _sim_kwargs(**extra) -> dict:
         weekly_contribution=0.0,
         rebalance_frequency_days=50,  # > n_days: no mid-window rebuys, deterministic book
         cs_params=_permissive_cs(),
+        # These tests exercise pricing/accounting mechanics against the GLOBAL exit
+        # ladder (stop_loss / trailing / min-hold from sell_rules + risk_limits). The
+        # simulator's default now follows archetype_management.enabled, whose
+        # per-archetype min-hold (up to 60d) would mask the forced exits below.
+        archetype_aware=False,
     )
     kw.update(extra)
     return kw

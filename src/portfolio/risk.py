@@ -3,7 +3,7 @@ portfolio/risk.py — RiskManager.
 
 All risk checks are centralized here:
   - liquidity gate (min_volume)
-  - order size cap (max_order_pct_of_cash)
+  - order size cap (max_order_pct_of_cash; never below min_order when cash covers one)
   - single-position cap (max_single_position_pct)
   - sector cap (max_sector_pct)
   - minimum order amount gate
@@ -12,6 +12,7 @@ All risk checks are centralized here:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 import pandas as pd
@@ -53,6 +54,7 @@ class RiskManager:
         available_cash: float,
         sector_exposure: dict | None = None,
         n_remaining_candidates: int | None = None,
+        cash_buffer_pct: float = 0.0,
     ) -> BuyDecision:
         max_single    = RISK_LIMITS["max_single_position_pct"]
         max_sector    = RISK_LIMITS["max_sector_pct"]
@@ -83,19 +85,44 @@ class RiskManager:
                             adjusted_allocation=0.0,
                         )
 
-        # Order size cap — raised to 1/n_remaining when few candidates remain so the stock
-        # budget is fully deployed rather than swept to ETFs by the end-of-run cash sweep.
+        # Order size cap. The cap spreads one run's cash across several names; it is
+        # relaxed (a) to 1/n_remaining when few candidates remain so the stock budget
+        # is fully deployed rather than swept to ETFs by the end-of-run cash sweep, and
+        # (b) to 1/affordable, where affordable = how many min_order orders the cash
+        # can fund. A slice below min_order cannot be spread, only skipped: on
+        # 2026-09-02 a $40 ladder budget was halved to $20 < $30 min_order and every
+        # top-ranked name was skipped; only the last bench name (uncapped at n == 1)
+        # ever bought. cash / floor(cash / min_order) >= min_order, so the cap alone
+        # can never reject an order the cash could cover.
+        effective_order_pct = max_order_pct
         if n_remaining_candidates and n_remaining_candidates > 0:
-            effective_order_pct = max(max_order_pct, 1.0 / n_remaining_candidates)
-        else:
-            effective_order_pct = max_order_pct
+            effective_order_pct = max(effective_order_pct, 1.0 / n_remaining_candidates)
+        affordable = int(available_cash // min_order) if min_order > 0 else 0
+        if affordable >= 1:
+            effective_order_pct = max(effective_order_pct, 1.0 / affordable)
         max_order = available_cash * effective_order_pct
         if allocation > max_order:
+            _rem = f"{n_remaining_candidates} remaining" if n_remaining_candidates else "ladder"
             logger.info(
                 f"{symbol}: order ${allocation:.2f} capped to {effective_order_pct:.0%} of cash "
-                f"(${available_cash:.2f}, {n_remaining_candidates} remaining) = ${max_order:.2f}"
+                f"(${available_cash:.2f}, {_rem}) = ${max_order:.2f}"
             )
             allocation = max_order
+
+        # Broker cash buffer: the adapter declares how much of cash an order must
+        # leave free to be accepted (Robinhood: fractional paid from cash only, share
+        # quantity rounded and re-priced at the live ask). Spending to the cent is
+        # rejected outright (2026-09-16: $40.00 into $40.00), so cap here and let
+        # the min_order check below reject honestly when the buffered slice is too
+        # small. Floored to the cent so the order never rounds back over the line.
+        if cash_buffer_pct > 0:
+            spendable = math.floor(available_cash / (1.0 + cash_buffer_pct) * 100.0) / 100.0
+            if allocation > spendable:
+                logger.info(
+                    f"{symbol}: order ${allocation:.2f} trimmed to ${spendable:.2f} "
+                    f"(broker cash buffer {cash_buffer_pct:.0%} on ${available_cash:.2f})"
+                )
+                allocation = spendable
 
         # Single-position cap
         if portfolio_value > 0:

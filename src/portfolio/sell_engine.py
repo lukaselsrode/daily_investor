@@ -4,7 +4,11 @@ portfolio/sell_engine.py — SellDecisionEngine.
 Decision hierarchy:
   HARD sells (execute immediately, sentiment cannot override):
     1. stop_loss_pct breached
-    2. trailing_stop from peak
+    2. trailing_stop from peak — PROFIT-ARMED: only live once the position's peak
+       has been >= cost * (1 + trailing_stop_arm_gain). Below that the trail is
+       inert and stop_loss is the only price-based exit ("hold like Buffett":
+       price alone never sells a name that hasn't first paid us; losses are
+       realised only on thesis break or catastrophe).
     3. yield trap + weak value
     4. quality floor breached
 
@@ -42,6 +46,27 @@ logger = logging.getLogger(__name__)
 # simulator (backtesting.simulator), so live and backtest stay in lock-step.
 _DEEPER_DD_FACTOR = float(SELL_RULES.get("allow_deeper_drawdown_factor", 1.5))
 _THESIS_CONFIRM_EVALS = int(SELL_RULES.get("thesis_exit_confirm_evals", 2))
+# Profit-armed trailing stop (sell_rules.trailing_stop_arm_gain). 0.0 = legacy
+# (trail live from day one). Same key in the simulator — live and backtest agree.
+_TRAIL_ARM_GAIN = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
+
+
+def trailing_stop_armed(peak_price: float | None, cost_basis: float | None,
+                        arm_gain: float | None = None) -> bool:
+    """True when the trailing stop may fire for this position.
+
+    Armed once the peak has cleared cost * (1 + arm_gain). With arm_gain <= 0 the
+    trail is always armed (legacy). When the cost basis is unknown the trail stays
+    DISARMED — the hold-biased default: a missing number must never sell a name.
+    arm_gain defaults to the live sell_rules.trailing_stop_arm_gain at call time.
+    """
+    if arm_gain is None:
+        arm_gain = _TRAIL_ARM_GAIN
+    if arm_gain <= 0:
+        return True
+    if peak_price is None or peak_price <= 0 or cost_basis is None or cost_basis <= 0:
+        return False
+    return peak_price >= cost_basis * (1.0 + arm_gain)
 
 
 class SellDecisionEngine:
@@ -170,7 +195,18 @@ class SellDecisionEngine:
             _trail_source = "archetype_rule"
         if peak_price is not None and peak_price > 0:
             current_p = safe_float(holding.get("price"))
-            if current_p is not None:
+            # Cost basis for arming: broker average, else back out of percent_change.
+            cost_basis = safe_float(holding.get("average_buy_price"))
+            if (not cost_basis or cost_basis <= 0) and current_p and percent_change is not None \
+                    and percent_change > -1.0:
+                cost_basis = current_p / (1.0 + percent_change)
+            _armed = trailing_stop_armed(peak_price, cost_basis)
+            if current_p is not None and not _armed:
+                logger.debug(
+                    "%s: trailing stop disarmed — peak $%.2f < cost $%.2f x (1 + %.0f%%)",
+                    symbol, peak_price, cost_basis or 0.0, _TRAIL_ARM_GAIN * 100,
+                )
+            if current_p is not None and _armed:
                 drawdown = (current_p / peak_price) - 1.0
                 if drawdown <= trailing_stop:
                     return SellDecision(

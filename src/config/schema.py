@@ -31,6 +31,7 @@ class RiskConfig:
 class SellRulesConfig:
     stop_loss_pct: float = -0.20
     trailing_stop_pct: float = -0.08
+    trailing_stop_arm_gain: float = 0.0
     take_profit_pct: float = 0.60
     take_profit_value_floor_multiplier: float = 1.20
     sell_weak_value_below: float = 0.45

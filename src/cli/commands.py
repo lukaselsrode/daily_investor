@@ -16,10 +16,39 @@ Commands:
 from __future__ import annotations
 
 import logging
+import os
+import signal
+from collections.abc import Callable
+from typing import Any
 
 import tuning.reports as _t
 
 logger = logging.getLogger(__name__)
+
+
+def _login_with_timeout(login_fn: Callable[[], Any], timeout_seconds: float | None = None) -> Any:
+    """Bound legacy login so a device challenge cannot stall data refresh."""
+    if timeout_seconds is None:
+        raw_timeout = os.getenv("FETCH_DATA_LOGIN_TIMEOUT_SECONDS", "90")
+        try:
+            timeout_seconds = max(0.0, float(raw_timeout))
+        except ValueError:
+            timeout_seconds = 90.0
+
+    if timeout_seconds <= 0 or not hasattr(signal, "SIGALRM"):
+        return login_fn()
+
+    def _raise_timeout(_signum: int, _frame: Any) -> None:
+        raise TimeoutError(f"Robinhood login timed out after {timeout_seconds:g} seconds")
+
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, _raise_timeout)
+    signal.setitimer(signal.ITIMER_REAL, timeout_seconds)
+    try:
+        return login_fn()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
 
 
 def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
@@ -54,7 +83,7 @@ def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
         )
     else:
         try:
-            login()
+            _login_with_timeout(login)
             authed = True
         except Exception as exc:
             # Unauthenticated mode still refreshes valuations/universe/fundamentals;

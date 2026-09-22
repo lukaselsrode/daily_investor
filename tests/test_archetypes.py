@@ -362,9 +362,13 @@ def test_archetype_affects_trailing_stop():
     At -8% from peak, legacy should trigger, compounder should not.
     """
     engine = SellDecisionEngine()
-    holding = _make_holding(5.0, price=92.0)  # slightly up from avg
     metrics = _make_metrics(value_metric=0.8)
-    peak_price = 100.0  # -8% from peak
+    # The trail is profit-armed: the peak must clear cost * (1 + arm_gain) first.
+    arm = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
+    peak_price = 100.0
+    avg = peak_price / (1.0 + arm + 0.05)
+    price = peak_price * 0.92                    # -8% from peak, still above cost
+    holding = _make_holding((price / avg - 1.0) * 100.0, price=price)
 
     legacy_policy   = get_archetype_policy("legacy_turnaround")
     compounder_policy = get_archetype_policy("quality_compounder")

@@ -13,12 +13,13 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pandas as pd
+import pytest
 
 from execution.paper import PaperBroker
 from portfolio.harvest import HarvestManager
 from portfolio.manager import PortfolioManager
 from portfolio.risk import RiskManager
-from util import RISK_LIMITS
+from util import CONFIDENCE_THRESHOLD, RISK_LIMITS
 
 
 def _pm(cash: float, use_sentiment: bool = True) -> PortfolioManager:
@@ -35,6 +36,39 @@ def _df(symbols, scores=None):
     if scores is None:
         scores = [0.8] * len(symbols)
     return pd.DataFrame({"symbol": symbols, "value_metric": scores})
+
+
+def _ranked_df(n: int) -> pd.DataFrame:
+    """n liquid candidates S0..S{n-1} with well-separated descending scores, all above
+    the live entry threshold, so the score jitter cannot reorder the top ranks."""
+    scores = [0.95, 0.85, 0.76, 0.68, 0.61, 0.55, 0.50, 0.48][:n]
+    return pd.DataFrame({
+        "symbol":         [f"S{i}" for i in range(n)],
+        "value_metric":   scores,
+        "volume":         [RISK_LIMITS["min_liquidity_volume"] * 10.0] * n,
+        "dollar_vol_21d": [max(RISK_LIMITS.get("min_dollar_volume", 0.0), 1.0) * 10.0] * n,
+    })
+
+
+def _all_buy(stocks_data, action="buy", regime=None):
+    return {
+        s["symbol"]: {"action": "BUY", "sentiment": "bullish",
+                      "confidence": float(CONFIDENCE_THRESHOLD) + 10.0, "reasoning": "x"}
+        for s in stocks_data
+    }
+
+
+def _record_buys(pm: PortfolioManager) -> list[tuple[str, float]]:
+    """PaperBroker does not log orders; wrap buy_fractional to capture (symbol, amount)."""
+    orders: list[tuple[str, float]] = []
+    real = pm._broker.buy_fractional
+
+    def _wrapped(symbol, amount):
+        orders.append((symbol, amount))
+        return real(symbol, amount)
+
+    pm._broker.buy_fractional = _wrapped
+    return orders
 
 
 class TestAllocationPrecheck:
@@ -65,31 +99,57 @@ class TestAllocationPrecheck:
         assert called == []  # sentiment never invoked
 
     def test_small_budget_concentrates_instead_of_skipping(self, monkeypatch):
-        """Budget clears at least one order but per-candidate shares fall below
-        min_order → concentration ladder engages: the sentiment batch IS invoked
-        (on a trimmed top-ranked bench) so a concentrated buy can be placed,
-        rather than skipping the whole phase."""
+        """Budget clears exactly one order but per-candidate shares fall below
+        min_order → the ladder engages, sentiment runs on the trimmed bench, and the
+        TOP-ranked name is bought with the whole budget. (2026-09-02: the cash cap
+        halved the $40 ladder order to $20 < $30 and skipped the top two names;
+        only the 3rd bench name, uncapped at n_remaining == 1, was ever bought.)"""
         min_order = RISK_LIMITS["min_order_amount"]
         n = 8
-        # Spreading across 8 names → ~0.31*min_order each (< min_order), but the
-        # budget itself clears ~2 orders → concentration should trigger.
-        budget = min_order * 2.5
+        budget = min_order * 1.3
         pm = _pm(cash=budget)
+        # A realistic book: position/sector caps are % of portfolio, not of the budget.
+        monkeypatch.setattr(pm._broker, "get_portfolio_value", lambda: 100_000.0)
 
         called = []
         import data.sentiment as ds
         monkeypatch.setattr(
             ds, "get_batch_sentiment_recommendations",
-            lambda *a, **k: called.append(1) or {},  # all HOLD → still proves the path ran
+            lambda *a, **k: called.append(1) or _all_buy(*a, **k),
         )
+        orders = _record_buys(pm)
         purchased, skipped, failed = pm.buy_cycle(
-            _df([f"S{i}" for i in range(n)]),
+            _ranked_df(n),
             is_first_iteration=False,
             regime="neutral",
             effective_index_pct=0.77,
         )
-        assert called != []                 # concentration engaged → sentiment invoked
-        assert len(skipped) < n             # bench trimmed to the top-ranked ladder
+        assert called != []                          # concentration engaged → sentiment invoked
+        assert failed == []
+        assert purchased == ["S0"], (purchased, skipped)   # top-ranked, not the last bench name
+        assert len(orders) == 1 and orders[0][0] == "S0"
+        assert orders[0][1] == pytest.approx(budget)  # remainder folded in, nothing stranded
+
+    def test_ladder_deploys_full_budget_across_ranks(self, monkeypatch):
+        """Budget clears two orders: rank 1 is funded at min_order and the
+        sub-min_order remainder is folded into rank 2, so nothing is stranded
+        (stranded stock cash is re-split 90/10 next run and leaks to ETFs)."""
+        min_order = RISK_LIMITS["min_order_amount"]
+        budget = min_order * 2.4
+        pm = _pm(cash=budget)
+        monkeypatch.setattr(pm._broker, "get_portfolio_value", lambda: 100_000.0)
+        import data.sentiment as ds
+        monkeypatch.setattr(ds, "get_batch_sentiment_recommendations", _all_buy)
+        orders = _record_buys(pm)
+        purchased, skipped, failed = pm.buy_cycle(
+            _ranked_df(8), is_first_iteration=False,
+            regime="neutral", effective_index_pct=0.77,
+        )
+        assert purchased == ["S0", "S1"], (purchased, skipped, failed)
+        assert [sym for sym, _ in orders] == ["S0", "S1"]
+        assert orders[0][1] == pytest.approx(min_order)
+        assert orders[1][1] == pytest.approx(budget - min_order)
+        assert sum(amt for _, amt in orders) == pytest.approx(budget)
 
     def test_viable_budget_proceeds_past_precheck(self, monkeypatch):
         """A budget where the top candidate clears min_order must NOT trigger the

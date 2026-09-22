@@ -381,3 +381,124 @@ class TestRobinhoodBrokerAccountQueries:
         b = _make_broker(rb)
         result = b.get_open_orders()
         assert len(result) == 2
+
+
+# ---------------------------------------------------------------------------
+# Order settle polling, cash buffer, deposits (2026-09-21)
+# ---------------------------------------------------------------------------
+
+class TestBrokerCashBuffer:
+
+    def test_paper_broker_spends_to_the_cent(self):
+        assert PaperBroker().buy_cash_buffer_pct == 0.0
+
+    def test_robinhood_declares_collar_buffer(self):
+        from execution.robinhood import RobinhoodBroker
+        assert 0.0 < RobinhoodBroker.buy_cash_buffer_pct <= 0.10
+
+
+def _no_sleep(monkeypatch):
+    import execution.robinhood as mod
+    monkeypatch.setattr(mod.time, "sleep", lambda *_a, **_k: None)
+
+
+class TestRobinhoodOrderSettle:
+
+    def test_rejected_after_placement_is_a_failure(self, monkeypatch):
+        _no_sleep(monkeypatch)
+        rb = _make_rb_mock(fractional_response={"id": "6aaabc82-qqq", "state": "unconfirmed"})
+        rb.orders.get_stock_order_info = lambda oid: {"state": "rejected", "reject_reason": "insufficient buying power"}
+        res = _make_broker(rb).buy_fractional("QQQ", 40.0)
+        assert not res.success
+        assert res.state == "rejected"
+        assert "buying power" in res.detail
+        assert res.order_id == "6aaabc82-qqq"
+
+    def test_filled_reports_filled(self, monkeypatch):
+        _no_sleep(monkeypatch)
+        rb = _make_rb_mock(fractional_response={"id": "abc12345-xx", "state": "unconfirmed"})
+        rb.orders.get_stock_order_info = lambda oid: {"state": "filled"}
+        res = _make_broker(rb).buy_fractional("SPY", 40.0)
+        assert res.success and res.state == "filled"
+
+    def test_still_pending_at_timeout_stays_success(self, monkeypatch):
+        _no_sleep(monkeypatch)
+        import execution.robinhood as mod
+        monkeypatch.setattr(mod.RobinhoodBroker, "_ORDER_SETTLE_TIMEOUT_S", 0.0)
+        rb = _make_rb_mock(fractional_response={"id": "abc12345-xx", "state": "unconfirmed"})
+        rb.orders.get_stock_order_info = lambda oid: {"state": "queued"}
+        res = _make_broker(rb).buy_fractional("SPY", 40.0)
+        assert res.success and res.state == "queued"
+
+    def test_poll_error_never_fails_the_order(self, monkeypatch):
+        _no_sleep(monkeypatch)
+        rb = _make_rb_mock(fractional_response={"id": "abc12345-xx", "state": "confirmed"})
+
+        def boom(oid):
+            raise ConnectionError("down")
+
+        rb.orders.get_stock_order_info = boom
+        res = _make_broker(rb).buy_fractional("SPY", 40.0)
+        assert res.success and res.state == "confirmed"
+
+    def test_whole_share_rejected_after_placement(self, monkeypatch):
+        _no_sleep(monkeypatch)
+        rb = _make_rb_mock(market_response={"id": "def67890-yy", "state": "unconfirmed"})
+        rb.orders.get_stock_order_info = lambda oid: {"state": "cancelled"}
+        res = _make_broker(rb).buy_whole("B", 1)
+        assert not res.success and res.state == "cancelled"
+
+
+class TestRobinhoodAddFunds:
+
+    def _rb(self, banks, calls):
+        rb = _make_rb_mock()
+        rb.get_linked_bank_accounts = lambda: banks
+
+        def deposit(url, amount):
+            calls.append((url, amount))
+            return {"state": "pending", "amount": str(amount)}
+
+        rb.deposit_funds_to_robinhood_account = deposit
+        return rb
+
+    def test_uses_first_bank_by_default(self, monkeypatch):
+        monkeypatch.delenv("RB_DEPOSIT_BANK", raising=False)
+        calls = []
+        banks = [{"bank_account_nickname": "TOTAL CHECKING", "url": "u1"},
+                 {"bank_account_nickname": "COLLEGE", "url": "u2"}]
+        resp = _make_broker(self._rb(banks, calls)).add_funds(399.544)
+        assert resp["state"] == "pending"
+        assert calls == [("u1", 399.54)]
+
+    def test_env_selects_bank_by_nickname(self, monkeypatch):
+        monkeypatch.setenv("RB_DEPOSIT_BANK", "college")
+        calls = []
+        banks = [{"bank_account_nickname": "TOTAL CHECKING", "url": "u1"},
+                 {"bank_account_nickname": "COLLEGE", "url": "u2"}]
+        _make_broker(self._rb(banks, calls)).add_funds(100.0)
+        assert calls == [("u2", 100.0)]
+
+    def test_unknown_nickname_moves_no_money(self, monkeypatch):
+        monkeypatch.setenv("RB_DEPOSIT_BANK", "nope")
+        calls = []
+        banks = [{"bank_account_nickname": "TOTAL CHECKING", "url": "u1"}]
+        assert _make_broker(self._rb(banks, calls)).add_funds(100.0) is None
+        assert calls == []
+
+    def test_no_linked_bank_returns_none(self, monkeypatch):
+        monkeypatch.delenv("RB_DEPOSIT_BANK", raising=False)
+        calls = []
+        assert _make_broker(self._rb([], calls)).add_funds(100.0) is None
+        assert calls == []
+
+    def test_broker_error_returns_none(self, monkeypatch):
+        monkeypatch.delenv("RB_DEPOSIT_BANK", raising=False)
+        rb = _make_rb_mock()
+        rb.get_linked_bank_accounts = lambda: [{"bank_account_nickname": "X", "url": "u1"}]
+
+        def boom(url, amount):
+            raise RuntimeError("ach down")
+
+        rb.deposit_funds_to_robinhood_account = boom
+        assert _make_broker(rb).add_funds(100.0) is None

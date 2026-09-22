@@ -592,6 +592,9 @@ _sr = _app.get("sell_rules", {})
 SELL_RULES: dict = {
     "stop_loss_pct":                       float(_sr.get("stop_loss_pct",                       -0.12)),
     "trailing_stop_pct":                   float(_sr.get("trailing_stop_pct",                   -0.15)),
+    # Profit-armed trailing stop: the trail only arms once the position's peak is
+    # >= cost * (1 + arm_gain). 0.0 = legacy (trail live from day one).
+    "trailing_stop_arm_gain":              float(_sr.get("trailing_stop_arm_gain",                0.0)),
     "take_profit_pct":                     float(_sr.get("take_profit_pct",                      0.35)),
     "take_profit_value_floor_multiplier":  float(_sr.get("take_profit_value_floor_multiplier",   1.20)),
     "sell_weak_value_below":               float(_sr.get("sell_weak_value_below",                0.25)),

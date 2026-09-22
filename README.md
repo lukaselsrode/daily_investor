@@ -18,6 +18,7 @@ cat > .env <<EOF
 RB_ACCT=your_robinhood_email
 RB_CREDS=your_robinhood_password
 RB_MFA_SECRET=your_totp_secret        # optional — skips interactive MFA prompt
+RB_DEPOSIT_BANK=TOTAL CHECKING        # optional — linked-bank nickname for weekly deposits (default: first linked)
 ANTHROPIC_API_KEY=your_anthropic_key  # required for sentiment + LLM tune review
 FMP_KEY=your_fmp_key                  # optional — enables FMP backfills / survivorship-free cache refresh
 EOF
@@ -337,7 +338,7 @@ make fmp-build-dead-universe
 
 # Live trading
 make run                                    # Safe mode — manual confirmation at each step
-make run OP_MODE=automated                  # Automated mode — no prompts
+make run OP_MODE=automated                  # Automated mode — no prompts (deposits the weekly shortfall on its own)
 make run SKIP_DATA=1                        # Safe mode, reuse cached CSVs (faster)
 make run OP_MODE=no-sentiment SKIP_DATA=1   # No sentiment, no trades — scoring + logic preview only
 make run SKIP_NEWS=1                        # Refresh data but reuse cached news (skip slow news scrape)
@@ -564,7 +565,7 @@ When a cap is hit the allocation is **reduced** to the maximum allowed. The buy 
 | Trigger | Condition |
 |---------|-----------|
 | Stop loss | `percent_change ≤ stop_loss_pct` (default −20%) |
-| Trailing stop | `price / peak_price − 1 ≤ trailing_stop_pct` (default −8%) |
+| Trailing stop | `price / peak_price − 1 ≤ trailing_stop_pct` (default −8%), profit-armed: only once `peak_price ≥ cost × (1 + trailing_stop_arm_gain)` |
 | Yield trap | `yield_trap_flag=True` and `value_metric < sell_weak_value_below` |
 | Quality floor | `quality_score < sell_low_quality_below` (default −0.25) |
 
@@ -615,6 +616,7 @@ Cross-sectional percentile ranking across stocks at one point in time is **not**
 score_weights (quality, momentum)
 index_pct                   — ETF allocation fraction
 trailing_stop_pct           — trailing stop distance from peak
+trailing_stop_arm_gain      — gain from cost the peak must reach before the trail is live (0 = always)
 scoring.momentum_inputs.weights sub-weights:
   rs_3m, rs_6m, risk_adj_3m, trend_structure, return_1m
 ```
@@ -721,6 +723,7 @@ pip install -e ".[ui,dev]"     # installs CLI + Streamlit + dev tools
 RB_ACCT=your_robinhood_email
 RB_CREDS=your_robinhood_password
 RB_MFA_SECRET=your_totp_secret         # optional: skips interactive MFA prompt
+RB_DEPOSIT_BANK=TOTAL CHECKING         # optional: bank nickname for weekly deposits (default: first linked)
 ANTHROPIC_API_KEY=your_anthropic_key   # required for sentiment and LLM tune review
 
 # Optional — social-sentiment enrichment (Reddit/X). All optional; absence just
@@ -849,6 +852,15 @@ tuning:
 | Safe | `safe` | false | true |
 | Automated | `automated` | true | true |
 | No Sentiment | `no-sentiment` | false | false |
+
+**Weekly deposit.** Every run compares available cash with `weekly_investment` (or the
+contribution-timing recommendation) and pulls the shortfall from the linked bank via ACH.
+Safe / no-sentiment modes ask `[y/n]`; automated mode requests it without a prompt. Both
+paths share the same guards: at most one request per calendar day (`data/last_deposit.json`
+remembers the last accepted transfer, so a re-run never pulls twice), never more than
+`contribution_timing.max_weekly_contribution` in one request, and the run waits up to 90s
+for Robinhood's instant credit before sizing orders. The source account is the first linked
+bank unless `RB_DEPOSIT_BANK=<nickname>` is set in `.env`.
 
 ---
 

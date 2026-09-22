@@ -8,6 +8,7 @@ Confirmation prompts (AUTO_APPROVE) are NOT here — that is a CLI / portfolio-m
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,22 @@ class RobinhoodBroker(BrokerAdapter):
         except ImportError as e:
             raise RuntimeError("robin_stocks not installed") from e
         self._orders_cache: list | None = None
+
+    # Robinhood pays fractional orders from cash (never margin) and validates
+    # quantity × ask at submission. robin_stocks converts dollars to a share count
+    # rounded to 0.01 sh and the ask drifts between quote and order, so a $40.00
+    # order into $40.00 of cash lands at $40.02 and is rejected with "You can only
+    # purchase N shares of X" (2026-09-16 BWLP/HMY/B). Robinhood's own N in that
+    # message is floor(cash / price) — no collar hold on whole shares — so 2% covers
+    # rounding (≤0.5%) plus normal intra-second drift without stranding a share.
+    buy_cash_buffer_pct: float = 0.02
+
+    # After placement an order is "unconfirmed"; Robinhood may still reject it a
+    # few seconds later (2026-09-16: a $40 QQQ order logged as placed was rejected
+    # and the sleeve accounting never noticed). Poll briefly for a terminal state.
+    _ORDER_SETTLE_TIMEOUT_S: float = 8.0
+    _ORDER_SETTLE_POLL_S: float = 2.0
+    _ORDER_FAILED_STATES: frozenset[str] = frozenset({"rejected", "cancelled", "canceled", "failed"})
 
     # ------------------------------------------------------------------
     # Auth
@@ -140,6 +157,34 @@ class RobinhoodBroker(BrokerAdapter):
     # Buy orders
     # ------------------------------------------------------------------
 
+    def _await_order_state(self, order_id: str, initial_state: str) -> tuple[str, str]:
+        """Poll a just-placed order until it reaches a terminal state or the
+        settle timeout expires. Returns (state, detail); detail is non-empty only
+        when the broker rejected/cancelled the order. A missing poll endpoint or a
+        transport error leaves the initial state untouched (never a false failure)."""
+        poll = getattr(getattr(self._rb, "orders", None), "get_stock_order_info", None)
+        if poll is None:
+            return initial_state, ""
+        state = initial_state or "unconfirmed"
+        detail = ""
+        deadline = time.monotonic() + self._ORDER_SETTLE_TIMEOUT_S
+        while True:
+            try:
+                info = poll(order_id) or {}
+            except Exception as exc:  # read-only probe — never fail the order on it
+                logger.debug(f"order {order_id[:8]} state poll failed: {exc}")
+                break
+            state = str(info.get("state") or state)
+            if state == "filled":
+                break
+            if state in self._ORDER_FAILED_STATES:
+                detail = str(info.get("reject_reason") or state)
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(self._ORDER_SETTLE_POLL_S)
+        return state, detail
+
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
         try:
             res = self._retry(
@@ -153,9 +198,13 @@ class RobinhoodBroker(BrokerAdapter):
             time.sleep(1.5)
 
         if res and res.get("id"):
-            logger.info(
-                f"Buy {symbol} ${amount:.2f}: state={res.get('state')}, id={res['id'][:8]}..."
-            )
+            state, reject = self._await_order_state(res["id"], res.get("state", "confirmed"))
+            if reject:
+                logger.warning(
+                    f"{symbol}: fractional buy ${amount:.2f} placed then {state} — {reject}"
+                )
+                return OrderResult(symbol, "buy", amount, 0.0, False, res["id"], state, reject)
+            logger.info(f"Buy {symbol} ${amount:.2f}: state={state}, id={res['id'][:8]}...")
             return OrderResult(
                 symbol=symbol,
                 side="buy",
@@ -163,7 +212,7 @@ class RobinhoodBroker(BrokerAdapter):
                 quantity=0.0,
                 success=True,
                 order_id=res["id"],
-                state=res.get("state", "confirmed"),
+                state=state,
             )
 
         detail = (res.get("detail") or repr(res)) if res else "None response"
@@ -183,9 +232,15 @@ class RobinhoodBroker(BrokerAdapter):
             time.sleep(1.5)
 
         if res and res.get("id"):
-            logger.info(
-                f"Buy {symbol} {quantity} share(s): state={res.get('state')}, id={res['id'][:8]}..."
-            )
+            state, reject = self._await_order_state(res["id"], res.get("state", "confirmed"))
+            if reject:
+                logger.warning(
+                    f"{symbol}: whole-share buy x{quantity} placed then {state} — {reject}"
+                )
+                return OrderResult(
+                    symbol, "buy", 0.0, float(quantity), False, res["id"], state, reject
+                )
+            logger.info(f"Buy {symbol} {quantity} share(s): state={state}, id={res['id'][:8]}...")
             return OrderResult(
                 symbol=symbol,
                 side="buy",
@@ -193,7 +248,7 @@ class RobinhoodBroker(BrokerAdapter):
                 quantity=float(quantity),
                 success=True,
                 order_id=res["id"],
-                state=res.get("state", "confirmed"),
+                state=state,
             )
 
         detail = (res.get("detail") if res else "None response") or "rejected"
@@ -389,18 +444,48 @@ class RobinhoodBroker(BrokerAdapter):
     # Fund management
     # ------------------------------------------------------------------
 
-    def add_funds(self, target_amount: float) -> None:
-        """Initiate an ACH deposit for target_amount. Caller must handle confirmation prompt."""
+    def add_funds(self, target_amount: float) -> dict | None:
+        """Initiate an ACH deposit for target_amount from the linked bank account.
+
+        The caller owns the decision (prompt or auto-approve) and the amount; this
+        only moves the money. The source is the first linked bank unless
+        RB_DEPOSIT_BANK names one by nickname (several linked accounts were found
+        on 2026-09-21, and an automated pull must not pick one by list order).
+        Returns the broker's transfer record (``state`` is 'pending' on success)
+        or None when nothing was requested.
+        """
         try:
-            accounts = self._rb.get_linked_bank_accounts()
-            ach = accounts[0].get("url") if accounts else None
+            accounts = list(self._rb.get_linked_bank_accounts() or [])
+            wanted = (os.getenv("RB_DEPOSIT_BANK") or "").strip().lower()
+            if wanted:
+                accounts = [
+                    a for a in accounts
+                    if str(a.get("bank_account_nickname", "")).strip().lower() == wanted
+                ]
+                if not accounts:
+                    logger.error(
+                        f"RB_DEPOSIT_BANK={wanted!r} matches no linked bank account — cannot deposit"
+                    )
+                    return None
+            bank = accounts[0] if accounts else {}
+            ach = bank.get("url")
             if not ach:
                 logger.warning("No linked bank account found — cannot deposit")
-                return
-            resp = self._rb.deposit_funds_to_robinhood_account(ach, round(target_amount, 2))
-            logger.info(f"Deposit requested: ${target_amount:,.2f} — state={resp.get('state')}")
+                return None
+            amount = round(float(target_amount), 2)
+            resp = self._rb.deposit_funds_to_robinhood_account(ach, amount) or {}
+            state = resp.get("state") if isinstance(resp, dict) else None
+            logger.info(
+                f"Deposit requested: ${amount:,.2f} from "
+                f"{bank.get('bank_account_nickname') or 'linked bank'} — state={state}"
+            )
+            if not state:
+                logger.error(f"Deposit response carried no state: {resp!r}")
+                return None
+            return resp
         except Exception as e:
             logger.error(f"Deposit failed: {e}")
+            return None
 
     # ------------------------------------------------------------------
     # Dividend data

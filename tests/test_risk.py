@@ -69,6 +69,35 @@ class TestRiskManagerCanBuy:
         assert d.approved
         assert d.adjusted_allocation <= cash * max_pct + 1e-6
 
+    def test_cap_never_rejects_when_cash_covers_min_order(self):
+        """2026-09-02: a $40 ladder budget was halved to $20 < $30 min_order and the
+        top-ranked names were skipped; only the last bench name (uncapped at n == 1)
+        ever bought. When cash covers one order, the cap must not push a min_order
+        order below min_order."""
+        min_order = RISK_LIMITS["min_order_amount"]
+        cash = min_order * 1.3
+        d = self._rm().can_buy(
+            "AAPL", min_order, {}, self._agg("AAPL"), 100_000.0, cash,
+            n_remaining_candidates=3,
+        )
+        assert d.approved, d.reason
+        assert d.adjusted_allocation == pytest.approx(min_order)
+
+    def test_cap_relaxes_to_one_over_affordable(self):
+        """The cap fragments cash into at most `affordable` slices (cash // min_order),
+        so no slice can fall below min_order."""
+        min_order = RISK_LIMITS["min_order_amount"]
+        max_pct = RISK_LIMITS["max_order_pct_of_cash"]
+        cash = min_order * 2.5   # affordable = 2
+        d = self._rm().can_buy(
+            "AAPL", cash, {}, self._agg("AAPL"), 100_000.0, cash,
+            n_remaining_candidates=5,
+        )
+        assert d.approved, d.reason
+        expected = cash * max(max_pct, 1.0 / 5, 1.0 / 2)
+        assert d.adjusted_allocation == pytest.approx(expected)
+        assert d.adjusted_allocation >= min_order
+
     def test_sector_cap_blocks_oversized_sector(self):
         max_sector = RISK_LIMITS["max_sector_pct"]
         portfolio_value = 10_000.0
@@ -109,3 +138,42 @@ class TestRiskManagerCanBuy:
         holdings = {"AAPL": {"equity": "100.0"}}
         exp = self._rm().get_sector_exposure(holdings, None)
         assert exp.get("Unknown", 0.0) == pytest.approx(100.0)
+
+
+class TestCashBufferCap:
+    """Robinhood rejects a buy that consumes 100% of cash (fractional paid from
+    cash, rounded quantity re-priced at the ask). The gate trims to
+    cash / (1 + buffer) and lets the min_order check reject honestly when the
+    trimmed slice is too small."""
+
+    def _agg(self, symbol="AAPL"):
+        return pd.DataFrame([{"symbol": symbol, "volume": RISK_LIMITS["min_liquidity_volume"] * 10,
+                              "dollar_vol_21d": max(RISK_LIMITS.get("min_dollar_volume", 0.0), 1.0) * 10,
+                              "sector": "Technology"}])
+
+    def test_no_buffer_spends_to_the_cent(self):
+        cash = RISK_LIMITS["min_order_amount"] * 1.33
+        d = RiskManager().can_buy("AAPL", cash, {}, self._agg(), 100_000.0, cash, n_remaining_candidates=1)
+        assert d.approved and d.adjusted_allocation == pytest.approx(cash)
+
+    def test_buffer_trims_full_cash_order(self):
+        cash = RISK_LIMITS["min_order_amount"] * 1.33
+        d = RiskManager().can_buy("AAPL", cash, {}, self._agg(), 100_000.0, cash,
+                                  n_remaining_candidates=1, cash_buffer_pct=0.05)
+        assert d.approved
+        assert d.adjusted_allocation <= cash / 1.05 + 1e-9
+        assert d.adjusted_allocation * 1.05 <= cash + 1e-9
+        assert d.adjusted_allocation >= RISK_LIMITS["min_order_amount"]
+
+    def test_buffer_rejects_when_trimmed_slice_falls_below_min_order(self):
+        cash = RISK_LIMITS["min_order_amount"]
+        d = RiskManager().can_buy("AAPL", cash, {}, self._agg(), 100_000.0, cash,
+                                  n_remaining_candidates=1, cash_buffer_pct=0.05)
+        assert not d.approved and "min_order" in d.reason
+
+    def test_buffer_does_not_touch_small_orders(self):
+        cash = RISK_LIMITS["min_order_amount"] * 20
+        alloc = RISK_LIMITS["min_order_amount"] * 2
+        d = RiskManager().can_buy("AAPL", alloc, {}, self._agg(), 100_000.0, cash,
+                                  n_remaining_candidates=20, cash_buffer_pct=0.05)
+        assert d.approved and d.adjusted_allocation == pytest.approx(alloc)

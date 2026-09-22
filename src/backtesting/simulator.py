@@ -58,6 +58,10 @@ _DEEPER_DD_FACTOR = float(SELL_RULES.get("allow_deeper_drawdown_factor", 1.5))
 # Archetype `thesis_exit_requires_confirmation`: a soft weak-value exit must persist
 # this many consecutive evaluations before it fires for a flagged archetype.
 _THESIS_CONFIRM_EVALS = int(SELL_RULES.get("thesis_exit_confirm_evals", 2))
+# Profit-armed trailing stop (sell_rules.trailing_stop_arm_gain): the trail only fires
+# once a position's peak has cleared cost * (1 + arm_gain). 0.0 = legacy. Mirrors the
+# live SellDecisionEngine.trailing_stop_armed exactly.
+_TRAIL_ARM_GAIN = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
 _MIN_DAYS_HELD_BEFORE_VALUE_EXIT = SELL_RULES.get("min_days_held_before_value_exit", 21)
 _MIN_HOLD_DAYS = RISK_LIMITS.get("minimum_hold_days", 0)
 _MIN_DAYS_BEFORE_TAKE_PROFIT = SELL_RULES.get("minimum_days_before_take_profit", 0)
@@ -1064,6 +1068,13 @@ def _build_archetype_thresholds(
     }
 
 
+def resolve_archetype_aware(flag: bool | None) -> bool:
+    """None → follow archetype_management.enabled (live config); True/False → as given."""
+    if flag is None:
+        return bool(ARCHETYPE_PARAMS.get("enabled", False))
+    return bool(flag)
+
+
 def run_simulation(
     precomp: PrecomputedData,
     params: np.ndarray,
@@ -1074,7 +1085,7 @@ def run_simulation(
     rebalance_frequency_days: int = 5,
     exit_check_frequency_days: int | None = None,
     cs_params: dict | None = None,
-    archetype_aware: bool = False,
+    archetype_aware: bool | None = None,
     cluster_tracking: bool = False,
     scope: str = "overall_strategy",
     accounting_trace: list | None = None,
@@ -1082,6 +1093,14 @@ def run_simulation(
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
+
+    archetype_aware=None (default) follows the live config
+    (archetype_management.enabled) so every caller — robust scan, tuner objective,
+    UI backtests — simulates the per-archetype exit ladder that actually trades.
+    Before 2026-09-09 the default was False: the robust-score windows and the DE
+    objective silently ran the GLOBAL ladder (trail -0.44 / TP +0.80) while live ran
+    the archetype ladder (trail -0.06..-0.22 / harvest +0.18..+0.70), so gauntlet
+    verdicts on archetype knobs were blind to them. Pass True/False to force a mode.
 
     params layout (15 values):
       [0] sw_value  [1] sw_quality  [2] sw_income  [3] sw_momentum
@@ -1091,6 +1110,7 @@ def run_simulation(
     """
     n_days, n_stocks = precomp.prices.shape
     n_etfs           = precomp.etf_prices.shape[1]
+    archetype_aware  = resolve_archetype_aware(archetype_aware)
 
     index_pct        = float(params[4])
     metric_threshold = float(params[5])
@@ -1563,13 +1583,21 @@ def run_simulation(
         # candidates at >= min_order each, down the ranks as a ladder, instead of
         # buying nothing. (No sentiment in backtests, so the live bench-trim is
         # unnecessary here — only the allocation ladder is mirrored.)
+        # Cash cap, mirroring RiskManager.can_buy: max_order_pct of cash, relaxed to
+        # 1/affordable (affordable = how many min_order orders the cash funds) so the
+        # cap never fragments cash into slices below min_order — a $40 ladder budget
+        # was being halved to $20 < $30 and skipped (2026-09-02). `cash` is constant
+        # within this pass (debited once at the end), so compute it once.
+        _afford = int(cash // min_order) if min_order > 0 else 0
+        _max_by_cash = cash * (max(max_order_pct, 1.0 / _afford) if _afford >= 1 else max_order_pct)
+
         _concentrate = False
         if candidate_indices:
             if _size_by_dv and _total_dv > 0:
                 _best_w = max(_dv[i] for i in candidate_indices) / _total_dv
             else:
                 _best_w = max(eff_scores[i] for i in candidate_indices) / total_score
-            _best_alloc = min(_best_w * budget, cash * max_order_pct)
+            _best_alloc = min(_best_w * budget, _max_by_cash)
             _concentrate = _best_alloc < min_order <= budget
 
         # Track archetype sleeve consumption within this rebalance pass so we cap
@@ -1595,16 +1623,19 @@ def run_simulation(
             # Concentration ladder: floor this (top-ranked) name at min_order and
             # cap at the budget still unspent this pass, so the budget funnels into
             # the top few names. Once the unspent budget can't clear another order,
-            # stop. Downstream caps still apply (and can re-skip a name < min_order).
+            # stop; when the remainder after this order couldn't clear one, fold it
+            # in (mirrors manager.buy_cycle — stranded cash is not a position).
+            # Position / sector caps still apply (and can re-skip a name < min_order).
             if _concentrate:
                 _remaining_budget = budget - spent
                 if _remaining_budget < min_order:
                     break
                 alloc = min(max(alloc, min_order), _remaining_budget)
+                if _remaining_budget - alloc < min_order:
+                    alloc = _remaining_budget
 
-            max_by_cash = cash * max_order_pct
-            if alloc > max_by_cash:
-                alloc = max_by_cash
+            if alloc > _max_by_cash:
+                alloc = _max_by_cash
                 cap_reductions += 1
 
             # Per-archetype max_position_multiplier cap on max_single_pct
@@ -1930,7 +1961,14 @@ def run_simulation(
         if _STOP_TIGHTEN > 0 and _detect_regime(precomp, d) == "defensive":
             _eff_stoploss = _eff_stoploss + _STOP_TIGHTEN
         stop_loss_mask = _exit_held & (pct_from_avg  <= _eff_stoploss)
-        trail_mask     = _exit_held & (pct_from_peak <= _eff_stop)        & (days_held >= _eff_minhold)
+        # Profit-armed trail: inert until the peak has cleared cost * (1 + arm_gain).
+        if _TRAIL_ARM_GAIN > 0:
+            trail_armed = held & (stock_avg_cost > 0) & (
+                stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN)
+            )
+        else:
+            trail_armed = held
+        trail_mask     = _exit_held & trail_armed & (pct_from_peak <= _eff_stop) & (days_held >= _eff_minhold)
         tp_mask        = _exit_held & (pct_from_avg  >= _eff_tp)          & take_profit_ok & (days_held >= _MIN_DAYS_BEFORE_TAKE_PROFIT)
         # Score-below-threshold soft-exit candidates. The live SellDecisionEngine
         # raises a soft EXIT here; the DecisionAdjustmentEngine then runs its full

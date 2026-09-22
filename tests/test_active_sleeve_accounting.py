@@ -150,6 +150,11 @@ def _run(
         cs_params=_OPEN_CS,
         scope=scope,
         accounting_trace=accounting_trace,
+        # Accounting mechanics are asserted against the GLOBAL exit ladder (these tests
+        # set params[6]/[8] directly). The simulator default now follows
+        # archetype_management.enabled, whose deeper-drawdown stop / min-hold would
+        # mask the exits these tests force.
+        archetype_aware=False,
     )
 
 

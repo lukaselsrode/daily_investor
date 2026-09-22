@@ -234,6 +234,7 @@ class ConfigManager:
         return SellRulesConfig(
             stop_loss_pct=float(s.get("stop_loss_pct", -0.20)),
             trailing_stop_pct=float(s.get("trailing_stop_pct", -0.08)),
+            trailing_stop_arm_gain=float(s.get("trailing_stop_arm_gain", 0.0)),
             take_profit_pct=float(s.get("take_profit_pct", 0.60)),
             take_profit_value_floor_multiplier=float(s.get("take_profit_value_floor_multiplier", 1.20)),
             sell_weak_value_below=float(s.get("sell_weak_value_below", 0.45)),

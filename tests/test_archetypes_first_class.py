@@ -269,9 +269,13 @@ class TestSellEngineDecisionSource:
             policy = get_archetype_policy("speculative_momentum",
                                           {"enabled": True,
                                            "speculative_momentum": {"trailing_stop_pct": -0.05}})
-            h = {"price": 90.0, "average_buy_price": 100.0,
-                 "percent_change": -10.0, "quantity": 1.0}
-            d = eng.evaluate("X", h, None, peak_price=100.0, archetype_policy=policy)
+            # Peak must clear cost * (1 + trailing_stop_arm_gain) for the trail to be live.
+            from util import SELL_RULES
+            peak = 100.0 * (1.0 + float(SELL_RULES["trailing_stop_arm_gain"]) + 0.05)
+            price = peak * 0.90
+            h = {"price": price, "average_buy_price": 100.0,
+                 "percent_change": (price / 100.0 - 1.0) * 100.0, "quantity": 1.0}
+            d = eng.evaluate("X", h, None, peak_price=peak, archetype_policy=policy)
             assert d.should_sell is True
             assert d.decision_source == "archetype_rule"
         finally:

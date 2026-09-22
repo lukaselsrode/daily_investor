@@ -63,6 +63,31 @@ def test_news_concurrency_honors_bounded_environment_override(monkeypatch) -> No
     assert _news_concurrency() == 3
 
 
+def test_account_login_timeout_preserves_snapshots_and_continues_public_data() -> None:
+    from cli.commands import cmd_fetch_data
+
+    result = pd.DataFrame({"symbol": ["AAPL"]})
+    with (
+        patch(
+            "cli.commands._login_with_timeout",
+            side_effect=TimeoutError("Robinhood login timed out after 30 seconds"),
+        ) as bounded_login,
+        patch("main._fetch_and_save_dividends") as dividends,
+        patch("main._broker.get_holdings") as holdings,
+        patch("main._maybe_fill_outcomes") as outcomes,
+        patch("data.valuation.update_industry_valuations") as valuations,
+        patch("data.market.get_data", return_value=result) as market_data,
+    ):
+        cmd_fetch_data()
+
+    bounded_login.assert_called_once()
+    dividends.assert_not_called()
+    holdings.assert_not_called()
+    valuations.assert_called_once_with(verbose=True)
+    market_data.assert_called_once_with(refresh=True)
+    outcomes.assert_called_once_with()
+
+
 def test_skip_account_data_avoids_login_and_preserves_account_snapshots() -> None:
     from cli.commands import cmd_fetch_data
 
