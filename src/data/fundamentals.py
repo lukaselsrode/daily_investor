@@ -17,15 +17,20 @@ from __future__ import annotations
 
 import datetime
 import logging
+import os
 import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
 import robin_stocks.robinhood as rb
 import yfinance as yf
 
+from core.ratelimit import robinhood_limiter
 from core.utils import safe_float
+from data.background import BackgroundTask, serial_mode
 from data.cache import read_data_as_pd, store_data_as_csv
 from data.fundamental_features import FUND_FEATURE_COLS
 from data.valuation import get_investment_ratios
@@ -136,31 +141,303 @@ def _normalize_volume(item: dict) -> None:
         item["volume"] = avg_vol
 
 
-def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> None:
-    batch_size = 50
-    enriched = 0
-    for i in range(0, len(symbols), batch_size):
-        batch = symbols[i : i + batch_size]
+# Robinhood batch endpoints (fundamentals, quotes) take 50 symbols a call. A handful
+# are in flight at once, paced by the request budget every Robinhood stage shares
+# (core.ratelimit); results are folded in request order, so the output does not
+# depend on which call lands first.
+_ROBINHOOD_BATCH = 50
+_ROBINHOOD_BATCH_WORKERS = 4
+
+
+def _map_batches(fn, symbols: list[str]):
+    """Yield (batch_no, batch, result | Exception) for each 50-symbol batch, in order."""
+    batches = [symbols[i : i + _ROBINHOOD_BATCH] for i in range(0, len(symbols), _ROBINHOOD_BATCH)]
+
+    limiter = robinhood_limiter()
+
+    def _call(batch: list[str]):
         try:
-            quotes = rb.stocks.get_quotes(batch)
-            if not quotes or not isinstance(quotes, list):
-                continue
-            for q in quotes:
-                if not q or not isinstance(q, dict):
-                    continue
-                sym = q.get("symbol")
-                price = q.get("last_trade_price") or q.get("last_extended_hours_trade_price")
-                if sym and sym in fundamentals and price:
-                    fundamentals[sym]["current_price"] = price
-                    enriched += 1
+            limiter.acquire()
+            return fn(batch)
         except Exception as e:
-            logger.warning("Quote batch %d failed: %s", i // batch_size, str(e)[:60])
+            return e
+
+    with ThreadPoolExecutor(max_workers=_ROBINHOOD_BATCH_WORKERS) as pool:
+        for batch_no, (batch, result) in enumerate(
+            zip(batches, pool.map(_call, batches), strict=True), start=1
+        ):
+            yield batch_no, batch, result
+
+
+def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> None:
+    enriched = 0
+    for batch_no, _batch, quotes in _map_batches(rb.stocks.get_quotes, symbols):
+        if isinstance(quotes, Exception):
+            logger.warning("Quote batch %d failed: %s", batch_no - 1, str(quotes)[:60])
+            continue
+        if not quotes or not isinstance(quotes, list):
+            continue
+        for q in quotes:
+            if not q or not isinstance(q, dict):
+                continue
+            sym = q.get("symbol")
+            price = q.get("last_trade_price") or q.get("last_extended_hours_trade_price")
+            if sym and sym in fundamentals and price:
+                fundamentals[sym]["current_price"] = price
+                enriched += 1
     logger.info("Quote enrichment: %d/%d symbols have current_price", enriched, len(symbols))
 
 
 def _yf_symbol(symbol: str) -> str:
     """Robinhood share-class spelling (BRK.B) → Yahoo's (BRK-B)."""
     return symbol.replace(".", "-")
+
+
+_PRICE_HISTORY_PERIOD = "230d"
+# One Yahoo chart request per symbol either way (measured offline: the range asked
+# for changes the per-symbol cost by ~1 ms, the round trip is ~120 ms), so the only
+# lever on this stage is how many requests are in flight at once.
+_SEQUENTIAL_BATCH = 50
+_THREADED_BATCH = 100
+_DEFAULT_PRICE_THREADS = 8
+_PRICE_POOL_NAME = "daily_investor_price_history"
+# A healthy batch loses well under 1% of its symbols (delisted names). Losing this
+# share of one is Yahoo pushing back, not dead tickers: stop fanning out.
+_THROTTLE_MISSING_FRACTION = 0.20
+_THROTTLE_MIN_MISSING = 10
+_THROTTLE_COOLDOWN_SECONDS = 60.0
+# Unanswered symbols are re-requested sequentially in up to this many rounds.
+# 0.1-0.6% of the universe never answers (delisted names: 8-40 of ~6,240 in every
+# December 2026 run), so only a larger gap earns a pause or a second round.
+_RETRY_ROUNDS = 2
+_RETRY_BACKOFF_SECONDS = 15.0
+_EXPECTED_DEAD_FRACTION = 0.01
+# Above this share of names with no price history at all, the run says so at ERROR:
+# those names are scored in the worst trend bucket for a data fault, not a signal.
+_PRICE_COVERAGE_ERROR_FRACTION = 0.02
+_PRICE_COVERAGE_MIN_SYMBOLS = 50
+_MIN_USABLE_PRICE_HISTORY_SHARE = 0.50
+# A newest bar older than this many weekdays (vs SPY's newest bar) is not a
+# trailing history any more.
+_MAX_BAR_AGE_TRADING_DAYS = 5
+# Slack on the broker's 52-week range when checking Yahoo's returns against it.
+_RANGE_TOLERANCE = 1.5
+
+_MOMENTUM_FEATURES = (
+    "return_5d",
+    "return_1m",
+    "return_3m",
+    "return_6m",
+    "realized_vol_3m",
+    "above_50dma",
+    "above_200dma",
+    "rs_1m",
+    "rs_3m",
+    "rs_6m",
+    "risk_adj_momentum_3m",
+)
+
+
+def _price_history_threads() -> int:
+    """Concurrent Yahoo requests for the price-history stage.
+
+    PRICE_HISTORY_THREADS=1 restores the original strictly sequential download."""
+    raw = os.getenv("PRICE_HISTORY_THREADS", "").strip()
+    try:
+        threads = int(raw) if raw else _DEFAULT_PRICE_THREADS
+    except ValueError:
+        threads = _DEFAULT_PRICE_THREADS
+    return max(1, threads)
+
+
+@contextmanager
+def _yf_thread_pool(threads: int) -> Iterator[bool]:
+    """Bound yfinance's fan-out to ``threads`` concurrent requests; yields whether
+    a threaded download is available.
+
+    yfinance fans out through ``multitasking``, whose concurrency limit is fixed
+    when a pool is created — ``yf.download(threads=n)`` only calls
+    ``set_max_threads``, which never resizes the existing pool (measured: 4, 8 and
+    16 behave identically, all at cpu_count). A named pool of our own size is the
+    only way to choose the limit; the previous pool is reinstated afterwards so
+    no other yfinance caller in the process is affected.
+    """
+    if threads <= 1:
+        yield False
+        return
+    try:
+        import multitasking
+
+        previous = multitasking.config["POOL_NAME"]
+        multitasking.createPool(_PRICE_POOL_NAME, threads=threads)
+    except Exception as exc:
+        logger.warning("Threaded price history unavailable (%s) — downloading sequentially", exc)
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        multitasking.config["POOL_NAME"] = previous
+
+
+def _download_closes(batch: list[str], *, threaded: bool) -> dict[str, pd.Series]:
+    """Adjusted daily closes (NaN rows dropped) per symbol of ``batch``.
+
+    Symbols Yahoo returned nothing for are absent from the result."""
+    # Yahoo spells share classes with a dash (BRK-B); Robinhood with a dot
+    # (BRK.B). Request Yahoo's spelling, then rename the columns back so
+    # everything downstream stays keyed on the Robinhood symbol.
+    yf_batch = [_yf_symbol(s) for s in batch]
+    raw = yf.download(
+        yf_batch,
+        period=_PRICE_HISTORY_PERIOD,
+        progress=False,
+        auto_adjust=True,
+        threads=threaded,
+    )
+    if raw.empty:
+        return {}
+    if isinstance(raw.columns, pd.MultiIndex):
+        try:
+            closes_df = raw["Close"]
+        except KeyError:
+            return {}
+    else:
+        closes_df = raw[["Close"]].rename(columns={"Close": batch[0]})
+    if isinstance(closes_df, pd.Series):
+        closes_df = closes_df.to_frame(name=batch[0])
+    closes_df = closes_df.rename(columns=dict(zip(yf_batch, batch, strict=True)))
+
+    out: dict[str, pd.Series] = {}
+    for sym in batch:
+        if sym not in closes_df.columns:
+            continue
+        col = closes_df[sym].dropna()
+        if len(col):
+            out[sym] = col
+    return out
+
+
+def _momentum_features(
+    col: pd.Series, spy_returns: dict[str, float | None]
+) -> dict[str, float | bool]:
+    """Momentum block for one symbol's close history (oldest → newest, no NaN).
+
+    Only the features the history is long enough for are present."""
+    feats: dict[str, float | bool] = {}
+    n = len(col)
+    if n < 5:
+        return feats
+
+    last = float(col.iloc[-1])
+
+    def _ret(lookback: int) -> float | None:
+        if n >= lookback:
+            prev = float(col.iloc[-lookback])
+            return round(last / prev - 1.0, 4) if prev > 0 else None
+        return None
+
+    r5d = _ret(5)
+    r1m = _ret(21)
+    r3m = _ret(63)
+    r6m = _ret(126)
+
+    if r5d is not None:
+        feats["return_5d"] = r5d
+    if r1m is not None:
+        feats["return_1m"] = r1m
+    if r3m is not None:
+        feats["return_3m"] = r3m
+    if r6m is not None:
+        feats["return_6m"] = r6m
+
+    if n >= 63:
+        daily_rets = col.pct_change().dropna()
+        if len(daily_rets) >= 20:
+            vol_3m = round(float(daily_rets.iloc[-63:].std() * (252**0.5)), 4)
+            feats["realized_vol_3m"] = vol_3m
+            if r3m is not None and vol_3m > 0:
+                feats["risk_adj_momentum_3m"] = round(r3m / vol_3m, 4)
+
+    if n >= 50:
+        feats["above_50dma"] = last > float(col.iloc[-50:].mean())
+    if n >= 200:
+        feats["above_200dma"] = last > float(col.iloc[-200:].mean())
+
+    for horizon, ret in (("1m", r1m), ("3m", r3m), ("6m", r6m)):
+        spy_ret = spy_returns[horizon]
+        if ret is not None and spy_ret is not None:
+            feats[f"rs_{horizon}"] = round(ret - spy_ret, 4)
+    return feats
+
+
+def _spy_reference() -> tuple[dict[str, float | None], datetime.date | None]:
+    """SPY trailing returns (for relative strength) and the date of its newest bar
+    (the reference every other symbol's newest bar is measured against)."""
+    spy_returns: dict[str, float | None] = {"5d": None, "1m": None, "3m": None, "6m": None}
+    last_bar: datetime.date | None = None
+    try:
+        spy_raw = yf.download(
+            "SPY", period=_PRICE_HISTORY_PERIOD, progress=False, auto_adjust=True, threads=False
+        )
+        if not spy_raw.empty:
+            spy_closes = spy_raw["Close"].squeeze().dropna()
+            n = len(spy_closes)
+            for horizon, lookback in (("5d", 5), ("1m", 21), ("3m", 63), ("6m", 126)):
+                if n >= lookback:
+                    spy_returns[horizon] = round(
+                        float(spy_closes.iloc[-1] / spy_closes.iloc[-lookback]) - 1.0, 4
+                    )
+            last_bar = _last_bar_date(spy_closes)
+    except Exception as e:
+        logger.warning("SPY reference fetch failed: %s", e)
+    return spy_returns, last_bar
+
+
+def _last_bar_date(col: pd.Series) -> datetime.date | None:
+    try:
+        return pd.Timestamp(col.index[-1]).date() if len(col) else None
+    except Exception:
+        return None
+
+
+def _stale_history(col: pd.Series, reference: datetime.date | None) -> bool:
+    """True when the newest bar is more than _MAX_BAR_AGE_TRADING_DAYS weekdays
+    behind the reference date: a halted or delisted name whose "trailing" returns
+    end weeks ago."""
+    last = _last_bar_date(col)
+    if last is None or reference is None:
+        return False
+    return int(np.busday_count(last, reference)) > _MAX_BAR_AGE_TRADING_DAYS
+
+
+def _contradicts_broker_range(feats: dict, stock: dict) -> bool:
+    """True when the Yahoo history disagrees with the broker's own 52-week range.
+
+    Each trailing return implies where the price stood at the start of its
+    window: current_price / (1 + return). All of those dates are inside the last
+    52 weeks, so every implied price has to sit inside Robinhood's 52-week
+    low/high. A reverse split Yahoo has not back-adjusted puts it far outside
+    (CAN, 2026-12: +1,089% in a month at 1.6% of its 52-week range). The band is
+    widened by _RANGE_TOLERANCE because Yahoo closes are dividend-adjusted and
+    the broker's range is not. No verdict without a price and a full range."""
+    price = safe_float(
+        stock.get("current_price")
+        or stock.get("last_trade_price")
+        or stock.get("adjusted_open_price")
+    )
+    low = safe_float(stock.get("low_52w") or stock.get("low_52_weeks"))
+    high = safe_float(stock.get("high_52w") or stock.get("high_52_weeks"))
+    if not price or not low or not high or price <= 0 or low <= 0 or high < low:
+        return False
+    for key in ("return_6m", "return_3m", "return_1m", "return_5d"):
+        ret = feats.get(key)
+        if ret is None or ret <= -1.0:
+            continue
+        implied = price / (1.0 + ret)
+        if implied < low / _RANGE_TOLERANCE or implied > high * _RANGE_TOLERANCE:
+            return True
+    return False
 
 
 def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> None:
@@ -173,30 +450,15 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
       above_50dma, above_200dma
       rs_1m, rs_3m, rs_6m (vs SPY)
       risk_adj_momentum_3m = return_3m / realized_vol_3m
-    """
-    spy_returns: dict[str, float | None] = {"5d": None, "1m": None, "3m": None, "6m": None}
-    try:
-        spy_raw = yf.download("SPY", period="230d", progress=False, auto_adjust=True, threads=False)
-        if not spy_raw.empty:
-            spy_closes = spy_raw["Close"].squeeze().dropna()
-            n = len(spy_closes)
-            if n >= 5:
-                spy_returns["5d"] = round(float(spy_closes.iloc[-1] / spy_closes.iloc[-5]) - 1.0, 4)
-            if n >= 21:
-                spy_returns["1m"] = round(
-                    float(spy_closes.iloc[-1] / spy_closes.iloc[-21]) - 1.0, 4
-                )
-            if n >= 63:
-                spy_returns["3m"] = round(
-                    float(spy_closes.iloc[-1] / spy_closes.iloc[-63]) - 1.0, 4
-                )
-            if n >= 126:
-                spy_returns["6m"] = round(
-                    float(spy_closes.iloc[-1] / spy_closes.iloc[-126]) - 1.0, 4
-                )
-    except Exception as e:
-        logger.warning("SPY reference fetch failed: %s", e)
 
+    Requests run ``_price_history_threads()`` at a time. A batch that loses a
+    throttling-sized share of its symbols drops the rest of the run back to the
+    sequential download, and every symbol left unanswered — by a threaded batch or
+    by a batch that failed outright — is asked again, one request at a time, in up
+    to _RETRY_ROUNDS backed-off rounds. A history that is stale or contradicts the
+    broker's 52-week range is discarded rather than scored.
+    """
+    spy_returns, reference_date = _spy_reference()
     logger.info(
         "SPY reference returns: 5d=%s 1m=%s 3m=%s 6m=%s",
         spy_returns["5d"],
@@ -207,123 +469,89 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
 
     from core.progress import stage, track
 
-    batch_size = 50
-    coverage: dict[str, int] = {
-        k: 0
-        for k in [
-            "return_5d",
-            "return_1m",
-            "return_3m",
-            "return_6m",
-            "realized_vol_3m",
-            "above_50dma",
-            "above_200dma",
-            "rs_1m",
-            "rs_3m",
-            "rs_6m",
-            "risk_adj_momentum_3m",
-        ]
-    }
+    coverage: dict[str, int] = dict.fromkeys(_MOMENTUM_FEATURES, 0)
     n_sym = len(symbols)
+    answered: set[str] = set()
+    stale: list[str] = []
+    contradicted: list[str] = []
+
+    def _apply(closes: dict[str, pd.Series]) -> None:
+        for sym, col in closes.items():
+            answered.add(sym)
+            try:
+                if _stale_history(col, reference_date):
+                    stale.append(sym)
+                    continue
+                feats = _momentum_features(col, spy_returns)
+                if _contradicts_broker_range(feats, fundamentals[sym]):
+                    contradicted.append(sym)
+                    continue
+            except Exception as e:
+                logger.warning("Momentum features failed for %s: %s", sym, str(e)[:80])
+                continue
+            fundamentals[sym].update(feats)
+            for feat in feats:
+                coverage[feat] += 1
+
+    def _fetch(batch: list[str], batch_no: int, *, threaded: bool) -> dict[str, pd.Series]:
+        try:
+            return _download_closes(batch, threaded=threaded)
+        except Exception as e:
+            logger.warning("Momentum batch %d failed: %s", batch_no, str(e)[:80])
+            return {}
 
     # ~13 minutes of sequential Yahoo downloads that used to print nothing at all.
     stage("Price history", f"{n_sym:,} symbols · 230d closes from Yahoo")
-    with track(n_sym, "Price history", "symbols") as _bar:
-        for i in range(0, n_sym, batch_size):
-            batch = symbols[i : i + batch_size]
+    with (
+        _yf_thread_pool(_price_history_threads()) as threaded,
+        track(n_sym, "Price history", "symbols") as _bar,
+    ):
+        start = 0
+        batch_no = 0
+        while start < n_sym:
+            batch = symbols[start : start + (_THREADED_BATCH if threaded else _SEQUENTIAL_BATCH)]
+            start += len(batch)
+            batch_no += 1
             _bar.set_note(f"{batch[0]} … {batch[-1]}")
-            try:
-                # Yahoo spells share classes with a dash (BRK-B); Robinhood with a
-                # dot (BRK.B). Request Yahoo's spelling, then rename the columns back
-                # so everything downstream stays keyed on the Robinhood symbol.
-                yf_batch = [_yf_symbol(s) for s in batch]
-                raw = yf.download(
-                    yf_batch,
-                    period="230d",
-                    progress=False,
-                    auto_adjust=True,
-                    threads=False,
+            closes = _fetch(batch, batch_no, threaded=threaded)
+            _apply(closes)
+            lost = len(batch) - len(closes)
+            if threaded and lost >= max(
+                _THROTTLE_MIN_MISSING, _THROTTLE_MISSING_FRACTION * len(batch)
+            ):
+                threaded = False
+                logger.warning(
+                    "Price history: %d of %d symbols unanswered in one batch — Yahoo is "
+                    "throttling; pausing %.0fs, then downloading sequentially",
+                    lost,
+                    len(batch),
+                    _THROTTLE_COOLDOWN_SECONDS,
                 )
-                if raw.empty:
-                    continue
-                if isinstance(raw.columns, pd.MultiIndex):
-                    try:
-                        closes_df = raw["Close"]
-                    except KeyError:
-                        continue
-                else:
-                    closes_df = raw[["Close"]].rename(columns={"Close": batch[0]})
-                if isinstance(closes_df, pd.Series):
-                    closes_df = closes_df.to_frame(name=batch[0])
-                closes_df = closes_df.rename(columns=dict(zip(yf_batch, batch, strict=True)))
+                _pause(_THROTTLE_COOLDOWN_SECONDS)
+            _bar.advance(len(batch))
 
-                for sym in batch:
-                    if sym not in closes_df.columns:
-                        continue
-                    col = closes_df[sym].dropna()
-                    n = len(col)
-                    if n < 5:
-                        continue
-
-                    last = float(col.iloc[-1])
-
-                    def _ret(lookback: int, n=n, col=col, last=last) -> float | None:
-                        if n >= lookback:
-                            prev = float(col.iloc[-lookback])
-                            return round(last / prev - 1.0, 4) if prev > 0 else None
-                        return None
-
-                    r5d = _ret(5)
-                    r1m = _ret(21)
-                    r3m = _ret(63)
-                    r6m = _ret(126)
-
-                    if r5d is not None:
-                        fundamentals[sym]["return_5d"] = r5d
-                        coverage["return_5d"] += 1
-                    if r1m is not None:
-                        fundamentals[sym]["return_1m"] = r1m
-                        coverage["return_1m"] += 1
-                    if r3m is not None:
-                        fundamentals[sym]["return_3m"] = r3m
-                        coverage["return_3m"] += 1
-                    if r6m is not None:
-                        fundamentals[sym]["return_6m"] = r6m
-                        coverage["return_6m"] += 1
-
-                    if n >= 63:
-                        daily_rets = col.pct_change().dropna()
-                        if len(daily_rets) >= 20:
-                            vol_3m = round(float(daily_rets.iloc[-63:].std() * (252**0.5)), 4)
-                            fundamentals[sym]["realized_vol_3m"] = vol_3m
-                            coverage["realized_vol_3m"] += 1
-                            if r3m is not None and vol_3m > 0:
-                                fundamentals[sym]["risk_adj_momentum_3m"] = round(r3m / vol_3m, 4)
-                                coverage["risk_adj_momentum_3m"] += 1
-
-                    if n >= 50:
-                        ma50 = float(col.iloc[-50:].mean())
-                        fundamentals[sym]["above_50dma"] = last > ma50
-                        coverage["above_50dma"] += 1
-                    if n >= 200:
-                        ma200 = float(col.iloc[-200:].mean())
-                        fundamentals[sym]["above_200dma"] = last > ma200
-                        coverage["above_200dma"] += 1
-
-                    if r1m is not None and spy_returns["1m"] is not None:
-                        fundamentals[sym]["rs_1m"] = round(r1m - spy_returns["1m"], 4)
-                        coverage["rs_1m"] += 1
-                    if r3m is not None and spy_returns["3m"] is not None:
-                        fundamentals[sym]["rs_3m"] = round(r3m - spy_returns["3m"], 4)
-                        coverage["rs_3m"] += 1
-                    if r6m is not None and spy_returns["6m"] is not None:
-                        fundamentals[sym]["rs_6m"] = round(r6m - spy_returns["6m"], 4)
-                        coverage["rs_6m"] += 1
-
-            except Exception as e:
-                logger.warning("Momentum batch %d failed: %s", i // batch_size + 1, str(e)[:80])
-            finally:
-                _bar.advance(len(batch))
+        # Second chances, one request at a time. Delisted names land here too and
+        # stay empty, so a round is only worth a pause — or a repeat — when more
+        # is missing than dead tickers explain.
+        for round_no in range(1, _RETRY_ROUNDS + 1):
+            unanswered = [s for s in symbols if s not in answered]
+            suspicious = len(unanswered) > _EXPECTED_DEAD_FRACTION * n_sym
+            if not unanswered or (round_no > 1 and not suspicious):
+                break
+            if suspicious:
+                _pause(_RETRY_BACKOFF_SECONDS * round_no)
+            before = len(answered)
+            for i in range(0, len(unanswered), _SEQUENTIAL_BATCH):
+                batch = unanswered[i : i + _SEQUENTIAL_BATCH]
+                batch_no += 1
+                _bar.set_note(f"retry {round_no}: {batch[0]} … {batch[-1]}")
+                _apply(_fetch(batch, batch_no, threaded=False))
+            logger.info(
+                "Price history retry %d: %d symbols unanswered, %d recovered",
+                round_no,
+                len(unanswered),
+                len(answered) - before,
+            )
 
     for feat, cnt in coverage.items():
         pct = cnt / max(n_sym, 1) * 100
@@ -331,6 +559,52 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
         logger.log(
             level, "Momentum feature %-25s  coverage: %5.1f%% (%d/%d)", feat, pct, cnt, n_sym
         )
+
+    if stale:
+        logger.warning(
+            "Price history discarded for %d names whose newest bar is more than %d trading "
+            "days old: %s",
+            len(stale),
+            _MAX_BAR_AGE_TRADING_DAYS,
+            _name_sample(stale),
+        )
+    if contradicted:
+        logger.warning(
+            "Price history discarded for %d names whose Yahoo returns contradict the "
+            "broker's 52-week range (unadjusted split?): %s",
+            len(contradicted),
+            _name_sample(contradicted),
+        )
+    missing = [s for s in symbols if s not in answered]
+    missing_pct = len(missing) / max(n_sym, 1) * 100
+    logger.log(
+        logging.ERROR if len(missing) > _PRICE_COVERAGE_ERROR_FRACTION * n_sym else logging.INFO,
+        "Price history: %d of %d names (%.1f%%) have NO price history after retries and "
+        "are scored without trend inputs: %s",
+        len(missing),
+        n_sym,
+        missing_pct,
+        _name_sample(missing),
+    )
+    # A small number of newly listed, stale or delisted names is normal. A broad
+    # loss of usable momentum inputs is not; stop before scoring/publishing it.
+    usable = coverage["return_1m"]
+    if n_sym >= _PRICE_COVERAGE_MIN_SYMBOLS and usable / n_sym < _MIN_USABLE_PRICE_HISTORY_SHARE:
+        raise RuntimeError(
+            f"Price history coverage too low after retries ({usable}/{n_sym} symbols with "
+            f"usable 1-month returns; minimum {_MIN_USABLE_PRICE_HISTORY_SHARE:.0%}). "
+            "Scored data was not refreshed."
+        )
+
+
+def _pause(seconds: float) -> None:
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def _name_sample(names: list[str], limit: int = 15) -> str:
+    shown = ", ".join(names[:limit])
+    return shown + (f", … (+{len(names) - limit} more)" if len(names) > limit else "")
 
 
 # ---------------------------------------------------------------------------
@@ -346,10 +620,14 @@ def _get_buy_to_sell_ratio(symbol: str) -> float | None:
         summary = ratings.get("summary") or {}
         buys = summary.get("num_buy_ratings") or 0
         sells = summary.get("num_sell_ratings") or 0
+        if buys + sells == 0:
+            # No buy and no sell rating is "no opinion", not a ratio of zero:
+            # 0.0 read exactly like "nobody says buy, several say sell".
+            return None
         return buys / (sells or 1)
     except Exception as e:
         if "404" not in str(e) and "None" not in str(e):
-            print(f"Ratings fetch failed for {symbol}: {str(e)[:50]}")
+            logger.warning("Ratings fetch failed for %s: %s", symbol, str(e)[:50])
         return None
 
 
@@ -416,34 +694,55 @@ def _diagnose_stock_filter(symbol: str, stock: dict) -> str:
     return "passed all filter checks (scored successfully)"
 
 
-def _evaluate_stock(symbol: str, stock: dict) -> list | None:
+def _passes_stock_filter(stock: object) -> bool:
+    """Whether a raw Robinhood fundamentals record gets a scored row.
+
+    Reads only fields of the fundamentals payload itself (classification, volume,
+    PE, PB) — never a quote or a price-history feature — so it gives the same
+    answer before the price-history download as after it. That is what lets the
+    download skip the names this rejects."""
     if not isinstance(stock, dict):
-        return None
+        return False
 
     required = ["industry", "sector", "volume", "pe_ratio", "pb_ratio"]
     if not all(k in stock for k in required):
-        return None
+        return False
     if not stock.get("industry") and not stock.get("sector"):
-        return None
+        return False
 
     _sector = stock.get("sector", "") or ""
     _industry = stock.get("industry", "") or ""
     if _sector in EXCLUDED_STOCK_SECTORS or _industry in EXCLUDED_STOCK_INDUSTRIES:
+        return False
+
+    if not safe_float(stock.get("volume"), 0):
+        return False
+
+    pe_ratio = safe_float(stock.get("pe_ratio"))
+    pb_ratio = safe_float(stock.get("pb_ratio"))
+    if pe_ratio is not None and pe_ratio < 0 and IGNORE_NEGATIVE_PE:
+        return False
+    return not (pb_ratio is not None and pb_ratio < 0 and IGNORE_NEGATIVE_PB)
+
+
+def _momentum_universe(fundamentals: dict[str, dict]) -> list[str]:
+    """Symbols worth a price-history request: the ones that will get a scored row.
+
+    A filtered name is written to agg_data with its base fields only (see the
+    unscored rows at the end of get_fundamentals_df), so the momentum block
+    downloaded for it was always thrown away."""
+    return [sym for sym, data in fundamentals.items() if _passes_stock_filter(data)]
+
+
+def _evaluate_stock(symbol: str, stock: dict) -> list | None:
+    if not _passes_stock_filter(stock):
         return None
 
     volume = safe_float(stock.get("volume"), 0)
-    if not volume:
-        return None
-
     pe_ratio = safe_float(stock.get("pe_ratio"))
     pb_ratio = safe_float(stock.get("pb_ratio"))
     dividend_yield_raw = safe_float(stock.get("dividend_yield"), 0.0)
     dividend_yield = dividend_yield_raw / 100 if dividend_yield_raw else 0.0
-
-    if pe_ratio is not None and pe_ratio < 0 and IGNORE_NEGATIVE_PE:
-        return None
-    if pb_ratio is not None and pb_ratio < 0 and IGNORE_NEGATIVE_PB:
-        return None
 
     current_price = safe_float(
         stock.get("current_price")
@@ -654,12 +953,34 @@ def _apply_classification_corrections(fundamentals: dict[str, dict], force_refre
         logger.warning("Classification cross-validation skipped: %s", exc)
 
 
+def _warm_feature_caches(symbols: list[str], asof: datetime.date) -> tuple:
+    """Load the on-disk FMP series the scoring step is about to read.
+
+    Parsing ~6,000 statement files is ~60s of local work that needs nothing but
+    the symbols and the date, so it runs while the price-history stage waits on
+    Yahoo. The caches come back filled by the very loaders the feature functions
+    would have called themselves; the functions then run unchanged on them."""
+    from data.fundamental_features import FundamentalsCache, compute_fundamental_features_asof
+    from data.volume_features import DollarVolumeCache, compute_features_asof
+
+    volume_cache, statement_cache = DollarVolumeCache(), FundamentalsCache()
+    compute_features_asof(symbols, asof, volume_cache)
+    compute_fundamental_features_asof(symbols, asof, statement_cache)
+    return volume_cache, statement_cache
+
+
 def get_fundamentals_df(
     tickers: list[str],
     force_refresh: bool,
     portfolio_symbols: set[str] | None = None,
+    on_symbols_fetched: Callable[[list[str]], None] | None = None,
 ) -> pd.DataFrame | None:
-    """Fetch, score, and persist fundamental data for all tickers."""
+    """Fetch, score, and persist fundamental data for all tickers.
+
+    ``on_symbols_fetched`` is called once, with every symbol the fundamentals
+    payload answered for (exactly the symbols of the returned frame), as soon as
+    that payload is in — so work that needs only the symbol list can start
+    without waiting for price history and scoring."""
     if not force_refresh:
         return read_data_as_pd("robinhood_data")
 
@@ -673,7 +994,6 @@ def get_fundamentals_df(
     except Exception:
         pass
 
-    batch_size = 50
     fundamentals: dict[str, dict] = {}
 
     from core.progress import stage, track
@@ -681,22 +1001,17 @@ def get_fundamentals_df(
     stage("Fundamentals", f"{len(tickers):,} symbols from Robinhood")
     _failed_batches = 0
     with track(len(tickers), "Fundamentals", "symbols") as _bar:
-        for i in range(0, len(tickers), batch_size):
-            batch = tickers[i : i + batch_size]
-            batch_num = i // batch_size + 1
+        for batch_num, batch, result in _map_batches(rb.get_fundamentals, tickers):
             _bar.set_note(f"{batch[0]} … {batch[-1]}")
-            try:
-                result = rb.get_fundamentals(batch)
-                if result and isinstance(result, list):
-                    for item in result:
-                        if item and isinstance(item, dict) and "symbol" in item:
-                            _normalize_volume(item)
-                            fundamentals[item["symbol"]] = item
-            except Exception as e:
+            if isinstance(result, Exception):
                 _failed_batches += 1
-                logger.warning("Fundamentals batch %d failed: %s", batch_num, str(e)[:60])
-            finally:
-                _bar.advance(len(batch))
+                logger.warning("Fundamentals batch %d failed: %s", batch_num, str(result)[:60])
+            elif result and isinstance(result, list):
+                for item in result:
+                    if item and isinstance(item, dict) and "symbol" in item:
+                        _normalize_volume(item)
+                        fundamentals[item["symbol"]] = item
+            _bar.advance(len(batch))
 
     logger.info(
         "Fetched fundamentals for %d of %d symbols%s",
@@ -705,14 +1020,27 @@ def get_fundamentals_df(
         f" ({_failed_batches} batch(es) failed)" if _failed_batches else "",
     )
 
+    if on_symbols_fetched is not None and fundamentals:
+        try:
+            on_symbols_fetched(list(fundamentals))
+        except Exception as exc:
+            logger.warning("on_symbols_fetched hook failed: %s", exc)
+
     _apply_classification_corrections(fundamentals, force_refresh)
 
     _enrich_with_quotes(list(fundamentals.keys()), fundamentals)
-    _enrich_with_momentum(list(fundamentals.keys()), fundamentals)
+    momentum_symbols = _momentum_universe(fundamentals)
+    asof = datetime.date.today()
+    warm_task: BackgroundTask[tuple] | None = None
+    if momentum_symbols and not serial_mode():
+        warm_task = BackgroundTask(
+            lambda: _warm_feature_caches(momentum_symbols, asof), "fmp-cache-warm"
+        )
+    _enrich_with_momentum(momentum_symbols, fundamentals)
 
-    r1m_have = sum(1 for d in fundamentals.values() if d.get("return_1m") is not None)
-    r1m_pct = r1m_have / max(len(fundamentals), 1) * 100
-    logger.info("return_1m coverage: %.1f%% (%d/%d)", r1m_pct, r1m_have, len(fundamentals))
+    r1m_have = sum(1 for s in momentum_symbols if fundamentals[s].get("return_1m") is not None)
+    r1m_pct = r1m_have / max(len(momentum_symbols), 1) * 100
+    logger.info("return_1m coverage: %.1f%% (%d/%d)", r1m_pct, r1m_have, len(momentum_symbols))
     if r1m_pct < 50.0:
         logger.warning(
             "return_1m coverage is low (%.1f%%) — momentum scoring will rely on position_52w only",
@@ -743,10 +1071,18 @@ def get_fundamentals_df(
     # PIT dollar-volume features for quality/momentum scoring (peer-2). Cache-only
     # (never networks); a stale FMP cache degrades to share-ADV × price for the 21d
     # horizon and logs a coverage warning rather than blocking the daily run.
+    volume_cache = statement_cache = None
+    if warm_task is not None:
+        try:
+            volume_cache, statement_cache = warm_task.result()
+        except Exception as _warm_err:
+            # Fresh caches below: the feature functions load for themselves.
+            logger.warning("FMP cache warm-up failed (loading inline): %s", _warm_err)
+
     try:
         from data.volume_features import add_dollar_volume_features
 
-        add_dollar_volume_features(df_raw, asof=datetime.date.today(), fallback_from_adv=True)
+        add_dollar_volume_features(df_raw, asof=asof, cache=volume_cache, fallback_from_adv=True)
     except Exception as _dv_err:
         logger.warning("dollar-volume features failed (non-fatal): %s", _dv_err)
 
@@ -757,7 +1093,7 @@ def get_fundamentals_df(
     try:
         from data.fundamental_features import add_fundamental_features
 
-        add_fundamental_features(df_raw, asof=datetime.date.today())
+        add_fundamental_features(df_raw, asof=asof, cache=statement_cache)
     except Exception as _ff_err:
         logger.warning("fundamental features failed (non-fatal): %s", _ff_err)
 

@@ -41,6 +41,15 @@ STALE_DAYS = 7
 # no cache row at all are always fetched and do not count against the cap.
 MAX_STALE_REFRESH_PER_RUN = 1000
 
+# Concurrent requests per fetch. One at a time, the capped refresh above was the
+# whole stage: 901 symbols took 212s (2026-11-11 log) — three sequential requests
+# per symbol (instrument, instrument again inside get_ratings, ratings). The pace
+# is set by the shared Robinhood request budget (core.ratelimit), not by this.
+_ROBINHOOD_WORKERS = 6
+_RATINGS_URL = "https://api.robinhood.com/midlands/ratings/{instrument_id}/"
+# symbol → instrument id, filled by _fetch_instruments and read by _fetch_ratings.
+_INSTRUMENT_IDS: dict[str, str] = {}
+
 _SCHEMA_COLS = [
     "symbol",
     "fetched_date",
@@ -88,8 +97,12 @@ def _load_cache() -> pd.DataFrame:
 def _save_cache(df: pd.DataFrame) -> None:
     path = _cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Temp file + rename: the refresh can run on a background thread, and an
+    # aborted run must never leave half a cache behind.
+    tmp = path.with_name(path.name + ".tmp")
     try:
-        df.to_csv(path, index=False)
+        df.to_csv(tmp, index=False)
+        tmp.replace(path)
     except Exception as exc:
         logger.warning("Could not save market_structure.csv: %s", exc)
 
@@ -129,25 +142,47 @@ def _select_refresh(symbols: list[str], cache: pd.DataFrame) -> tuple[list[str],
 
 
 def _fetch_instruments(symbols: list[str]) -> dict[str, dict]:
-    """Fetch instrument-level fields for a list of symbols."""
+    """Fetch instrument-level fields for a list of symbols.
+
+    robin_stocks' get_instruments_by_symbols is one HTTP request PER symbol,
+    issued one after another, so the symbols are requested ``_ROBINHOOD_WORKERS``
+    at a time under the shared Robinhood request budget. Any request raising fails
+    the whole fetch (empty result), exactly as one raising call did: the caller
+    treats an empty answer as "broker unreachable" and stamps nothing fresh.
+    """
     result: dict[str, dict] = {}
     try:
+        from concurrent.futures import ThreadPoolExecutor
+
         import robin_stocks.robinhood as rb
 
-        raw = rb.get_instruments_by_symbols(symbols) or []
-        for item in raw:
-            if not item or "symbol" not in item:
-                continue
-            sym = item["symbol"]
-            result[sym] = {
-                "maintenance_ratio": item.get("maintenance_ratio"),
-                "day_trade_ratio": item.get("day_trade_ratio"),
-                "instrument_type": item.get("type"),
-                "country": item.get("country"),
-                "margin_initial_ratio": item.get("margin_initial_ratio"),
-            }
+        from core.ratelimit import robinhood_limiter
+
+        limiter = robinhood_limiter()
+
+        def _one(sym: str) -> list:
+            limiter.acquire()
+            return rb.get_instruments_by_symbols([sym]) or []
+
+        with ThreadPoolExecutor(max_workers=_ROBINHOOD_WORKERS) as pool:
+            fetched = list(pool.map(_one, symbols))
+        for raw in fetched:
+            for item in raw:
+                if not item or "symbol" not in item:
+                    continue
+                sym = item["symbol"]
+                if item.get("id"):
+                    _INSTRUMENT_IDS[sym] = str(item["id"])
+                result[sym] = {
+                    "maintenance_ratio": item.get("maintenance_ratio"),
+                    "day_trade_ratio": item.get("day_trade_ratio"),
+                    "instrument_type": item.get("type"),
+                    "country": item.get("country"),
+                    "margin_initial_ratio": item.get("margin_initial_ratio"),
+                }
     except Exception as exc:
         logger.warning("get_instruments_by_symbols failed: %s", exc)
+        return {}
     return result
 
 
@@ -158,9 +193,12 @@ def _fetch_fundamentals(symbols: list[str]) -> dict[str, dict]:
     try:
         import robin_stocks.robinhood as rb
 
+        from core.ratelimit import robinhood_limiter
+
         for i in range(0, len(symbols), batch_size):
             batch = symbols[i : i + batch_size]
             try:
+                robinhood_limiter().acquire()
                 raw = rb.get_fundamentals(batch) or []
                 for item in raw:
                     if not item or "symbol" not in item:
@@ -198,32 +236,55 @@ def _fetch_ratings(symbols: list[str]) -> dict[str, dict]:
     except Exception as exc:
         logger.warning("get_ratings import failed: %s", exc)
         return result
-    from core.progress import track
+    from concurrent.futures import ThreadPoolExecutor
 
-    _bar_cm = track(len(symbols), "Analyst ratings", "symbols") if len(symbols) > 25 else None
-    _bar = _bar_cm.__enter__() if _bar_cm is not None else None
-    for sym in symbols:
+    from core.progress import track
+    from core.ratelimit import robinhood_limiter
+
+    limiter = robinhood_limiter()
+
+    def _ratings_payload(sym: str) -> object:
+        instrument_id = _INSTRUMENT_IDS.get(sym)
+        limiter.acquire()
+        if instrument_id:
+            # rb.get_ratings(sym) first looks the instrument id up again (one more
+            # request per symbol); the instruments fetch of this same refresh
+            # already has it, so ask the ratings endpoint directly.
+            return rb.helper.request_get(_RATINGS_URL.format(instrument_id=instrument_id))
+        limiter.acquire()  # id lookup + ratings: two requests
+        return rb.get_ratings(sym)
+
+    def _one(sym: str) -> dict | None:
         try:
-            if _bar is not None:
-                _bar.advance(note=sym)
-            raw = rb.get_ratings(sym) or {}
+            raw = _ratings_payload(sym) or {}
             summary = raw.get("summary") if isinstance(raw, dict) else None
             if not summary:
-                continue
+                return None
             b = int(summary.get("num_buy_ratings", 0) or 0)
             h = int(summary.get("num_hold_ratings", 0) or 0)
             s = int(summary.get("num_sell_ratings", 0) or 0)
             tot = b + h + s
             if tot <= 0:
-                continue
-            result[sym] = {
-                "analyst_buy_pct": round(b / tot, 4),
-                "analyst_num_ratings": tot,
-            }
+                return None
+            return {"analyst_buy_pct": round(b / tot, 4), "analyst_num_ratings": tot}
         except Exception as exc:
             logger.debug("get_ratings failed for %s: %s", sym, exc)
-    if _bar_cm is not None:
-        _bar_cm.__exit__(None, None, None)
+            return None
+
+    _bar_cm = track(len(symbols), "Analyst ratings", "symbols") if len(symbols) > 25 else None
+    _bar = _bar_cm.__enter__() if _bar_cm is not None else None
+    try:
+        # pool.map keeps request order, so the result does not depend on which
+        # call lands first.
+        with ThreadPoolExecutor(max_workers=_ROBINHOOD_WORKERS) as pool:
+            for sym, rating in zip(symbols, pool.map(_one, symbols), strict=True):
+                if _bar is not None:
+                    _bar.advance(note=sym)
+                if rating is not None:
+                    result[sym] = rating
+    finally:
+        if _bar_cm is not None:
+            _bar_cm.__exit__(None, None, None)
     return result
 
 

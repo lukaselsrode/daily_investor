@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 
 from data import fmp_client
+from data import fundamental_features as ff
 from data.fundamental_features import (
     FUND_FEATURE_COLS,
     FundamentalsCache,
@@ -324,3 +325,182 @@ def test_cadence_detection_leaves_ambiguous_spacing_on_the_quarterly_path():
     assert _periods_per_year(gap) == 4
     # Annual-only history is not a half-year filer either.
     assert _periods_per_year(pd.DataFrame({"date": ["2023-12-31", "2024-12-31", "2025-12-31"]})) == 4
+
+
+# ---------------------------------------------------------------------------
+# Dividend-cache staleness guard, duplicate ex-date rows, statement staleness
+# ---------------------------------------------------------------------------
+
+
+def _payer_names(n: int | None = None) -> list[str]:
+    n = n if n is not None else 2 * ff._DIVIDEND_FRESHNESS_MIN_PAYERS
+    return [f"PAY{i}" for i in range(n)]
+
+
+def _seed_payers(stmt_dir, names: list[str], newest: pd.Timestamp, spread_days: int) -> None:
+    """Quarterly payers whose last ex-dates are spread evenly over `spread_days` ending at `newest`."""
+    for i, sym in enumerate(names):
+        last = newest - pd.Timedelta(days=int(spread_days * i / len(names)))
+        ex = [(last - pd.Timedelta(days=91 * k)).strftime("%Y-%m-%d") for k in range(10)]
+        _seed_dividends(stmt_dir, sym, ex)
+
+
+def _div_frame(names: list[str]) -> pd.DataFrame:
+    return pd.DataFrame({"symbol": names, "div_growth_1y": 0.03, "div_streak_quarters": 10.0})
+
+
+def test_dividend_guard_ignores_predeclared_future_ex_dates(stmt_dir, caplog):
+    """One symbol with an ex-date AFTER asof must not make a 200-day-old cache look fresh."""
+    assert 200 > ff._DIVIDEND_CACHE_STALE_DAYS
+    asof = pd.Timestamp("2026-12-23")
+    names = _payer_names()
+    _seed_payers(stmt_dir, names, asof - pd.Timedelta(days=200), spread_days=0)
+    future = (asof + pd.Timedelta(days=100)).strftime("%Y-%m-%d")
+    last_real = (asof - pd.Timedelta(days=200)).strftime("%Y-%m-%d")
+    _seed_dividends(stmt_dir, names[0], [last_real, future])
+    df = _div_frame(names)
+
+    with caplog.at_level("ERROR", logger="data.fundamental_features"):
+        fired = ff._guard_stale_dividend_history(df, names, asof.date(), FundamentalsCache())
+
+    assert fired is True
+    assert df["div_growth_1y"].isna().all() and df["div_streak_quarters"].isna().all()
+    assert "dividend cache is STALE" in caplog.text
+    assert f"is {200} days before asof" in caplog.text
+
+
+def test_dividend_guard_quiet_on_fresh_cache(stmt_dir, caplog):
+    """Payers spread over a full quarter (median age ~45d, over the limit) are still FRESH."""
+    asof = pd.Timestamp("2026-06-20")
+    names = _payer_names()
+    _seed_payers(stmt_dir, names, asof - pd.Timedelta(days=1), spread_days=91)
+    df = _div_frame(names)
+
+    with caplog.at_level("ERROR", logger="data.fundamental_features"):
+        fired = ff._guard_stale_dividend_history(df, names, asof.date(), FundamentalsCache())
+
+    assert fired is False
+    assert (df["div_streak_quarters"] == 10.0).all() and (df["div_growth_1y"] == 0.03).all()
+    assert "STALE" not in caplog.text
+
+
+def test_dividend_guard_fires_just_past_the_threshold_only(stmt_dir):
+    """Boundary on the live constant: every payer exactly N days stale."""
+    asof = pd.Timestamp("2026-12-23")
+    names = _payer_names()
+    limit = ff._DIVIDEND_CACHE_STALE_DAYS
+    for age, expected in ((limit, False), (limit + 1, True)):
+        _seed_payers(stmt_dir, names, asof - pd.Timedelta(days=age), spread_days=0)
+        df = _div_frame(names)
+        assert (
+            ff._guard_stale_dividend_history(df, names, asof.date(), FundamentalsCache())
+            is expected
+        )
+
+
+def test_dividend_guard_abstains_below_minimum_payers(stmt_dir):
+    """A lone quarterly payer 80 days past its ex-date is healthy, not a stale cache."""
+    asof = pd.Timestamp("2026-06-20")
+    names = _payer_names(ff._DIVIDEND_FRESHNESS_MIN_PAYERS - 1)
+    _seed_payers(stmt_dir, names, asof - pd.Timedelta(days=80), spread_days=0)
+    df = _div_frame(names)
+
+    assert not ff._guard_stale_dividend_history(df, names, asof.date(), FundamentalsCache())
+    assert df["div_streak_quarters"].notna().all()
+
+
+def test_historical_rescore_is_not_blanked_by_the_guard(stmt_dir):
+    """Scoring an old as-of against a cache that runs far past it leaves the columns alone."""
+    names = _payer_names()
+    _seed_payers(stmt_dir, names, pd.Timestamp("2026-06-01"), spread_days=91)
+    df = pd.DataFrame({"symbol": names})
+
+    add_fundamental_features(df, "2025-03-01")
+
+    assert df["div_streak_quarters"].notna().all()
+
+
+def test_duplicate_ex_date_rows_do_not_double_count(stmt_dir):
+    clean = ["2024-07-01", "2024-10-01", "2025-01-02", "2025-04-01",
+             "2025-07-01", "2025-10-01", "2026-01-02", "2026-04-01"]  # fmt: skip
+    _seed_dividends(stmt_dir, "CLEAN", clean)
+    # Same history, but the two newest payments are each repeated (as FMP does for A).
+    _seed_dividends(stmt_dir, "DUPED", [*clean, "2026-01-02", "2026-04-01"])
+
+    f = compute_fundamental_features_asof(["CLEAN", "DUPED"], "2026-06-01", FundamentalsCache())
+
+    assert f.loc["CLEAN", "div_growth_1y"] == pytest.approx(0.0)
+    assert f.loc["DUPED", "div_growth_1y"] == pytest.approx(f.loc["CLEAN", "div_growth_1y"])
+    assert f.loc["DUPED", "div_streak_quarters"] == f.loc["CLEAN", "div_streak_quarters"] == 8.0
+
+    df = pd.DataFrame({"symbol": ["CLEAN", "DUPED"], "current_price": [50.0, 50.0]})
+    add_valuation_ratios_asof(df, "2026-06-01")
+    assert df["dividend_yield"].iloc[1] == pytest.approx(df["dividend_yield"].iloc[0])
+
+
+def test_same_day_special_dividend_is_not_deduped(stmt_dir):
+    """Two payments on one ex-date with DIFFERENT amounts are both real (regular + special)."""
+    _write(
+        stmt_dir,
+        "dividends",
+        "SPEC",
+        [
+            {"date": "2026-04-17", "adjDividend": 0.10, "dividend": 0.10},
+            {"date": "2026-04-17", "adjDividend": 0.085, "dividend": 0.085},
+        ],
+    )
+    ex, amt = FundamentalsCache().dividends("SPEC")
+    assert len(ex) == 2 and amt.sum() == pytest.approx(0.185)
+
+
+def _seed_filers(stmt_dir, names: list[str], last_filing: str) -> None:
+    for sym in names:
+        _seed_symbol(stmt_dir, sym)
+        for kind in ("income-statement", "balance-sheet-statement", "cash-flow-statement"):
+            path = os.path.join(stmt_dir, kind, f"{sym}.json")
+            with open(path) as fh:
+                rows = json.load(fh)
+            newest = max(pd.Timestamp(r["filingDate"]) for r in rows)
+            shift = pd.Timestamp(last_filing) - newest
+            for r in rows:
+                r["filingDate"] = (pd.Timestamp(r["filingDate"]) + shift).strftime("%Y-%m-%d")
+            with open(path, "w") as fh:
+                json.dump(rows, fh)
+
+
+def test_statement_staleness_quiet_when_fresh(stmt_dir, caplog):
+    asof = pd.Timestamp("2026-06-01")
+    fresh = (asof - pd.Timedelta(days=ff._STATEMENT_STALE_MEDIAN_AGE_DAYS)).strftime("%Y-%m-%d")
+    _seed_filers(stmt_dir, ["AAA", "BBB", "CCC"], fresh)
+    df = pd.DataFrame({"symbol": ["AAA", "BBB", "CCC", "ZZZ"]})
+
+    with caplog.at_level("ERROR", logger="data.fundamental_features"):
+        add_fundamental_features(df, asof.date())
+
+    assert "statement cache is STALE" not in caplog.text
+
+
+def test_statement_staleness_logs_error_with_numbers_and_changes_no_score(stmt_dir, caplog):
+    asof = pd.Timestamp("2026-12-23")
+    stale_age = ff._STATEMENT_STALE_MEDIAN_AGE_DAYS + 1
+    dead_age = ff._MAX_FILING_AGE_DAYS + 50
+    _seed_filers(stmt_dir, ["AAA", "BBB"], (asof - pd.Timedelta(days=stale_age)).strftime("%Y-%m-%d"))
+    _seed_filers(stmt_dir, ["DEAD"], (asof - pd.Timedelta(days=dead_age)).strftime("%Y-%m-%d"))
+    symbols = ["AAA", "BBB", "DEAD", "ZZZ"]
+    expected = compute_fundamental_features_asof(symbols, asof.date(), FundamentalsCache())
+    df = pd.DataFrame({"symbol": symbols})
+
+    with caplog.at_level("ERROR", logger="data.fundamental_features"):
+        add_fundamental_features(df, asof.date())
+
+    errors = [r for r in caplog.records if "statement cache is STALE" in r.getMessage()]
+    assert len(errors) == 1 and errors[0].levelname == "ERROR"
+    msg = errors[0].getMessage()
+    assert f"median filing age {stale_age} days" in msg
+    assert "across 3 covered symbols" in msg
+    assert f"1 already past the {ff._MAX_FILING_AGE_DAYS}-day cutoff" in msg
+    # Logging only: the merged features are exactly what the PIT computation produced.
+    pd.testing.assert_frame_equal(
+        df.set_index("symbol")[list(FUND_FEATURE_COLS)].rename_axis(None), expected
+    )
+    assert df.loc[df["symbol"] == "AAA", "roe_ttm"].notna().all()

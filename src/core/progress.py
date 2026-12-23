@@ -27,12 +27,15 @@ import functools
 import itertools
 import os
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 _RUN_STARTED = time.monotonic()
 _stage_no = 0
+# Per-thread: the (title, detail) of the background_stage() this thread is inside.
+_thread = threading.local()
 _console = None
 _console_checked = False
 _tracker_ids = itertools.count(1)
@@ -102,6 +105,24 @@ def _emit(text: str) -> None:
         pass
 
 
+def _say(text: str) -> None:
+    """A plain line that is safe to print while another thread's live bar is up.
+
+    Only one rich live display can exist at a time, so a tracker started on a
+    second thread falls back to plain lines. Sent through the shared console they
+    are drawn above the live bar; printed raw they would be overwritten by it."""
+    con = _console
+    if con is None:
+        _emit(text)
+        return
+    try:
+        from rich.markup import escape
+
+        con.print(escape(text))
+    except Exception:
+        _emit(text)
+
+
 def _fmt_clock(seconds: float) -> str:
     seconds = int(max(0, seconds))
     h, rem = divmod(seconds, 3600)
@@ -144,6 +165,12 @@ def reset_run_clock() -> None:
 def stage(title: str, detail: str = "") -> None:
     """Announce a pipeline stage: numbered header plus time since the run started."""
     global _stage_no
+    background = getattr(_thread, "background", None)
+    if background is not None:
+        # Inside background_stage(): the main sequence is somewhere else.
+        if detail and (title, detail) != background:
+            note(f"{title}: {detail}")
+        return
     _stage_no += 1
     if _sink is not None:
         _sink.stage(_stage_no, title, detail)
@@ -164,6 +191,51 @@ def stage(title: str, detail: str = "") -> None:
     text += f"  [dim]+{elapsed}[/]"
     con.print()
     con.print(Rule(text, style="cyan", align="left"))
+
+
+@contextmanager
+def background_stage(title: str, detail: str = "") -> Iterator[None]:
+    """A stage that runs BESIDE the main sequence, on its own thread.
+
+    `stage()` means "the previous stage is over, this one began" — right for a
+    pipeline that does one thing at a time, wrong for work that overlaps it. This
+    marks `title` as running without closing whatever the main sequence is on, and
+    marks it done (or failed) when the block exits.
+
+    A sink that implements `stage_begin(title, detail)` / `stage_end(title, failed)`
+    shows it as a second running step; an older sink just receives notes. Line
+    modes print one line when it starts and one when it ends.
+
+    Code running inside the block may still call `stage()` itself (a fetcher that
+    announces its own stage does not know it was moved to a side thread): on this
+    thread such a call is folded into the background stage instead of advancing
+    the main sequence. Trackers opened on this thread never take the terminal's
+    single live bar away from the main sequence; they report as plain lines.
+    """
+    t0 = time.monotonic()
+    sink = _sink
+    label = f"{title}{' — ' + detail if detail else ''}"
+    if sink is not None and hasattr(sink, "stage_begin"):
+        sink.stage_begin(title, detail)
+    else:
+        note(f"[{_plan_position(title)}] {label} — started in parallel")
+    failed = False
+    outer = getattr(_thread, "background", None)
+    _thread.background = (title, detail)
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _thread.background = outer
+        took = _fmt_clock(time.monotonic() - t0)
+        if sink is not None and hasattr(sink, "stage_end"):
+            sink.stage_end(title, failed)
+        elif failed:
+            note(f"{title} FAILED after {took} (ran in parallel)")
+        else:
+            done(f"{title} finished in {took} (ran in parallel)")
 
 
 def done(message: str) -> None:
@@ -277,7 +349,7 @@ class _Tracker:
             head = f"{self.completed:,}"
         self._last_plain = now
         tail = f" — {note}" if note else ""
-        _emit(f"   {self.label}: {head}  +{_fmt_clock(now - self._t0)}{tail}")
+        _say(f"   {self.label}: {head}  +{_fmt_clock(now - self._t0)}{tail}")
 
     def _finish(self, failed: bool) -> None:
         took = _fmt_clock(time.monotonic() - self._t0)
@@ -295,7 +367,7 @@ class _Tracker:
             mark = "[red]✖[/]" if failed else "[green]✔[/]"
             self._progress.console.print(f"  {mark} {escape(summary)}")
         else:
-            _emit(f"   {'FAILED' if failed else 'ok'}  {summary}")
+            _say(f"   {'FAILED' if failed else 'ok'}  {summary}")
 
 
 @contextmanager
@@ -308,7 +380,7 @@ def track(total: int | None, label: str, unit: str = "") -> Iterator[_Tracker]:
         tracker._tid = next(_tracker_ids)
         sink.track_start(tracker._tid, label, total, unit)
     con = get_console() if sink is None else None
-    if con is not None:
+    if con is not None and getattr(_thread, "background", None) is None:
         try:
             tracker._start_rich(con)
         except Exception:  # a second live display is already active, etc.
@@ -376,13 +448,16 @@ def tracked(iterable, label: str, total: int | None = None, unit: str = ""):
 
 def staged(title: str, waiting: str = ""):
     """Decorator: announce `title` as a stage and show a spinner while the function runs."""
+
     def decorate(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             stage(title)
             with status(waiting or title):
                 return fn(*args, **kwargs)
+
         return wrapper
+
     return decorate
 
 

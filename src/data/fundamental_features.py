@@ -250,8 +250,13 @@ class FundamentalsCache:
         if d.empty:
             return None
         amt_col = "adjDividend" if "adjDividend" in d.columns else "dividend"
-        amounts = pd.to_numeric(d[amt_col], errors="coerce").fillna(0.0).to_numpy()
-        return d["_d"].to_numpy(), amounts
+        d["_amt"] = pd.to_numeric(d[amt_col], errors="coerce").fillna(0.0)
+        # FMP repeats some payments (same ex-date AND amount, differing only in
+        # metadata) — counted twice they inflate the TTM sum and the streak. Rows
+        # sharing an ex-date with DIFFERENT amounts are kept: that is a regular
+        # dividend plus a special paid the same day.
+        d = d.drop_duplicates(subset=["_d", "_amt"], keep="last")
+        return d["_d"].to_numpy(), d["_amt"].to_numpy()
 
     def close_asof(self, symbol: str, asof_iso: str) -> float:
         """Last cached close dated <= asof, NaN when uncached/empty."""
@@ -377,6 +382,21 @@ def compute_fundamental_features_asof(
 # simply stopped being refreshed.
 _DIVIDEND_CACHE_STALE_DAYS = 45
 
+# Freshness is read off this percentile of the per-symbol LAST ex-date before asof —
+# "the date the freshest tenth of payers had already gone ex by". Measured on the
+# real cache against the live universe (~2,030 payers, biweekly as-ofs 2019-01 to the
+# 2026-06 fetch): 5-31 days old throughout, 48 by 2026-08-05, 184 on 2026-12-23.
+# The single newest date cannot be used: issuers pre-declare ex-dates up to a year
+# ahead, so 11 symbols kept it "fresh" for six months after the cache froze, and
+# even the newest date BEFORE asof was only 7 days old on 2026-12-23. The median
+# cannot either: a healthy quarterly payer sits 0-91 days past its last ex-date, so
+# the median was 45-77 days on the fresh cache — over the 45-day limit on 99% of
+# those as-ofs.
+_DIVIDEND_FRESHNESS_PERCENTILE = 90.0
+# Below this many payers the percentile is one name's quarterly gap, not a reading
+# of the cache (a lone healthy quarterly payer is up to 91 days past its ex-date).
+_DIVIDEND_FRESHNESS_MIN_PAYERS = 20
+
 
 def _guard_stale_dividend_history(
     df: pd.DataFrame, symbols: list[str], asof: _dt.date | str, cache: FundamentalsCache
@@ -385,35 +405,94 @@ def _guard_stale_dividend_history(
 
     Both features are measured against `asof`. Scoring a frozen cache "as of today"
     reads every missing recent payment as a dividend cut and, past the streak gap, as
-    a payer that stopped (2026-12-21: 50% of payers at streak 0, median growth -48%
-    off a cache frozen in July). NaN lets the income factor drop the two components
-    and renormalise onto yield + coverage. Historical rescoring is untouched: there
-    the cache extends past `asof`.
+    a payer that stopped (2026-12-21: 80% of payers at streak 0, median growth -48%
+    off a cache frozen in June). NaN lets the income factor drop the two components
+    and renormalise onto yield + coverage. Historical rescoring is untouched: only
+    ex-dates strictly before `asof` are read, and there the freshest payers went ex
+    days before it.
     """
     a64 = np.datetime64(pd.Timestamp(_asof_iso(asof)))
-    newest: np.datetime64 | None = None
-    for sym in symbols:
+    ages: list[float] = []
+    for sym in dict.fromkeys(symbols):
         records = cache.dividends(sym)
-        if records is None or len(records[0]) == 0:
+        if records is None:
             continue
-        last = records[0][-1]
-        if newest is None or last > newest:
-            newest = last
-    if newest is None:
+        before = records[0][records[0] < a64]
+        if len(before):
+            ages.append(float((a64 - before.max()) / np.timedelta64(1, "D")))
+    if len(ages) < _DIVIDEND_FRESHNESS_MIN_PAYERS:
         return False
-    age_days = int((a64 - newest) / np.timedelta64(1, "D"))
+    # The Nth percentile of last ex-DATES is the (100-N)th percentile of their AGES.
+    age_days = int(np.percentile(ages, 100.0 - _DIVIDEND_FRESHNESS_PERCENTILE))
     if age_days <= _DIVIDEND_CACHE_STALE_DAYS:
         return False
+    newest = a64 - np.timedelta64(age_days, "D")
     logger.error(
-        "fundamental_features: dividend cache is STALE — newest ex-date %s is %d days "
-        "before asof=%s. Blanking div_growth_1y/div_streak_quarters; statement-based "
+        "fundamental_features: dividend cache is STALE — newest ex-date %s (freshest "
+        "tenth of %d payers) is %d days before asof=%s. Blanking div_growth_1y/div_streak_quarters; statement-based "
         "quality inputs are equally old. Refresh with `daily-investor fmp`.",
         str(newest)[:10],
+        len(ages),
         age_days,
         _asof_iso(asof),
     )
     df["div_growth_1y"] = np.nan
     df["div_streak_quarters"] = np.nan
+    return True
+
+
+# Median age of the latest filing across covered symbols. 135 = one quarter (91d)
+# plus the ~45-day 10-Q filing lag: past it the typical name has MISSED a whole
+# report. Measured on the real cache against the live universe (biweekly as-ofs
+# 2019-01 to the 2026-06 fetch): 17-101 days throughout (the peak is the long
+# 10-K gap each spring), 232 on 2026-12-23; first crossed 135 on 2026-09-18.
+_STATEMENT_STALE_MEDIAN_AGE_DAYS = 135
+
+
+def _statement_filing_ages(
+    symbols: list[str], asof: _dt.date | str, cache: FundamentalsCache
+) -> np.ndarray:
+    """Days from each covered symbol's latest filing (strictly before asof) to asof."""
+    a64 = np.datetime64(pd.Timestamp(_asof_iso(asof)))
+    ages: list[float] = []
+    for sym in dict.fromkeys(symbols):
+        tl = cache.timeline(sym)
+        if tl is None or tl.empty:
+            continue
+        fd = tl["_fd"].to_numpy()
+        idx = int(np.searchsorted(fd, a64, side="left"))
+        if idx:
+            ages.append(float((a64 - fd[idx - 1]) / np.timedelta64(1, "D")))
+    return np.asarray(ages, dtype=float)
+
+
+def _warn_stale_statements(
+    symbols: list[str], asof: _dt.date | str, cache: FundamentalsCache
+) -> bool:
+    """Log at ERROR when the statement cache has stopped being refreshed.
+
+    Logging only — no score changes. Names age out one by one through
+    _MAX_FILING_AGE_DAYS, so without this the quality factor silently loses
+    coverage and scores year-old fundamentals on the way there.
+    """
+    ages = _statement_filing_ages(symbols, asof, cache)
+    if len(ages) == 0:
+        return False
+    median_age = float(np.median(ages))
+    if median_age <= _STATEMENT_STALE_MEDIAN_AGE_DAYS:
+        return False
+    logger.error(
+        "fundamental_features: statement cache is STALE — median filing age %d days "
+        "(limit %d) across %d covered symbols at asof=%s; %d already past the %d-day "
+        "cutoff and scored as uncovered. Scores are unchanged. Refresh with "
+        "`daily-investor fmp`.",
+        int(median_age),
+        _STATEMENT_STALE_MEDIAN_AGE_DAYS,
+        len(ages),
+        _asof_iso(asof),
+        int((ages > _MAX_FILING_AGE_DAYS).sum()),
+        _MAX_FILING_AGE_DAYS,
+    )
     return True
 
 
@@ -441,6 +520,7 @@ def add_fundamental_features(
         df[col] = aligned[col].to_numpy()
 
     _guard_stale_dividend_history(df, symbols, asof, cache)
+    _warn_stale_statements(symbols, asof, cache)
 
     coverage = float(df["roe_ttm"].notna().mean())
     log = logger.warning if coverage < COVERAGE_WARN_THRESHOLD else logger.info

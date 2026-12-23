@@ -83,7 +83,7 @@ daily_investor/
 │   │   └── commands.py               # Per-command handlers (fetch-data, run, backtest, …)
 │   ├── core/
 │   │   ├── types.py                  # Shared dataclasses: SimResult, TradeRecord, SellDecision
-│   │   ├── logging.py                # Structured JSON logging
+│   │   ├── logging.py                # Centralized logging configuration
 │   │   ├── paths.py                  # Canonical path constants
 │   │   └── utils.py                  # safe_float, run_async
 │   ├── config/
@@ -97,7 +97,6 @@ daily_investor/
 │   │   ├── valuation.py              # Industry ratio fetching (FinViz)
 │   │   └── sentiment.py              # Async Claude batch sentiment
 │   ├── strategy/
-│   │   ├── momentum.py               # Momentum engine (multi-factor + warmup fallback)
 │   │   ├── factor_interactions.py    # Cross-factor interaction adjustments
 │   │   ├── snapshots.py              # Parquet snapshot store: save, load, prune, backfill, rescore
 │   │   ├── scoring/                  # Unified peer-relative factor scoring engine (peer-3)
@@ -108,11 +107,9 @@ daily_investor/
 │   │   │   ├── momentum.py           # Momentum factor scoring
 │   │   │   ├── growth.py             # Growth factor scoring
 │   │   │   └── peer.py               # Peer-relative ranking + anchor blending
-│   │   ├── regimes/
-│   │   │   ├── models.py             # RegimeState, RegimeHistoryEntry, RegimeLabel
-│   │   │   ├── detector.py           # RegimeDetector: live detect + historical replay
-│   │   │   └── __init__.py
-│   │   └── research/                 # Compat re-export only → research/ic_engine.py
+│   │   └── regimes/
+│   │       ├── models.py             # RegimeState, RegimeHistoryEntry, RegimeLabel
+│   │       ├── detector.py           # RegimeDetector: live detect + historical replay
 │   │       └── __init__.py
 │   ├── research/
 │   │   ├── ic_engine.py              # FactorResearchEngine: multi-horizon IC, decay, decile
@@ -138,9 +135,9 @@ daily_investor/
 │   │   ├── data_loader.py            # load_and_precompute(), select_backtest_universe()
 │   │   ├── simulator.py              # run_simulation(), score_stocks_at_day(), select_candidates()
 │   │   ├── reports.py                # print_backtest_report(), compare_candidate_selection_modes()
-│   │   ├── engine.py                 # BacktestEngine: simulate, run, walk_forward
-│   │   ├── validator.py              # WalkForwardValidator: train/val split, gate checks
-│   │   └── results.py                # BacktestResult, ValidationResult typed wrappers
+│   │   ├── engine.py                 # BacktestEngine.run(): load → split → report
+│   │   ├── validator.py              # WalkForwardValidator: absolute validation gate checks
+│   │   └── results.py                # BacktestResult typed wrapper
 │   ├── tuning/
 │   │   ├── constants.py              # PARAM_NAMES, PARAM_BOUNDS, _CONFIG_PATH_TO_PARAM_IDX
 │   │   ├── objective.py              # _objective(), run_simulation_for_objective()
@@ -149,11 +146,9 @@ daily_investor/
 │   │   ├── stability.py              # StabilityAnalyzer: multi-window parameter scan
 │   │   └── results.py                # TuneResult, AutoTuneResult, StabilityReport
 │   ├── reporting/
-│   │   ├── attribution.py            # AttributionReporter: factor/sleeve/exit-type attribution
-│   │   ├── diagnostics.py            # DiagnosticsReporter: CSV + robustness TXT
-│   │   └── plots.py                  # PlotManager: heatmaps and validation charts
-│   ├── research/
-│   │   └── distribution_regime_analysis.py  # DistributionAnalyzer: bimodality, tail IC, clusters
+│   │   ├── attribution.py            # Parameter stability classification
+│   │   ├── diagnostics.py            # Stability summary CSV + robustness TXT
+│   │   └── plots.py                  # Stability heatmaps and validation charts
 │   ├── ui/
 │   │   ├── streamlit_app.py          # Dashboard entry point
 │   │   ├── utils.py                  # Shared UI helpers, path constants, CSV loaders
@@ -182,7 +177,6 @@ daily_investor/
 │   │       ├── backtests.py          # Backtest runner + results
 │   │       ├── stability.py          # Stability scan runner + heatmaps
 │   │       ├── reliability.py        # Data pipeline integrity diagnostics
-│   │       ├── tuning.py             # Auto-tune UI
 │   │       ├── config_viewer.py      # Config viewer + live editor (gated write)
 │   │       └── logs.py               # Log tail + audit CSVs
 │   ├── main.py                       # Live trading loop
@@ -225,9 +219,9 @@ daily-investor COMMAND [OPTIONS]
 | `report` | Run a quick 90-day backtest and print results |
 | `update-outcomes` | Backfill realized future returns for past decisions — calibration only, never touches live scoring |
 | `factor-map` | 3-D PCA/UMAP factor-space scatter of the scored universe |
+| `experiment` | Side-by-side backtest of control variants A–G across windows (`--days 90,180,365`, `--variants A_baseline,...`, `--scope`) — in-memory overrides, no writes |
 | `fmp <SUB>` | FMP cache operations: `status`, `validate-cache`, `backfill-prices`, `backfill-statements`, `backfill-delisted`, `build-dead-universe` |
-| `config <SUB>` | Config maintenance — sub: `migrate-scoring` (rewrite legacy YAML to unified scoring) |
-| `snapshots <SUB>` | Snapshot maintenance — sub: `rescore` (re-score on-disk snapshots to the current model, with FMP fundamental/valuation/price backfill as-of each stem date), `migrate-outcomes` (rewrite decision_outcomes.parquet + buy_context.csv score columns from rescored snapshots, with backups) |
+| `snapshots <SUB>` | Snapshot maintenance — sub: `rescore` (re-score on-disk snapshots to the current model, with FMP fundamental/valuation/price backfill as-of each stem date) |
 | `tune-etf-allocation` | Gated ETF/core sleeve allocation tournament (`--days`, `--mode regime\|defensive`, `--universe configured_only`, `--random-topk N`, `--apply`) — writes only the `etf_allocation` config section if all gates pass |
 | `report-etf-allocation` | Print ETF/core sleeve diagnostics for the current config (`--days`) |
 
@@ -265,12 +259,13 @@ be populated; falls back to yfinance with a warning if it is absent. Use the fir
 commands to maintain it:
 
 ```bash
-make fmp-status
-make fmp-backfill-prices FMP_SYMBOLS=current FMP_START=2015-01-01
-make fmp-backfill-statements FMP_SYMBOLS=current FMP_MAX=500
-make fmp-backfill-delisted
-make fmp-build-dead-universe
-make fmp-validate-cache
+make fmp-status                       # daily-investor fmp status
+make prepare-data                     # one-shot fetch + every backfill below (resumable)
+daily-investor fmp backfill-prices --symbols current --start 2015-01-01
+daily-investor fmp backfill-statements --symbols current --max-symbols 500
+daily-investor fmp backfill-delisted
+daily-investor fmp build-dead-universe
+daily-investor fmp validate-cache
 ```
 
 All backfill commands are cache-first and quota-aware. Reads inside backtests are cache-only; only
@@ -286,11 +281,7 @@ make fetch-data            # Fetch fresh fundamentals + news, save CSVs + snapsh
 make fetch-data SKIP_NEWS=1 # Same, but reuse cached news (skip the slow news scrape)
 make update-outcomes       # Backfill future return labels for past decisions (calibration only)
 make fmp-status            # FMP cache/key/quota/coverage status
-make fmp-validate-cache    # Read-only FMP cache sanity check
-make fmp-backfill-prices FMP_SYMBOLS=current FMP_MAX=100
-make fmp-backfill-statements FMP_SYMBOLS=current FMP_MAX=100
-make fmp-backfill-delisted
-make fmp-build-dead-universe
+make prepare-data          # One-shot fetch + deep backfill of all survivorship-free data (FMP_SYMBOLS, FMP_START, FMP_MAX, ...)
 
 # Live trading
 make run                                    # Safe mode — manual confirmation at each step
@@ -298,8 +289,12 @@ make run OP_MODE=automated                  # Automated mode — no prompts (dep
 make run SKIP_DATA=1                        # Safe mode, reuse cached CSVs (faster)
 make run OP_MODE=no-sentiment SKIP_DATA=1   # No sentiment, no trades — scoring + logic preview only
 make run SKIP_NEWS=1                        # Refresh data but reuse cached news (skip slow news scrape)
-# `make run` and `make fetch-data` open a full-screen dashboard in an interactive terminal:
-# the whole pipeline with an end-to-end bar, a live bar + ETA per step, and the coloured log.
+# Every `daily-investor` command (so every make target that calls one: run, fetch-data,
+# backtest, tune, auto-tune, auto-tune-all, stability, interaction-screen, report,
+# update-outcomes, prepare-data, fmp-*) opens a full-screen dashboard in an interactive
+# terminal once it has run for 2 seconds: stages, a live bar + ETA per step, the coloured
+# log. `run` and `fetch-data` also show their whole pipeline with an end-to-end bar.
+# Whatever a command prints (a backtest report, a tune diff) is printed again on exit.
 # Keys: q (twice) abort · w warnings only · f pause/follow the log.
 DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line output with inline progress bars
 DAILY_INVESTOR_PLAIN=1 make run             # Plain line output — no bars or colour (automatic when piped or under cron)
@@ -317,9 +312,12 @@ make auto-tune             # Dual-objective tune, walk-forward validation, no wr
 make auto-tune APPLY=1     # auto-tune + write config.yaml if validation passes
 make auto-tune LLM=1       # auto-tune + Claude second-opinion + apply
 make auto-tune PRESET=active_core_weights  # Tune a single active-sleeve preset (names: make list-presets)
+make list-presets          # List tunable presets
 
 # Research & diagnostics
 make stability             # Parameter stability scan across multiple windows
+make interaction-screen    # Screen which param clusters synergize/clash (PROFILE=quick|standard|deep)
+make auto-tune-all         # Staged tune over interaction clusters + windowed validation (PROFILE=, CLUSTERS=)
 make report                # Quick 90-day backtest → reports/
 make regime                # Print current market regime (live SPY + VIX)
 make regime-sizing REGIME=neutral  # Random-window sizing/exposure grid; writes reports/regime_sizing_neutral.csv
@@ -335,9 +333,25 @@ make install               # Install / reinstall package in editable mode
 make install-system        # Install editable, bypassing Homebrew protection (macOS Homebrew Python)
 make test                  # Run full pytest suite
 make test-watch            # Re-run tests on file changes (requires pytest-watch)
-make lint                  # Run ruff linter over src/
+make lint                  # Run ruff linter over src/ and tests/
 make format                # Auto-format src/ with ruff
+make arch-check            # Import-linter layer boundary contracts
+make hygiene               # lint + arch-check (blocking gate)
+make type-check            # MyPy (advisory)
+make dead-code             # Vulture dead-code scan (advisory)
+make complexity            # Radon complexity report (advisory)
+make pre-commit-install    # Install pre-commit hooks
 ```
+
+### Data refresh performance
+
+On a full refresh, news and market structure overlap fundamentals and price history.
+The news cache reuses recent long-tail results and checks newly shortlisted symbols
+once the current scores are available. `DAILY_INVESTOR_SERIAL=1` restores serial
+stages; `PRICE_HISTORY_THREADS=1` separately restores serial Yahoo price downloads.
+Price history retries missing symbols and stops a broad refresh before it publishes
+new scores if too few usable histories remain. Prices still fetch full adjusted
+history; there is no incremental on-disk price cache.
 
 ---
 
@@ -377,8 +391,8 @@ See `AGENTS.md` for the full architecture contract.
 The four factors are deliberately orthogonal (peer-3, 2026-08): dividends live only in
 income, valuation only in value, tradability only in the reliability layer, price
 geometry only in momentum. `scoring_model_version` stamps every snapshot; historical
-snapshots and the decision ledger were migrated with `snapshots rescore` +
-`snapshots migrate-outcomes` (verify: `scripts/verify_peer3_migration.py`).
+snapshots and the decision ledger were migrated with `snapshots rescore` plus a
+one-time ledger migrator, since removed (verify: `scripts/verify_peer3_migration.py`).
 
 ### Composite Score
 
@@ -461,7 +475,7 @@ make ic                     # quick IC summary (needs ≥ 2 snapshots)
 ### FactorResearchEngine
 
 ```python
-from strategy.research import FactorResearchEngine
+from research.ic_engine import FactorResearchEngine
 
 engine = FactorResearchEngine()
 ic_df  = engine.compute_multi_horizon_ic(horizons=[5, 20, 60, 120])

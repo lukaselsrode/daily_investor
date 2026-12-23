@@ -2,18 +2,36 @@
 data/market.py — get_data() public entry point.
 
 get_data() orchestrates: universe → fundamentals → news → merge → persist.
+
+What waits on what during a refresh (host in brackets):
+
+    holdings [Robinhood] → universe [Wikipedia ‖ Robinhood catalog]
+      → fundamentals [Robinhood] → quotes [Robinhood] → price history [Yahoo]
+          → scoring [local + FMP cache on disk] → shortlist ratings [Robinhood]
+      → news [Robinhood; Yahoo is tried first] — needs only the ticker list; its
+          priority tier wants this refresh's scores, so it is topped up after scoring
+      → market structure [Robinhood]       (needs only the fetched symbol list)
+    scoring + news + market structure → graph → snapshot
+
+So news starts as soon as the universe is known, and market structure as soon as
+the fundamentals payload names the symbols; both run beside the fundamentals →
+price history → scoring chain. Three of these talk to api.robinhood.com, which
+is why fundamentals and market structure draw on one request budget
+(core.ratelimit) instead of each fanning out at its own rate.
+DAILY_INVESTOR_SERIAL=1 restores the one-after-another order.
 """
 
 from __future__ import annotations
 
 import logging
-import time
+from threading import Event
 
 import pandas as pd
 import robin_stocks.robinhood as rb
 
 from util import store_data_as_csv
 
+from .background import BackgroundTask, serial_mode
 from .fundamentals import get_fundamentals_df
 from .news import get_news_df
 from .universe import gen_symbols_list
@@ -45,11 +63,18 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
             )
 
     tickers = gen_symbols_list(refresh, extra_symbols=held or None)
-    metrics = get_fundamentals_df(tickers, refresh, portfolio_symbols=held or None)
-    news_df = get_news_df(tickers, refresh)
+
+    if refresh and not serial_mode():
+        metrics, news_df, ms_task = _refresh_in_parallel(tickers, held)
+    else:
+        ms_task = None
+        metrics = get_fundamentals_df(tickers, refresh, portfolio_symbols=held or None)
+        news_df = get_news_df(tickers, refresh)
 
     if metrics is None or metrics.empty:
         logger.warning("No fundamental data available")
+        if ms_task is not None:
+            ms_task.wait()
         return pd.DataFrame()
 
     if news_df is not None and not news_df.empty:
@@ -64,17 +89,19 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
     # all derivation in the ETL phase (single enriched block; pure-consumer engine).
     # Best-effort: failures leave the columns null.
     if refresh and not result.empty:
-        from core.progress import stage as _stage
-
-        _stage("Market structure", "broker ratios · analyst ratings · instrument types")
         try:
-            from .market_structure import (
-                MARKET_STRUCTURE_DF_COLS,
-                load_market_structure_df,
-            )
+            from .market_structure import MARKET_STRUCTURE_DF_COLS
 
             syms = [str(s) for s in result["symbol"].tolist()]
-            ms_df = load_market_structure_df(syms, auto_refresh=True)
+            if ms_task is not None and ms_task.symbols == set(syms):
+                ms_df = ms_task.result()
+            else:
+                # Serial order — or the early start was handed a different symbol
+                # set than the frame ended up with, in which case its answer is
+                # not the one the serial run would have produced.
+                if ms_task is not None:
+                    ms_task.wait()
+                ms_df = _market_structure_frame(syms, background=False)
             # Don't clobber columns fundamentals already provides (e.g. market_cap,
             # pe_ratio) — only add market-structure cols absent from the metrics block.
             add_cols = [c for c in MARKET_STRUCTURE_DF_COLS if c not in result.columns]
@@ -110,9 +137,101 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
         except Exception as _snap_err:
             logger.warning("Snapshot save failed (non-fatal): %s", _snap_err)
         store_data_as_csv("agg_data", "", result)
-        time.sleep(1)
 
     return result
+
+
+class _MarketStructureTask(BackgroundTask[pd.DataFrame]):
+    """The background market-structure fetch, with the symbols it was started for."""
+
+    def __init__(self, symbols: list[str]) -> None:
+        self.symbols = set(symbols)
+        super().__init__(
+            lambda: _market_structure_frame(symbols, background=True), "market-structure"
+        )
+
+
+def _refresh_in_parallel(
+    tickers: list[str], held: set[str]
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None, _MarketStructureTask | None]:
+    """Fundamentals → prices → scoring on this thread, with news and market
+    structure beside it. Returns (metrics, news_df, market-structure task).
+
+    * News starts at once: it needs only the ticker list. Its priority tier is
+      therefore ranked on the previous refresh's scores, so once this refresh is
+      scored the names that became priority are topped up.
+    * Market structure starts when the fundamentals payload names the symbols.
+
+    Failures land where the serial order put them: a fundamentals error
+    propagates (an in-flight news scrape is told to stop), a
+    news error propagates after scoring has stored robinhood_data, and an abort
+    (KeyboardInterrupt) cancels news and unwinds without waiting on any thread.
+    """
+    from core.progress import background_stage
+
+    from .news import top_up_priority_news
+
+    cancel_news = Event()
+
+    def _news() -> pd.DataFrame | None:
+        with background_stage("News", f"{len(tickers):,} tickers in the universe"):
+            return get_news_df(tickers, True, cancel=cancel_news)
+
+    ms_task: _MarketStructureTask | None = None
+
+    def _start_market_structure(symbols: list[str]) -> None:
+        nonlocal ms_task
+        ms_task = _MarketStructureTask(symbols)
+
+    news_task: BackgroundTask[pd.DataFrame | None] = BackgroundTask(_news, "news")
+    try:
+        metrics = get_fundamentals_df(
+            tickers,
+            True,
+            portfolio_symbols=held or None,
+            on_symbols_fetched=_start_market_structure,
+        )
+        news_df = news_task.result()
+    except Exception:
+        # Whichever failed, leave no thread behind: news stops at its next ticker
+        # without writing, market structure finishes its (atomic) cache write.
+        cancel_news.set()
+        news_task.wait()
+        if ms_task is not None:
+            ms_task.wait()
+        raise
+    except BaseException:
+        # Abort: tell news to stop and unwind NOW. The workers are daemon threads.
+        cancel_news.set()
+        raise
+
+    if metrics is not None and not metrics.empty:
+        try:
+            topped_up = top_up_priority_news(metrics, held or None)
+            if topped_up is not None:
+                news_df = topped_up
+        except Exception as exc:
+            logger.warning("News priority top-up failed (keeping the scrape as is): %s", exc)
+    return metrics, news_df, ms_task
+
+
+_MARKET_STRUCTURE_DETAIL = "broker ratios · analyst ratings · instrument types"
+
+
+def _market_structure_frame(symbols: list[str], *, background: bool) -> pd.DataFrame:
+    """The market-structure enrichment for ``symbols`` (stale cache rows refreshed).
+
+    ``background`` only changes how the stage is announced: beside the running
+    stage instead of after it."""
+    from core.progress import background_stage, stage
+
+    from .market_structure import load_market_structure_df
+
+    if background:
+        with background_stage("Market structure", _MARKET_STRUCTURE_DETAIL):
+            return load_market_structure_df(symbols, auto_refresh=True)
+    stage("Market structure", _MARKET_STRUCTURE_DETAIL)
+    return load_market_structure_df(symbols, auto_refresh=True)
 
 
 # Fewer rows than this, or every cost basis exactly 100, marks a holdings CSV

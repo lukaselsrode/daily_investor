@@ -13,6 +13,7 @@ Cache: data/instrument_ids.csv  (columns: instrument_id, symbol)
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -24,6 +25,10 @@ _RB_INSTRUMENT_URL = "https://api.robinhood.com/instruments/{iid}/"
 # In-process memo on top of the on-disk cache (avoids re-reading the CSV per call).
 _MEMO: dict[str, str | None] = {}
 _LOADED = False
+# resolve_symbols is called from several news worker threads at once: the memo,
+# its one-time load and the CSV rewrite are guarded together (re-entrant, because
+# resolve_symbols holds it across the load and the save).
+_LOCK = threading.RLock()
 
 
 def _data_dir() -> Path:
@@ -38,28 +43,32 @@ def _cache_path() -> Path:
 
 def _load_cache() -> None:
     global _LOADED
-    if _LOADED:
-        return
-    path = _cache_path()
-    if path.exists():
-        try:
-            df = pd.read_csv(path, dtype=str)
-            for _, row in df.iterrows():
-                iid = str(row.get("instrument_id", "")).strip()
-                sym = row.get("symbol")
-                if iid:
-                    _MEMO[iid] = (str(sym).strip() or None) if pd.notna(sym) else None
-        except Exception as exc:
-            logger.warning("Could not load instrument_ids.csv: %s", exc)
-    _LOADED = True
+    with _LOCK:
+        if _LOADED:
+            return
+        path = _cache_path()
+        if path.exists():
+            try:
+                df = pd.read_csv(path, dtype=str)
+                for _, row in df.iterrows():
+                    iid = str(row.get("instrument_id", "")).strip()
+                    sym = row.get("symbol")
+                    if iid:
+                        _MEMO[iid] = (str(sym).strip() or None) if pd.notna(sym) else None
+            except Exception as exc:
+                logger.warning("Could not load instrument_ids.csv: %s", exc)
+        _LOADED = True
 
 
 def _save_cache() -> None:
     path = _cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     try:
-        rows = [{"instrument_id": k, "symbol": v} for k, v in _MEMO.items()]
-        pd.DataFrame(rows, columns=["instrument_id", "symbol"]).to_csv(path, index=False)
+        with _LOCK:
+            rows = [{"instrument_id": k, "symbol": v} for k, v in _MEMO.items()]
+            pd.DataFrame(rows, columns=["instrument_id", "symbol"]).to_csv(tmp, index=False)
+            tmp.replace(path)
     except Exception as exc:
         logger.warning("Could not save instrument_ids.csv: %s", exc)
 
@@ -81,7 +90,8 @@ def resolve_symbols(instrument_refs: list[str]) -> dict[str, str]:
     """
     _load_cache()
     ids = [_normalize_id(r) for r in instrument_refs if r]
-    unknown = [i for i in ids if i not in _MEMO]
+    with _LOCK:
+        unknown = [i for i in ids if i not in _MEMO]
 
     if unknown:
         try:
@@ -95,14 +105,16 @@ def resolve_symbols(instrument_refs: list[str]) -> dict[str, str]:
                         sym = inst.get("symbol") or None
                 except Exception as exc:
                     logger.debug("instrument resolve failed for %s: %s", iid, exc)
-                _MEMO[iid] = sym
+                with _LOCK:
+                    _MEMO[iid] = sym
             _save_cache()
         except Exception as exc:
             logger.debug("instrument resolver unavailable: %s", exc)
 
     out: dict[str, str] = {}
-    for iid in ids:
-        sym = _MEMO.get(iid)
-        if sym:
-            out[iid] = sym
+    with _LOCK:
+        for iid in ids:
+            sym = _MEMO.get(iid)
+            if sym:
+                out[iid] = sym
     return out

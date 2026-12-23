@@ -893,16 +893,73 @@ def _parse_x_ts(s: str) -> float:
 # ---------------------------------------------------------------------------
 
 
+# Tickers that are also ordinary words, abbreviations or forum jargon. A bare all-caps token
+# equal to one of these is NOT attributed to the ticker when a social item is filed into the
+# news substrate; a cashtag ($NOW) still is. Measured on the 2,851 social items stored in the
+# 49 enriched news scrapes (2026-06-15 → 2026-11-11): 62% of attributions came from a bare
+# token, and the top "tickers" included S (98 items — from "U.S."), P ("S&P"), U, E, T, EDIT
+# ("EDIT:" in a post body), YOU, ARE, UK, EU, ES and LIVE.
+_AMBIGUOUS_BARE = frozenset(
+    """
+    ALL ANY ARE BIG CAN CASH DAY EAT EDIT EVER FAST FLY FUN GAIN GOOD HAS HE HOPE JOB KEY LIFE
+    LIVE LOVE LOW MAN NEW NEXT NICE NOW OLD ONE OPEN OUT PAY PLAY POST REAL RIDE RUN SAVE SEE
+    SUN TELL TRUE TWO VERY WAY WELL WISH YOU BEST CARS CAT DOG FREE ICE HEAR ELSE EVEN FOUR
+    GLAD HUGE JUST KIDS LAND MAIN MASS MIND MORE NEAR ONCE ONTO PLUS PURE ROCK SAFE SELF STAY
+    TALK TEAM TECH TERM TOWN TREE TRIP TURN UNIT WEEK WEST WIRE ZERO BILL BOX CARE COOL COST
+    DEEP DOOR EASY EYE FIVE FORM FUND GOLD HOME IDEA LAZY LINE LOAN MOVE NET PEAK PLAN PUMP
+    RARE RENT ROAD ROLL SHIP SHOP SITE SIX SKY SNOW SOLO STEP TAP TEN TILE TOP TRUE WOW
+    UK EU ES TV PC CD AM PM ET PT EST PST GMT USD CAD EUR GBP JPY FCF EPS ETF IPO CEO CFO COO
+    CTO DOJ FDA FTC DOW AGI LLM API APP GPU CPU RAM ATM OTC IRA HSA LLC INC LTD PLC ESG ROE
+    MOU DCA ATH TLDR IMO FYI AKA ASAP MAX MIN AVG
+    """.split()
+)
+
+# Bare tokens need 2+ letters: every single-letter "ticker" in the stored items came from an
+# abbreviation or possessive ("U.S." → U and S, "S&P" → S and P, "AT&T" → T, "P/E" → P and E).
+# Single-letter tickers are still reachable by cashtag ($S, $T).
+_BARE_TICKER_RE = re.compile(r"(?<![A-Za-z0-9$])([A-Z]{2,5})(?![A-Za-z0-9])")
+_STRICT_CASHTAG_RE = re.compile(r"\$([A-Za-z]{1,5})\b")
+_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+_SHOUT_MIN_WORDS = 6
+_SHOUT_RATIO = 0.5
+
+
+def _is_shouting(text: str) -> bool:
+    """Mostly-uppercase prose (headline blasts, wire copy, hype posts): there, capitalisation
+    carries no information, so a bare all-caps token cannot be told from an ordinary word."""
+    words = _WORD_RE.findall(text or "")
+    if len(words) < _SHOUT_MIN_WORDS:
+        return False
+    return sum(1 for w in words if w.isupper()) / len(words) > _SHOUT_RATIO
+
+
 def _tickers_in(text: str, allowed: set[str] | None = None) -> list[str]:
-    """Per-text ticker symbols (cashtags normalized; stopwords dropped; restricted to `allowed`)."""
-    out: list[str] = []
-    for sym in _iter_symbols(text):
-        if sym in _STOPWORDS:
-            continue
-        if allowed is not None and sym not in allowed:
-            continue
-        out.append(sym)
-    return sorted(set(out))
+    """Tickers a social item is FILED UNDER in the news substrate (cashtags normalized;
+    stopwords dropped; restricted to `allowed`).
+
+    Stricter than extract_ticker_mentions (the research / chatter tally, unchanged): this
+    decides which stock's sentiment prompt a Reddit/X post is shown in, where one false
+    attribution puts an unrelated post in front of the buy/sell guard as that stock's news.
+      • a cashtag always counts ($now, $S);
+      • a bare all-caps token counts only if it is 2+ letters (so "U.S." / "S&P" / "P/E"
+        yield nothing), is not an ordinary word or abbreviation (_AMBIGUOUS_BARE), and the
+        text is not written mostly in capitals."""
+    found: set[str] = set()
+    text = text or ""
+
+    def _ok(sym: str) -> bool:
+        return sym not in _STOPWORDS and (allowed is None or sym in allowed)
+
+    for m in _STRICT_CASHTAG_RE.finditer(text):
+        sym = m.group(1).upper()
+        if _ok(sym):
+            found.add(sym)
+    if not _is_shouting(text):
+        for m in _BARE_TICKER_RE.finditer(text):
+            sym = m.group(1)
+            if sym not in _AMBIGUOUS_BARE and _ok(sym):
+                found.add(sym)
+    return sorted(found)
 
 
 def _norm_item(

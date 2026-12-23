@@ -90,8 +90,9 @@ class RunState:
 
     def add_stdout(self, line: str, stderr: bool = False) -> None:
         self.stdout_lines.append(line)
-        self.add_record(logging.WARNING if stderr and "Traceback" in line else logging.INFO,
-                        line, "stdout")
+        self.add_record(
+            logging.WARNING if stderr and "Traceback" in line else logging.INFO, line, "stdout"
+        )
 
     # -- core.progress sink -------------------------------------------------
     def plan(self, steps: list[tuple[str, float]]) -> None:
@@ -117,9 +118,12 @@ class RunState:
         sell/buy pass — is inserted where it happened."""
         now = time.monotonic()
         with self.lock:
-            cur = next((i for i, s in enumerate(self.steps) if s["status"] == "running"), -1)
+            # Steps opened by stage_begin run beside the main sequence: they are
+            # neither closed by the next stage nor a position in it.
+            seq = [i for i, s in enumerate(self.steps) if not s.get("background")]
+            cur = next((i for i in seq if self.steps[i]["status"] == "running"), -1)
             if cur < 0:
-                done = [i for i, s in enumerate(self.steps) if s["status"] != "pending"]
+                done = [i for i in seq if self.steps[i]["status"] != "pending"]
                 cur = done[-1] if done else -1
             else:
                 self.steps[cur]["status"] = "done"
@@ -149,7 +153,8 @@ class RunState:
                 )
             else:
                 for i in range(cur + 1, match):
-                    self.steps[i]["status"] = "skipped"
+                    if self.steps[i]["status"] == "pending":
+                        self.steps[i]["status"] = "skipped"
             step = self.steps[match]
             step.update(title=title, status="running", start=now, detail=detail)
             position = f"{match + 1}/{len(self.steps)}"
@@ -157,6 +162,35 @@ class RunState:
         self.add_record(
             _OK, f"━━ {position} · {title}" + (f"  —  {detail}" if detail else ""), "stage"
         )
+
+    def stage_begin(self, title: str, detail: str) -> None:
+        """A stage started BESIDE the main sequence (core.progress.background_stage):
+        mark the planned step it names as running without closing the current one."""
+        now = time.monotonic()
+        with self.lock:
+            step = next(
+                (s for s in self.steps if s["status"] == "pending" and title.startswith(s["key"])),
+                None,
+            )
+            if step is None:
+                step = {"title": title, "key": title, "est": 0.0, "end": None}
+                self.steps.append(step)
+            step.update(title=title, status="running", start=now, detail=detail, background=True)
+            self.last_activity = now
+        self.add_record(
+            _OK, f"━━ {title}" + (f"  —  {detail}" if detail else "") + "  (in parallel)", "stage"
+        )
+
+    def stage_end(self, title: str, failed: bool) -> None:
+        """The background stage `title` finished: close that step and no other."""
+        now = time.monotonic()
+        with self.lock:
+            for s in self.steps:
+                if s.get("background") and s["status"] == "running" and s["title"] == title:
+                    s["status"] = "failed" if failed else "done"
+                    s["end"] = now
+                    break
+            self.last_activity = now
 
     def done(self, message: str) -> None:
         self.add_record(_OK, f"✔ {message}", "")
@@ -609,8 +643,10 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             if not stages:
                 # No declared plan: fall back to the largest live bar, else just the clock.
                 sized = [t for t in trackers.values() if t["total"]]
-                head = Text.assemble(("RUNNING  ", "bold #bb9af7"),
-                                     (f"elapsed {_clock(now - state.started)}", "bold"))
+                head = Text.assemble(
+                    ("RUNNING  ", "bold #bb9af7"),
+                    (f"elapsed {_clock(now - state.started)}", "bold"),
+                )
                 if sized:
                     t = max(sized, key=lambda t: t["total"])
                     frac = min(t["completed"] / t["total"], 1.0)

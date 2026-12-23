@@ -345,6 +345,11 @@ def update_industry_valuations(verbose: bool = True) -> None:
     if changes:
         with open(RATIOS_FILE, "w") as f:
             yaml.dump(ratios, f, default_flow_style=False, sort_keys=False)
+        # The module-level table was read at import, before this refresh: without
+        # this, every run scored against the PREVIOUS run's benchmarks. Updated in
+        # place so anything already holding the dict sees the new values too.
+        _ratios.clear()
+        _ratios.update(ratios)
         if verbose:
             _n_sec = sum(1 for c in changes if c["type"] == "sector")
             logger.info(

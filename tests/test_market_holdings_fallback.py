@@ -66,7 +66,7 @@ def _patch_pipeline(monkeypatch, seen: dict):
     monkeypatch.setattr(dm, "get_fundamentals_df", _fundamentals)
     monkeypatch.setattr(dm, "get_news_df", lambda *a, **k: None)
     monkeypatch.setattr(dm, "store_data_as_csv", lambda *a, **k: None)
-    monkeypatch.setattr(dm.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("DAILY_INVESTOR_SERIAL", "1")
     import data.market_structure as ms
     import strategy.snapshots as snap
     monkeypatch.setattr(ms, "load_market_structure_df",

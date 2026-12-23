@@ -17,7 +17,7 @@ import pandas as pd
 
 from .growth import apply_growth
 from .income import apply_income
-from .momentum import apply_momentum
+from .momentum import apply_momentum, flag_series
 from .quality import apply_quality
 from .value import apply_value
 
@@ -106,7 +106,7 @@ def _apply_falling_knife_guard(df: pd.DataFrame) -> None:
         return
     g = min(g, 1.0)
     top_frac = min(max(top_frac, 0.0), 1.0)
-    below = ~df["above_200dma"].astype(bool)
+    below = ~flag_series(df, "above_200dma")
     n_below = int(below.sum())
     if n_below < 5:
         return

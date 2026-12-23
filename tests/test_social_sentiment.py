@@ -153,6 +153,11 @@ def test_fetch_x_uses_official_api_with_token(monkeypatch):
     assert captured["auth"] == "Bearer abc"
 
 
+# The fixture posts are stamped 2023-11-14; _format_news omits items older than
+# NEWS_MAX_AGE_DAYS, so render them as of the day after they were posted.
+_RAW_REDDIT_AS_OF = __import__("datetime").date(2023, 11, 15)
+
+
 def _raw_reddit():
     return [
         {"title": "GME to the moon buy calls", "selftext": "loading SPY too",
@@ -205,7 +210,7 @@ def test_social_flows_into_existing_sentiment_context():
     items = ss.normalize_social_items(reddit_posts=_raw_reddit())
     by_sym = ss.social_items_by_symbol(items)
     sym = "GME" if "GME" in by_sym else next(iter(by_sym))
-    rendered = sentiment._format_news({sym: by_sym[sym]}, sym)
+    rendered = sentiment._format_news({sym: by_sym[sym]}, sym, as_of=_RAW_REDDIT_AS_OF)
     assert "GME to the moon" in rendered or by_sym[sym][0]["title"][:20] in rendered
 
 
@@ -451,7 +456,7 @@ def test_formatted_sentiment_includes_source_provenance_uniformly():
     items = ss.normalize_social_items(reddit_posts=_raw_reddit())
     by_sym = ss.social_items_by_symbol(items)
     sym = "GME" if "GME" in by_sym else next(iter(by_sym))
-    rendered = sentiment._format_news({sym: by_sym[sym]}, sym)
+    rendered = sentiment._format_news({sym: by_sym[sym]}, sym, as_of=_RAW_REDDIT_AS_OF)
     # provenance is visible (source + link + factual engagement counts)
     assert "Source: reddit_wsb" in rendered, rendered
     assert "Engagement:" in rendered and "upvotes" in rendered, rendered

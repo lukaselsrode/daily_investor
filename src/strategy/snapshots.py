@@ -34,6 +34,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from data.cache import MIN_SNAPSHOT_ROW_RATIO as MIN_SNAPSHOT_ROW_RATIO
+
 logger = logging.getLogger(__name__)
 
 _FACTOR_COLS_DEFAULT = ["value_score", "momentum_score", "quality_score", "income_score"]
@@ -45,12 +47,6 @@ _STEM_FORMATS = ["%Y_%m_%d_%H_%M", "%Y_%m_%d"]
 # (universe collapse, scoring skipped) produce tiny frames that must never
 # enter the store — they poison list_snapshots(), IC, and rescore loops.
 MIN_SNAPSHOT_ROWS = 50
-# The absolute floor cannot see a PARTIAL collapse: a failed catalog fetch fell
-# back to the Wikipedia index names and ~900-row frames entered a ~6,200-row
-# history (2026-11-11, 2026-12-03). A frame must also hold at least this share
-# of the previous stored snapshot's rows. Legitimate universe changes move the
-# count by a few percent a day, never by 40%.
-MIN_SNAPSHOT_ROW_RATIO = 0.60
 _REQUIRED_SNAPSHOT_COLUMNS = ("symbol", "value_metric")
 
 

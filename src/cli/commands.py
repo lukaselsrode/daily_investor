@@ -28,14 +28,20 @@ logger = logging.getLogger(__name__)
 
 # Stage plans: (title, typical seconds). The titles must match the `progress.stage()`
 # calls in the pipeline; the seconds only weight the end-to-end bar and its estimate
-# (taken from the 2026-12 run logs — news dominates a full refresh).
+# (taken from the 2026-12 run logs).
+# News: 1,100 s = a FULL ~4,800-ticker liquid scrape at 3 concurrent fetches with the
+# per-ticker retry sleeps removed (data/news.py): 0.25 s jitter + one ~0.33 s Robinhood
+# request per ticker ≈ 0.67 s/slot → 4,803 × 0.67 / 3 ≈ 1,080 s, reproduced with a
+# sleep-stub fetcher calibrated on the log (the old ladder measured 12,800–13,200 s on
+# 2026-11-18 / 12-02 / 12-17, 88% of it sleep). A scrape inside the 72 h tail TTL only
+# fetches the ~570-ticker priority tier (~130 s), so this is the weekly/cold-cache bound.
 _DATA_PLAN: list[tuple[str, float]] = [
     ("Account", 25),
     ("Universe", 60),
     ("Fundamentals", 20),
     ("Price history", 780),
     ("Scoring", 80),
-    ("News", 12600),
+    ("News", 1100),
     ("Market structure", 180),
     ("Snapshot", 30),
 ]

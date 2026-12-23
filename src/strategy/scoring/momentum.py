@@ -28,17 +28,33 @@ from .peer import _pct_rank_series, blend_with_anchor, compute_peer_relative, sa
 logger = logging.getLogger(__name__)
 
 
+def _is_true(v: object) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "1.0")
+    try:
+        return bool(v == 1)  # True / 1 / 1.0; None, NaN, False and 0 are not
+    except (TypeError, ValueError):
+        return False  # pd.NA
+
+
+def flag_series(df: pd.DataFrame, col: str) -> pd.Series:
+    """Nullable flag column → strict bool: a MISSING flag is False, never True.
+
+    `.astype(bool)` agrees for a live frame (None → False) but turns the float NaN
+    that the same column carries after a CSV round trip into True, which scored a
+    name with no DMA history as "above trend".
+    """
+    if col not in df.columns:
+        return pd.Series(False, index=df.index)
+    s = df[col]
+    if s.dtype == bool:
+        return s
+    return s.map(_is_true).astype(bool)
+
+
 def _trend_structure_series(df: pd.DataFrame) -> pd.Series:
-    above50 = (
-        df["above_50dma"].astype(bool)
-        if "above_50dma" in df.columns
-        else pd.Series(False, index=df.index)
-    )
-    above200 = (
-        df["above_200dma"].astype(bool)
-        if "above_200dma" in df.columns
-        else pd.Series(False, index=df.index)
-    )
+    above50 = flag_series(df, "above_50dma")
+    above200 = flag_series(df, "above_200dma")
     return pd.Series(
         np.select(
             [above50 & above200, above50 & ~above200, ~above50 & above200],

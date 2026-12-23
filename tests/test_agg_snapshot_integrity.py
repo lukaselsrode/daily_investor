@@ -25,7 +25,7 @@ def _patch_pipeline(monkeypatch, stored: list):
     monkeypatch.setattr(dm, "get_fundamentals_df", lambda *a, **k: frame.copy())
     monkeypatch.setattr(dm, "get_news_df", lambda *a, **k: None)
     monkeypatch.setattr(dm, "store_data_as_csv", lambda *a, **k: stored.append(a))
-    monkeypatch.setattr(dm.time, "sleep", lambda *_: None)
+    monkeypatch.setenv("DAILY_INVESTOR_SERIAL", "1")
     return dm
 
 

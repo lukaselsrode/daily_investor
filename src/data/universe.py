@@ -7,13 +7,16 @@ gen_symbols_list() is the canonical implementation. UniverseBuilder wraps it.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import robin_stocks.robinhood as rb
 from bs4 import BeautifulSoup
 
+from data.cache import MIN_SNAPSHOT_ROW_RATIO, read_json_cache, store_json_cache
 from util import read_data_as_pd, store_data_as_csv
 
 logger = logging.getLogger(__name__)
@@ -50,6 +53,43 @@ _ROBINHOOD_ACTIVE_STOCK_TYPES = frozenset({"stock", "adr", "nyrs", "reit", "mlp"
 _VALID_TICKER_RE = re.compile(r"^[A-Z]{1,5}(\.[A-Z]{1,2})?$")
 _TICKER_HEADER_KEYWORDS = frozenset({"symbol", "ticker"})
 
+# The catalog walk is ~320 cursor-chained pages (each page names the next, so it
+# cannot be fanned out): 54-90s in the run log, nearly the whole Universe stage.
+# A complete walk is reused by any later refresh the same day — the second run of
+# a trading day, or a rerun after a failure. The default is deliberately shorter
+# than the gap between two daily runs, so every scheduled run still walks it.
+# UNIVERSE_CATALOG_TTL_HOURS=0 disables the reuse.
+_CATALOG_CACHE_NAME = "robinhood_catalog_symbols"
+_DEFAULT_CATALOG_TTL_HOURS = 12.0
+
+
+def _catalog_ttl_hours() -> float:
+    raw = os.getenv("UNIVERSE_CATALOG_TTL_HOURS", "").strip()
+    try:
+        return float(raw) if raw else _DEFAULT_CATALOG_TTL_HOURS
+    except ValueError:
+        return _DEFAULT_CATALOG_TTL_HOURS
+
+
+def _robinhood_catalog_symbols() -> set[str]:
+    """The Robinhood catalog symbols: a same-day complete walk if one is cached,
+    otherwise a fresh walk (cached only when it returned something)."""
+    cached = read_json_cache(_CATALOG_CACHE_NAME, _catalog_ttl_hours())
+    if isinstance(cached, list) and cached:
+        symbols = {s for s in cached if _is_valid_ticker(s)}
+        if symbols:
+            logger.info(
+                "Robinhood instruments catalog: %d symbols reused from the walk cached "
+                "within the last %gh",
+                len(symbols),
+                _catalog_ttl_hours(),
+            )
+            return symbols
+    symbols = _fetch_robinhood_instrument_symbols()
+    if symbols:
+        store_json_cache(_CATALOG_CACHE_NAME, sorted(symbols))
+    return symbols
+
 
 def _is_valid_ticker(symbol: str) -> bool:
     return bool(symbol and isinstance(symbol, str) and _VALID_TICKER_RE.match(symbol))
@@ -72,6 +112,12 @@ def _scrape_wikipedia_tickers(url: str, retries: int = 3, base_delay: float = 5.
                     table = _t
                     break
             if not table:
+                logger.warning(
+                    "Wikipedia scrape: no ticker table found at %s (HTTP %s) — page layout "
+                    "changed or the request was blocked; 0 symbols from this index",
+                    url,
+                    getattr(resp, "status_code", "?"),
+                )
                 return set()
             symbols: set[str] = set()
             for row in table.find_all("tr")[1:]:
@@ -247,13 +293,17 @@ def gen_symbols_list(
 
     stage("Universe", "Wikipedia indexes + Robinhood instruments catalog")
     all_symbols: set[str] = set()
-    with track(len(_INDEX_URLS), "Index constituents", "pages") as _bar:
-        for url in _INDEX_URLS:
-            _bar.set_note(url.rsplit("/", 1)[-1].replace("_", " ")[:40])
-            all_symbols.update(_scrape_wikipedia_tickers(url))
-            _bar.advance()
+    # The five Wikipedia pages are independent of each other and of the Robinhood
+    # catalog (another host), so they are fetched while the catalog walk runs and
+    # folded in afterwards, in list order.
+    with ThreadPoolExecutor(max_workers=len(_INDEX_URLS)) as _pool:
+        index_pages = [_pool.submit(_scrape_wikipedia_tickers, url) for url in _INDEX_URLS]
+        instrument_symbols = _robinhood_catalog_symbols()
+        with track(len(_INDEX_URLS), "Index constituents", "pages") as _bar:
+            for url, page in zip(_INDEX_URLS, index_pages, strict=True):
+                all_symbols.update(page.result())
+                _bar.advance(note=url.rsplit("/", 1)[-1].replace("_", " ")[:40])
 
-    instrument_symbols = _fetch_robinhood_instrument_symbols()
     if instrument_symbols:
         before = len(all_symbols)
         all_symbols.update(instrument_symbols)
@@ -270,6 +320,40 @@ def gen_symbols_list(
         "Adding %d portfolio holdings to refreshed universe: %s",
     )
 
+    previous = _previous_universe()
+    if len(all_symbols) < MIN_SNAPSHOT_ROW_RATIO * len(previous):
+        # A failed catalog walk leaves only the index constituents (~900 names on
+        # 2026-11-11, 11-25 and 12-03 against ~6,200). Scoring that as "the
+        # universe" re-ranks every cross-section, so keep the last good list and
+        # do not store the collapsed one.
+        kept = set(previous)
+        _merge_extra_symbols(
+            kept,
+            extra_symbols,
+            "Supplementing cached universe with %d portfolio holdings: %s",
+        )
+        logger.error(
+            "Universe refresh returned %d symbols, under %.0f%% of the previous %d — a "
+            "source failed (Robinhood catalog: %d symbols). Keeping the previous universe; "
+            "nothing stored.",
+            len(all_symbols),
+            MIN_SNAPSHOT_ROW_RATIO * 100,
+            len(previous),
+            len(instrument_symbols),
+        )
+        return sorted(kept)
+
     done(f"Universe: {len(all_symbols):,} valid tickers ({invalid} invalid skipped)")
     store_data_as_csv("stock_tickers", ["symbol"], [[s] for s in sorted(all_symbols)])
     return sorted(all_symbols)
+
+
+def _previous_universe() -> list[str]:
+    """Symbols of the newest stored universe file ([] when there is none)."""
+    try:
+        cached = read_data_as_pd("stock_tickers")
+    except Exception:
+        return []
+    if cached is None or cached.empty or "symbol" not in cached.columns:
+        return []
+    return [s for s in cached["symbol"].tolist() if isinstance(s, str) and s]

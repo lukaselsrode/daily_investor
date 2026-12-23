@@ -235,25 +235,39 @@ class TestRegimeResolvedOncePerRun:
         assert det.get_current_regime() == "bullish"
 
 
+_DIV_SYMBOLS = [f"PAYER{i}" for i in range(30)]
+
+
 class _DivCache:
+    """Quarterly payers whose ex-dates are staggered 3 days apart, newest at `last_ex`."""
+
     def __init__(self, last_ex: str) -> None:
-        ex = np.array([np.datetime64(last_ex) - np.timedelta64(91 * k, "D") for k in range(8)][::-1])
-        self._rec = (ex, np.full(len(ex), 0.5))
+        self._last = np.datetime64(last_ex)
 
     def dividends(self, symbol: str):
-        return self._rec
+        last = self._last - np.timedelta64(3 * _DIV_SYMBOLS.index(symbol), "D")
+        ex = np.array([last - np.timedelta64(91 * k, "D") for k in range(12)][::-1])
+        return ex, np.full(len(ex), 0.5)
 
     def timeline(self, symbol: str):
         return None
+
+
+def _div_frame(growth: float, streak: float) -> pd.DataFrame:
+    return pd.DataFrame(
+        {"symbol": _DIV_SYMBOLS, "div_growth_1y": growth, "div_streak_quarters": streak}
+    )
 
 
 class TestStaleFmpCache:
     def test_stale_dividend_cache_blanks_history_features(self):
         from data.fundamental_features import _guard_stale_dividend_history
 
-        df = pd.DataFrame({"symbol": ["JNJ"], "div_growth_1y": [-0.49], "div_streak_quarters": [0.0]})
+        df = _div_frame(-0.49, 0.0)
 
-        stale = _guard_stale_dividend_history(df, ["JNJ"], dt.date(2026, 12, 21), _DivCache("2026-06-10"))
+        stale = _guard_stale_dividend_history(
+            df, _DIV_SYMBOLS, dt.date(2026, 12, 21), _DivCache("2026-06-10")
+        )
 
         assert stale is True
         assert df["div_growth_1y"].isna().all() and df["div_streak_quarters"].isna().all()
@@ -261,13 +275,14 @@ class TestStaleFmpCache:
     def test_fresh_or_historical_asof_is_untouched(self):
         from data.fundamental_features import _guard_stale_dividend_history
 
-        df = pd.DataFrame({"symbol": ["JNJ"], "div_growth_1y": [0.04], "div_streak_quarters": [20.0]})
+        df = _div_frame(0.04, 20.0)
+        cache = _DivCache("2026-06-10")
 
         # Live, fresh cache.
-        assert not _guard_stale_dividend_history(df, ["JNJ"], dt.date(2026, 6, 20), _DivCache("2026-06-10"))
+        assert not _guard_stale_dividend_history(df, _DIV_SYMBOLS, dt.date(2026, 6, 20), cache)
         # Historical rescore: the cache extends past the date being scored.
-        assert not _guard_stale_dividend_history(df, ["JNJ"], dt.date(2025, 3, 1), _DivCache("2026-06-10"))
-        assert df["div_streak_quarters"].iloc[0] == 20.0
+        assert not _guard_stale_dividend_history(df, _DIV_SYMBOLS, dt.date(2025, 3, 1), cache)
+        assert (df["div_streak_quarters"] == 20.0).all()
 
     def test_stale_price_cache_gates_on_live_adv_times_price(self):
         from data import volume_features as vf
