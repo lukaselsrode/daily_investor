@@ -42,9 +42,9 @@ def test_model_resolution_env_overrides(monkeypatch):
 
     assert sentiment._resolve_model() == "claude-opus-4-8"
     monkeypatch.delenv("SENTIMENT_MODEL", raising=False)
-    # Without env or config, falls back to the built-in default — pinned to the
-    # current cutover target so a silent regression to a stale/retired id is caught.
-    assert sentiment._resolve_model() == "claude-opus-4-8"
+    assert sentiment._resolve_model() == "claude-opus-5-6"
+    monkeypatch.setattr("util.SENTIMENT_MODEL", "")
+    assert sentiment._resolve_model() == "claude-opus-5-6"
 
 
 def test_no_api_key_returns_real_neutral_hold_not_sentinel(monkeypatch):

@@ -277,4 +277,4 @@ def _resolved_sentiment_model() -> str:
 
         return _resolve_model()
     except Exception:
-        return "claude-opus-4-8"
+        return "claude-opus-5-6"

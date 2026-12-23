@@ -80,7 +80,7 @@ rebalance:
   proportional_deficit_routing: true
 auto_approve: true
 use_sentiment_analysis: true
-sentiment_model: claude-opus-4-8
+sentiment_model: claude-opus-5-6
 confidence_threshold: 65
 sell_sentiment_override_confidence: 85
 max_iterations: 10

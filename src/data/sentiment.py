@@ -48,7 +48,7 @@ def _resolve_model() -> str:
             return str(_SM)
     except Exception:
         pass
-    return "claude-opus-4-8"
+    return "claude-opus-5-6"
 
 
 _CLAUDE_MODEL = _resolve_model()
