@@ -22,6 +22,7 @@ import contextlib
 import ctypes
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -40,6 +41,70 @@ def _clock(seconds: float) -> str:
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+# Only whole-stage counters can refine a stage budget. A shortlist, catalog
+# page or news top-up has its own progress row, not the ETA of its parent.
+_STAGE_COUNTERS = {
+    "Fundamentals": "Fundamentals",
+    "Price history": "Price history",
+    "News": "News",
+    "Analyst ratings": "Market structure",
+}
+_CACHE_NAMES = {"price": "prices", "dividend": "dividends", "statement": "filings"}
+
+
+def _counter_eta(t: dict[str, Any], now: float) -> float | None:
+    """Elapsed average from this counter only; do not project stalls or retries."""
+    elapsed = now - t["start"]
+    if (
+        not t["total"]
+        or not 0 < t["completed"] < t["total"]
+        or elapsed < 2
+        or now - t["advanced"] > 60
+    ):
+        return None
+    return elapsed * (t["total"] - t["completed"]) / t["completed"]
+
+
+def _remaining(
+    stages: list[dict[str, Any]], trackers: dict[int, dict[str, Any]], now: float
+) -> float | None:
+    """Estimate wall time, not accumulated worker time. Mirror the two forks
+    in data.market only when the run actually reported background stages."""
+    counters = {
+        _STAGE_COUNTERS[t["label"]]: t for t in trackers.values() if t["label"] in _STAGE_COUNTERS
+    }
+    parallel = any(s.get("background") and s["key"] == "News" for s in stages)
+    left: dict[str, float] = {}
+    for s in stages:
+        if s["status"] not in ("pending", "running"):
+            continue
+        key, seconds = s["key"], s["est"]
+        if s["status"] == "running":
+            if key in counters:
+                seconds = _counter_eta(counters[key], now)
+                if seconds is None:
+                    return None
+            else:
+                seconds -= max(0, now - s["start"])
+                if seconds <= 0:
+                    return None
+        left[key] = left.get(key, 0) + seconds
+    if not parallel:
+        return sum(left.values())
+    # News overlaps the whole fetch. Ratings start once fundamentals have
+    # supplied symbols. All three paths join before Snapshot and trading.
+    prices = left.pop("Price history", 0) + left.pop("Scoring", 0)
+    symbols = left.pop("Fundamentals", 0) + max(prices, left.pop("Market structure", 0))
+    top_up = next((t for t in trackers.values() if t["label"] == "News top-up"), None)
+    if top_up:
+        seconds = _counter_eta(top_up, now)
+        if seconds is None:
+            return None
+        symbols = max(symbols, seconds)
+    fetch = max(symbols, left.pop("News", 0))
+    return fetch + sum(left.values())
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +131,7 @@ class RunState:
         self.counters: dict[str, int] = {}
         self.warnings = 0
         self.errors = 0
+        self.stale: dict[str, str] = {}
         self.problems: collections.deque[tuple[int, str]] = collections.deque(maxlen=40)
         # What the command print()ed — its result, for commands like `backtest`.
         self.stdout_lines: collections.deque[str] = collections.deque(maxlen=20000)
@@ -81,7 +147,19 @@ class RunState:
             self.seq += 1
             self.records.append((self.seq, level, created or time.time(), text, source))
             self.last_activity = time.monotonic()
+            if source == "news" and text.startswith(
+                ("Reusing recent news scrape", "--skip-fetch-news: reusing latest cached news")
+            ):
+                for step in self.steps:
+                    if step["key"] == "News" and step["status"] == "running":
+                        step["cached"] = True
             if level >= logging.ERROR:
+                # Retain the three existing cache diagnostics beyond log rotation.
+                match = re.search(r"\b(price|dividend|statement) cache is STALE\b", text)
+                if match:
+                    name = _CACHE_NAMES[match[1]]
+                    age = re.search(r"\b(\d+) days\b", text[match.end() :])
+                    self.stale[name] = f"{name} {age[1]}d" if age else name
                 self.errors += 1
                 self.problems.append((level, text))
             elif level >= logging.WARNING:
@@ -163,6 +241,17 @@ class RunState:
             _OK, f"━━ {position} · {title}" + (f"  —  {detail}" if detail else ""), "stage"
         )
 
+    def finish_stage(self, title: str) -> None:
+        with self.lock:
+            for step in self.steps:
+                if (
+                    step["key"] == title
+                    and step["status"] == "running"
+                    and not step.get("background")
+                ):
+                    step.update(status="done", end=time.monotonic())
+                    break
+
     def stage_begin(self, title: str, detail: str) -> None:
         """A stage started BESIDE the main sequence (core.progress.background_stage):
         mark the planned step it names as running without closing the current one."""
@@ -211,7 +300,12 @@ class RunState:
     def track_start(self, tid: int, label: str, total: int | None, unit: str) -> None:
         now = time.monotonic()
         with self.lock:
+            if label == "News" and any(
+                s["key"] == "News" and s["status"] == "done" for s in self.steps
+            ):
+                label = "News top-up"
             self.trackers[tid] = {
+                "advanced": now,
                 "label": label,
                 "total": total,
                 "unit": unit,
@@ -226,6 +320,8 @@ class RunState:
             t = self.trackers.get(tid)
             if t is None:
                 return
+            if completed > t["completed"]:
+                t["advanced"] = time.monotonic()
             t["completed"] = completed
             if note is not None:
                 t["note"] = note
@@ -395,11 +491,17 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 bar.update(total=total, progress=min(completed, total))
                 pct = 100 * completed / total
                 parts = [f"{completed:,} / {total:,} {t['unit']}".rstrip(), f"{pct:.0f}%"]
+                eta = _counter_eta(t, now)
+                if eta is not None:
+                    parts.append(f"ETA {_clock(max(1, eta))}")
+                elif completed >= total:
+                    parts.append("retrying" if t["note"].startswith("retry") else "finishing")
+                elif now - t["advanced"] > 60:
+                    parts.append(f"no progress {_clock(now - t['advanced'])}")
+                else:
+                    parts.append("estimating")
                 if self.rate > 0:
                     parts.append(f"{self.rate:,.1f}/s")
-                    parts.append(f"eta {_clock((total - completed) / self.rate)}")
-                elif completed and elapsed > 2:
-                    parts.append(f"eta {_clock(elapsed * (total - completed) / completed)}")
             else:
                 bar.update(total=None)
                 parts = [f"{completed:,} {t['unit']}".rstrip()] if completed else ["working"]
@@ -461,7 +563,13 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         #right { width: 1fr; }
         #now { height: 12; border: round $primary; padding: 0 1; }
         #idle { color: $text-muted; padding: 1 0; }
-        .tracker { height: auto; margin-bottom: 1; }
+        .tracker { height: 3; }
+        .t-title, .t-detail, #spark-label { height: 1; width: 100%; text-overflow: ellipsis; }
+        #health { height: 1; background: #522536; color: #ffced6; padding: 0 2; text-style: bold; }
+        .compact #tiles { height: 1; }
+        .compact .tile { border: none; }
+        .compact #top { height: 2; border: none; }
+        .compact #overall { height: 3; border: none; }
         .tracker ProgressBar { width: 100%; }
         .tracker Bar { width: 1fr; }
         .t-detail { color: $text-muted; }
@@ -495,6 +603,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             self._tick = 0
             self._spark: collections.deque[float] = collections.deque([0.0] * 60, maxlen=60)
             self._spark_at = 0.0
+            self._spark_tid: int | None = None
             self._asking = False
             self.worker: threading.Thread | None = None
             self.hard_exit = False
@@ -510,6 +619,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     show_eta=False,
                     gradient=gradient,
                 )
+            yield Static(id="health")
             with Horizontal(id="body"):
                 # The plan gets the full height so every step is always visible.
                 yield VerticalScroll(Static(id="pipeline-text"), id="pipeline")
@@ -551,6 +661,10 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
 
         # -- render ----------------------------------------------------------
         def _poll(self) -> None:
+            # A queued timer may fire after teardown starts or on the prompt
+            # screen, where the dashboard widgets are not in the active DOM.
+            if not self.is_running or self._asking:
+                return
             now = time.monotonic()
             self._tick += 1
             with state.lock:
@@ -560,9 +674,16 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 metrics = dict(state.metrics)
                 counters = dict(state.counters)
                 warnings, errors = state.warnings, state.errors
+                stale = "  ·  ".join(state.stale.values())
                 idle = now - state.last_activity
                 question = state.question
                 finished = state.finished
+            self.set_class(self.size.height < 30, "compact")
+            self.query_one("#pipeline").display = self.size.width >= 110
+            health = self.query_one("#health", Static)
+            health.display = bool(stale)
+            if stale:
+                health.update(f"STALE INPUTS   {stale}")
             self._render_top(now, idle)
             self._render_trackers(trackers, now)
             self._render_pipeline(stages, now)
@@ -608,7 +729,8 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             for i, s in enumerate(stages, 1):
                 status = s["status"]
                 if status == "running":
-                    text.append(f"{spinner[self._tick % len(spinner)]} ", "bold #7aa2f7")
+                    marker = "∥" if s.get("background") else spinner[self._tick % len(spinner)]
+                    text.append(f"{marker} ", "bold #7aa2f7")
                     text.append(f"{i:>2} {s['title']}", "bold #c0caf5")
                     text.append(f"\u00a0\u00a0{_clock(now - s['start'])}\n", "bold #7aa2f7")
                     if s["detail"]:
@@ -616,7 +738,8 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 elif status == "done":
                     text.append("✔ ", "#9ece6a")
                     text.append(f"{i:>2} {s['title']}", "#9ece6a")
-                    text.append(f"  {_clock(s['end'] - s['start'])}\n", "dim")
+                    took = "cached" if s.get("cached") else _clock(s["end"] - s["start"])
+                    text.append(f"  {took}\n", "dim")
                 elif status == "failed":
                     text.append("✖ ", "bold #f7768e")
                     text.append(f"{i:>2} {s['title']}\n", "bold #f7768e")
@@ -626,8 +749,6 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 else:
                     text.append("○ ", "dim")
                     text.append(f"{i:>2} {s['title']}", "dim")
-                    if s["est"] >= 60:
-                        text.append(f"  ~{_clock(s['est'])}", "dim italic")
                     text.append("\n")
             self.query_one("#pipeline-text", Static).update(text)
             panel = self.query_one("#pipeline", VerticalScroll)
@@ -637,8 +758,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         def _render_overall(
             self, stages: list[dict[str, Any]], trackers: dict[int, dict[str, Any]], now: float
         ) -> None:
-            """End-to-end position: weighted by each step's typical duration, refined
-            by the live bar of the running step when it has a known total."""
+            """Stage count measures progress; the separate ETA estimates wall time."""
             bar = self.query_one("#overall-bar", ProgressBar)
             if not stages:
                 # No declared plan: fall back to the largest live bar, else just the clock.
@@ -656,46 +776,33 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     bar.update(total=None)
                 self.query_one("#overall-text", Static).update(head)
                 return
-            weight = lambda s: max(s["est"], 1.0)  # noqa: E731
-            total_w = sum(weight(s) for s in stages)
-            done_w = sum(weight(s) for s in stages if s["status"] in ("done", "skipped", "failed"))
-            left = sum(s["est"] for s in stages if s["status"] == "pending")
-            current = next((s for s in stages if s["status"] == "running"), None)
-            index = (
-                stages.index(current) + 1
-                if current
-                else sum(1 for s in stages if s["status"] != "pending")
+            active = [s["key"] for s in stages if s["status"] == "running"]
+            if any(t["label"] == "News top-up" for t in trackers.values()):
+                active.append("News top-up")
+            settled = sum(s["status"] in ("done", "skipped") for s in stages)
+            # Before the data fork we cannot know whether a full scrape is needed.
+            sizing = "News" in {s["key"] for s in stages} and any(
+                k in active for k in ("Account", "Universe")
             )
-            if current is not None:
-                elapsed = now - current["start"]
-                sized = [(tid, t) for tid, t in trackers.items() if t["total"]]
-                frac, step_left = 0.0, max(current["est"] - elapsed, 0.0)
-                if sized:
-                    tid, t = max(sized, key=lambda kv: kv[1]["total"])
-                    frac = min(t["completed"] / t["total"], 1.0)
-                    row = self._rows.get(tid)
-                    if row is not None and row.rate > 0:
-                        step_left = (t["total"] - t["completed"]) / row.rate
-                    elif frac > 0.02:
-                        step_left = (now - t["start"]) * (1 - frac) / frac
-                elif current["est"] > 0:
-                    frac = min(elapsed / current["est"], 0.95)
-                done_w += weight(current) * frac
-                left += step_left
-            pct = 100 * done_w / total_w if total_w else 0.0
+            left = None if sizing else _remaining(stages, trackers, now)
+            eta = f"≈ {_clock(max(1, left))} left" if left else "estimating"
+            if any(s["status"] == "failed" for s in stages):
+                eta = "stage failed"
+            elif settled == len(stages):
+                eta = "finished"
             text = Text.assemble(
                 ("END TO END  ", "bold #bb9af7"),
-                (f"step {index} of {len(stages)}", "bold"),
-                (f"\u00a0·\u00a0{current['title']}" if current else "", "#7aa2f7"),
-                ("\u00a0\u00a0\u00a0\u00a0", ""),
-                (f"{pct:.0f}%", "bold #9ece6a"),
-                ("\u00a0\u00a0\u00a0\u00a0≈\u00a0", "dim"),
-                (_clock(left), "bold"),
-                ("\u00a0left", "dim"),
-                ("\u00a0\u00a0(estimate from typical step times)", "dim italic"),
+                (f"{settled}/{len(stages)} stages", "bold"),
+                (f"   {len(active)} active", "#7aa2f7"),
+                (f"   {eta}\n", "bold"),
+                ("  ·  ".join(active), "#c0caf5"),
             )
             self.query_one("#overall-text", Static).update(text)
-            bar.update(total=1000, progress=int(pct * 10))
+            bar.update(total=len(stages), progress=settled)
+            if not trackers:
+                self.query_one("#idle", Static).update(
+                    "Working without a counter" if active else "Waiting for the next stage …"
+                )
 
         def _render_trackers(self, trackers: dict[int, dict[str, Any]], now: float) -> None:
             bars = self.query_one("#bars", VerticalScroll)
@@ -710,9 +817,23 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 if row.is_mounted and row.children:
                     row.refresh_from(t, now)
             self.query_one("#idle", Static).display = not trackers
-            if now - self._spark_at >= 1.0:
+            panel = self.query_one("#now", Vertical)
+            panel.border_title = f"NOW  ·  {len(trackers)} tasks" if len(trackers) > 1 else "NOW"
+            solo = next(iter(trackers)) if len(trackers) == 1 else None
+            show_spark = solo is not None and self.size.height >= 30
+            self.query_one("#spark-box").display = show_spark
+            panel.styles.height = 10 if show_spark else min(12, 2 + 3 * max(1, len(trackers)))
+            if solo != self._spark_tid:
+                self._spark_tid = solo
+                self._spark = collections.deque([0.0] * 60, maxlen=60)
+                self._spark_at = 0.0
+            if solo is not None and now - self._spark_at >= 1.0:
                 self._spark_at = now
-                self._spark.append(max((r.rate for r in self._rows.values()), default=0.0))
+                t = trackers[solo]
+                self.query_one("#spark-label", Label).update(
+                    Text(f"{t['label']}  ·  {t['unit'] or 'items'}/s  ·  last 60s")
+                )
+                self._spark.append(self._rows[solo].rate)
                 self.query_one(Sparkline).data = list(self._spark)
 
         def _render_tiles(
@@ -728,10 +849,9 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             palette = ["bold #9ece6a", "bold #bb9af7", "bold #7aa2f7", "bold #ff9e64"]
             entries = [*metrics.items(), *((k, str(v)) for k, v in counters.items())][:4]
             for i in range(4):
+                self.query_one(f"#tile-m{i}").display = i < len(entries)
                 if i < len(entries):
                     tile(f"m{i}", entries[i][0].upper(), entries[i][1], palette[i])
-                else:
-                    tile(f"m{i}", "", "", "dim")
             tile("warnings", "WARN", str(warnings), "bold #e0af68" if warnings else "dim")
             tile("errors", "ERR", str(errors), "bold #f7768e" if errors else "dim")
 
@@ -843,12 +963,14 @@ def _print_summary(state: RunState, title: str) -> None:
     con = Console(highlight=False)
     total = _clock(time.monotonic() - state.started)
     ok = state.error is None
+    color = "red" if not ok else "yellow" if state.errors else "green"
     con.print()
     con.rule(
-        f"[bold {'green' if ok else 'red'}]{escape(title)} — "
-        f"{'finished' if ok else 'stopped'} in {total}[/]",
+        f"[bold {color}]{escape(title)} — {'finished' if ok else 'stopped'} in {total}[/]",
         align="left",
     )
+    if state.stale:
+        con.print("STALE INPUTS   " + "  ·  ".join(state.stale.values()), style="bold red")
     if state.steps:
         marks = {
             "done": "[green]✔[/]",
@@ -866,7 +988,10 @@ def _print_summary(state: RunState, title: str) -> None:
             table.add_row(
                 marks.get(s["status"], ""),
                 str(i),
-                escape(s["title"]),
+                escape(s["title"])
+                + (
+                    " (cached)" if s.get("cached") else " (parallel)" if s.get("background") else ""
+                ),
                 f"[dim]{took}[/]",
                 f"[dim]{escape(s['detail'])}[/]",
             )

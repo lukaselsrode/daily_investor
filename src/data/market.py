@@ -167,7 +167,7 @@ def _refresh_in_parallel(
     news error propagates after scoring has stored robinhood_data, and an abort
     (KeyboardInterrupt) cancels news and unwinds without waiting on any thread.
     """
-    from core.progress import background_stage
+    from core.progress import background_stage, finish_stage
 
     from .news import top_up_priority_news
 
@@ -191,6 +191,7 @@ def _refresh_in_parallel(
             portfolio_symbols=held or None,
             on_symbols_fetched=_start_market_structure,
         )
+        finish_stage("Scoring")  # Waiting for news is not time spent scoring.
         news_df = news_task.result()
     except Exception:
         # Whichever failed, leave no thread behind: news stops at its next ticker

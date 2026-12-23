@@ -293,7 +293,9 @@ make run SKIP_NEWS=1                        # Refresh data but reuse cached news
 # backtest, tune, auto-tune, auto-tune-all, stability, interaction-screen, report,
 # update-outcomes, prepare-data, fmp-*) opens a full-screen dashboard in an interactive
 # terminal once it has run for 2 seconds: stages, a live bar + ETA per step, the coloured
-# log. `run` and `fetch-data` also show their whole pipeline with an end-to-end bar.
+# log. For `run` and `fetch-data`, the top bar counts completed or skipped stages.
+# Parallel tasks (∥) have independent counters; the ETA counts overlapping time once.
+# Stale price, dividend and filing warnings stay visible through the exit summary.
 # Whatever a command prints (a backtest report, a tune diff) is printed again on exit.
 # Keys: q (twice) abort · w warnings only · f pause/follow the log.
 DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line output with inline progress bars

@@ -238,6 +238,13 @@ def background_stage(title: str, detail: str = "") -> Iterator[None]:
             done(f"{title} finished in {took} (ran in parallel)")
 
 
+def finish_stage(title: str) -> None:
+    """Stop the foreground timer before waiting for parallel work, if displayed."""
+    sink = _sink
+    if sink is not None and hasattr(sink, "finish_stage"):
+        sink.finish_stage(title)
+
+
 def done(message: str) -> None:
     """A one-line success marker for a finished step."""
     if _sink is not None:

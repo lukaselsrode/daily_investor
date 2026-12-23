@@ -200,3 +200,115 @@ def test_std_capture_splits_lines_and_flushes_tail():
     assert list(state.stdout_lines) == ["one", "two"]
     cap.close_out()
     assert list(state.stdout_lines) == ["one", "two", "three"]
+
+
+def _fetch_state():
+    state = rd.RunState()
+    state.plan([("Fundamentals", 20), ("Price history", 780), ("Scoring", 80),
+                ("News", 1100), ("Market structure", 180), ("Snapshot", 30)])
+    state.stage(1, "Fundamentals", "")
+    return state
+
+
+def test_forecast_counts_overlap_once_and_uses_each_tasks_own_rate(monkeypatch):
+    monkeypatch.setattr(rd.time, "monotonic", lambda: 100.0)
+    state = _fetch_state()
+    now = state.steps[0]["start"]
+    assert rd._remaining(state.steps, {}, now) == 20 + 780 + 80 + 1100 + 180 + 30
+    state.stage_begin("News", "")
+    # News starts before fundamentals finish; structure starts only afterwards.
+    assert rd._remaining(state.steps, {}, now) == 1100 + 30
+    state.stage(2, "Price history", "")
+    state.stage_begin("Market structure", "")
+    for tid, label, total in [(1, "Price history", 100), (2, "News", 5000),
+                              (3, "Analyst ratings", 50)]:
+        state.track_start(tid, label, total, "symbols")
+        state.track_update(tid, 10, None)
+    now = state.trackers[3]["start"] + 10
+
+    def eta():
+        return rd._remaining(state.steps, state.trackers, now)
+
+    assert eta() == pytest.approx(4990 + 30, abs=0.1)
+    state.track_update(2, 2500, None)
+    assert eta() == pytest.approx(90 + 80 + 30, abs=0.1)
+    state.track_update(3, 1, None)
+    assert eta() == pytest.approx(490 + 30, abs=0.1)
+    state.track_update(1, 100, "retry 1: A … B")
+    assert eta() is None  # a full first pass is not a finished stage
+
+
+def test_scoring_stops_before_news_join_and_snapshot_follows_normally():
+    state = _fetch_state()
+    progress.set_sink(state)
+    state.stage_begin("News", "")
+    state.stage(2, "Scoring", "")
+    progress.finish_stage("Scoring")
+    assert _statuses(state)[2:4] == [("Scoring", "done"), ("News", "running")]
+    state.stage_end("News", False)
+    state.stage(3, "Snapshot", "")
+    assert _statuses(state)[-2:] == [("Market structure", "skipped"), ("Snapshot", "running")]
+
+
+def test_cached_news_and_late_top_up_do_not_reopen_finished_stage():
+    state = _fetch_state()
+    state.stage_begin("News", "")
+    state.add_record(logging.INFO, "Reusing recent news scrape (300 symbols).", "news")
+    state.stage_end("News", False)
+    state.stage(2, "Scoring", "")
+    state.finish_stage("Scoring")
+    state.track_start(1, "News", 5, "tickers")
+    assert state.trackers[1]["label"] == "News top-up"
+    assert state.steps[3]["status"] == "done"
+    assert state.steps[3]["cached"]
+
+
+def test_stale_caches_survive_log_rotation_and_appear_on_exit(capsys):
+    state = rd.RunState()
+    state.add_record(logging.ERROR, "price cache is STALE — newest bar is 173 days before asof")
+    state.add_record(logging.ERROR, "dividend cache is STALE — newest ex-date (2031 payers) is 184 days before asof")
+    state.add_record(logging.ERROR, "statement cache is STALE — median filing age 231 days (limit 135)")
+    for _ in range(rd._MAX_RECORDS):
+        state.add_record(logging.WARNING, "unrelated")
+    rd._print_summary(state, "test")
+    out = capsys.readouterr().out
+    for issue in ("prices 173d", "dividends 184d", "filings 231d"):
+        assert issue in out
+
+
+def test_parallel_dashboard_fits_compact_and_wide_terminals():
+    import threading
+
+    state = _fetch_state()
+    state.stage_begin("News", "")
+    state.stage(2, "Price history", "")
+    state.stage_begin("Market structure", "")
+    for tid, label in enumerate(("News", "Price history", "Analyst ratings")):
+        state.track_start(tid, label, 50, "symbols")
+        state.track_update(tid, 3, "note" * 50)
+    state.add_record(logging.ERROR, "price cache is STALE — newest bar is 173 days before asof")
+
+    async def go():
+        app = rd._build_app(state, lambda: None, "Daily Investor", "test")
+        app.worker = threading.current_thread()
+        async with app.run_test(size=(140, 40)) as pilot:
+            for width, height in ((140, 40), (80, 24)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause(0.35)
+                assert "3 active" in str(app.query_one("#overall-text").render())
+                assert not app.query_one("#spark-box").display
+                assert len(app.query(".tracker")) == 3
+                assert app.query_one("#bars").max_scroll_y == 0
+                assert app.query_one("#log").content_size.height >= 2
+                assert "prices 173d" in str(app.query_one("#health").render())
+            await pilot.press("w")
+            assert app._warn_only
+            state.track_end(1, "prices", False)
+            state.track_end(2, "ratings", False)
+            await pilot.resize_terminal(140, 40)
+            await pilot.pause(0.35)
+            assert app.query_one("#spark-box").display
+            assert "News" in str(app.query_one("#spark-label").render())
+        app._poll()  # a queued tick after shutdown must not query unmounted widgets
+
+    asyncio.run(go())
