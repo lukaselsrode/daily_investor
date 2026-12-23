@@ -24,11 +24,15 @@ within quota. Safe to call from backtests: cache-only by default.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import math
 import os
 import tempfile
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Event, Lock
 
 import pandas as pd
 import requests
@@ -117,6 +121,13 @@ def _read_meta(symbol: str) -> dict | None:
         return None
 
 
+def mark_old_filing(key: str) -> None:
+    """A valid check did not produce a recent public filing. Recheck sooner."""
+    meta = _read_meta(key) or {}
+    meta["old_filing"] = True
+    atomic_write_text(_meta_path(key), json.dumps(meta))
+
+
 def defer_auto_retry(key: str, until: datetime.date) -> None:
     """Keep successful coverage dates intact; a later successful write clears the delay."""
     meta = _read_meta(key) or {}
@@ -182,27 +193,78 @@ class FMPNetworkError(RuntimeError):
     """Transient network failure after retries — caller should skip + retry later (NOT cache)."""
 
 
-def _get(url: str) -> tuple[int, object]:
-    """One live GET, counted against the daily quota. Returns (status_code, parsed|text).
+_dispatch_lock = Lock()
+_window = ContextVar("fmp_window", default=None)
 
-    Retries transient network failures with backoff; only a successful HTTP response counts
-    against the quota (timed-out attempts never reached FMP). Raises FMPNetworkError if all
-    attempts fail so a long backfill can skip the symbol and retry it on the next run.
-    """
-    q = _load_quota()
-    if _DAILY_CAP > 0 and q.get("count", 0) >= _DAILY_CAP:
-        raise FMPQuotaExceeded(f"FMP daily cap {_DAILY_CAP} reached ({q['count']} used)")
-    time.sleep(_THROTTLE_S)
+
+class RequestWindow:
+    """Shared by one maintenance batch, not unrelated manual calls."""
+
+    def __init__(self, limit: int, deadline: float, cancel: Event | None):
+        self.remaining = limit
+        self.deadline = deadline
+        self.cancel = cancel
+        self.stop = Event()
+
+    def check(self, delay: float = 0) -> None:
+        if (
+            self.stop.is_set()
+            or (self.cancel and self.cancel.is_set())
+            or time.monotonic() + delay >= self.deadline
+        ):
+            raise FMPQuotaExceeded("time limit or cancellation")
+        if self.remaining <= 0:
+            raise FMPQuotaExceeded("call limit")
+
+    @contextmanager
+    def bind(self):
+        token = _window.set(self)
+        try:
+            self.check()
+            yield
+        finally:
+            _window.reset(token)
+
+
+def _reserve_request() -> None:
+    """Serialize spacing and quota, not HTTP. A timed-out GET may still cost a call."""
+    _ensure_dirs()
+    window = _window.get()
+    with _dispatch_lock, open(f"{_QUOTA_PATH}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        q = _load_quota()
+        if _DAILY_CAP > 0 and q.get("count", 0) >= _DAILY_CAP:
+            raise FMPQuotaExceeded("daily cap")
+        delay = min(_THROTTLE_S, _THROTTLE_S - (time.time() - q.get("last_start", 0)))
+        if delay > 0:
+            if window:
+                window.check(delay)
+            time.sleep(delay)
+        if window:
+            window.check()
+            window.remaining -= 1
+        q.update(count=q.get("count", 0) + 1, last_start=time.time())
+        _save_quota(q)
+
+
+def _get(url: str) -> tuple[int, object]:
+    """Reserve every attempt, including transport retries, before sending it."""
     last_exc: Exception | None = None
     for attempt in range(4):
+        _reserve_request()
         try:
             resp = requests.get(url, timeout=25)
         except requests.exceptions.RequestException as exc:
             last_exc = exc
-            time.sleep(1.5 * (attempt + 1))  # backoff on timeout/connection errors
+            if attempt < 3:
+                delay = 1.5 * (attempt + 1)
+                window = _window.get()
+                if window:
+                    window.check(delay)
+                    window.stop.wait(delay)
+                else:
+                    time.sleep(delay)
             continue
-        q["count"] = q.get("count", 0) + 1
-        _save_quota(q)
         try:
             return resp.status_code, resp.json()
         except ValueError:
@@ -364,24 +426,33 @@ def _merge_statement(path: str, kind: str, rows: list[dict]) -> list[dict]:
         "cash-flow-statement": "operatingCashFlow",
         "balance-sheet-statement": "totalAssets",
     }
-    for row in rows:
-        if not row.get("date"):
-            raise ValueError("missing statement date")
-        datetime.date.fromisoformat(row["date"])
+    previous = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            previous = json.load(fh)
+    known = {r["date"] for r in previous}
+    dates = [datetime.date.fromisoformat(row.get("date") or "") for row in rows]
+    newest = max(dates)
+    accepted = []
+    for row, date in zip(rows, dates):
         if kind == "dividends":
             if not math.isfinite(float(row.get("adjDividend", row.get("dividend")))):
                 raise ValueError("invalid dividend amount")
         else:
+            if row.get("filingDate") is None or row.get(fields[kind]) is None:
+                # Preserve an already cached older period rather than losing a
+                # valid new quarter to a null field in the rolling history.
+                if date < newest and row["date"] in known:
+                    continue
+                raise ValueError("incomplete statement")
             datetime.date.fromisoformat(row["filingDate"])
             if not math.isfinite(float(row[fields[kind]])):
                 raise ValueError("incomplete statement")
-    if os.path.exists(path):
-        with open(path) as fh:
-            previous = json.load(fh)
-        # Replace overlapping events by date as a group, not by amount (splits).
-        dates = {row["date"] for row in rows}
-        rows = rows + [r for r in previous if r["date"] not in dates]
-    return sorted(rows, key=lambda r: r["date"], reverse=True)
+        accepted.append(row)
+    # Replace overlapping events by date as a group, not by amount (splits).
+    replaced = {row["date"] for row in accepted}
+    accepted.extend(r for r in previous if r["date"] not in replaced)
+    return sorted(accepted, key=lambda r: r["date"], reverse=True)
 
 
 def statement(

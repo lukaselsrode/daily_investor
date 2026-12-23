@@ -6,6 +6,9 @@ import datetime as dt
 import logging
 import os
 import time
+from collections import Counter, defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from itertools import zip_longest
 from pathlib import Path
 from threading import Event
 
@@ -13,8 +16,9 @@ import pandas as pd
 
 from core import progress
 from data import fmp_client as fmp
+from data.background import serial_mode
 from data.fmp_ops import STATEMENT_KINDS
-from data.fundamental_features import _DIVIDEND_CACHE_STALE_DAYS
+from data.fundamental_features import _DIVIDEND_CACHE_STALE_DAYS, _STATEMENT_STALE_MEDIAN_AGE_DAYS
 from data.volume_features import _PRICE_CACHE_STALE_DAYS
 
 logger = logging.getLogger(__name__)
@@ -42,8 +46,8 @@ def plan(
     *,
     delayed: list | None = None,
 ) -> list[tuple[str, str]]:
-    """Holdings first, then the most overdue input, breaking ties by symbol."""
-    tasks = []
+    """Holdings first. Interleave datasets so a backlog cannot monopolize a batch."""
+    lanes = defaultdict(dict)
     for symbol in sorted(set(symbols)):
         if not symbol:
             continue
@@ -62,15 +66,33 @@ def plan(
                 continue
             if price:
                 age = max(age, _age(fmp._cover_end(meta), today))
+            if kind in STATEMENT_KINDS and meta.get("old_filing"):
+                ttl = 7
             if meta.get("status") == "ok" and age < ttl and path.is_file():
                 continue
             if meta.get("auto_retry_after", "") > today.isoformat():
                 if delayed is not None:
                     delayed.append((symbol, kind))
                 continue
-            tasks.append((symbol not in held, ttl - age, symbol, kind))
-    tasks.sort(key=lambda t: t[:3])
-    return [(s, k) for _, _, s, k in tasks]
+            lane = "statements" if kind in STATEMENT_KINDS else kind
+            # Keep the three reports adjacent. Restore known coverage before
+            # probing missing histories, oldest successful check first.
+            group = lanes[symbol in held, lane].setdefault(symbol, [])
+            group.append((not path.is_file(), ttl - age, kind))
+
+    tasks = []
+    for priority in (True, False):
+        streams = []
+        for lane in ("prices", "dividends", "statements"):
+            groups = lanes[priority, lane]
+            ordered = sorted(groups.items(), key=lambda item: (min(item[1])[:2], item[0]))
+            streams.append(ordered)
+        for cycle in zip_longest(*streams):
+            for group in cycle:
+                if group:
+                    symbol, reports = group
+                    tasks.extend((symbol, kind) for _, _, kind in reports)
+    return tasks
 
 
 def mask_stale_dividends(df: pd.DataFrame, today: dt.date) -> None:
@@ -99,7 +121,7 @@ def mask_stale_dividends(df: pd.DataFrame, today: dt.date) -> None:
         )
 
 
-def update_one(symbol: str, kind: str, today: dt.date) -> bool:
+def update_one(symbol: str, kind: str, today: dt.date) -> bool | str:
     if kind == "prices":
         # Request enough bars for the longest live feature. The client fills
         # the missing tail from the last covered day, preserving deep history.
@@ -107,7 +129,112 @@ def update_one(symbol: str, kind: str, today: dt.date) -> bool:
         frame = fmp.eod_prices(symbol, start, today.isoformat(), allow_fetch=True, refresh=True)
     else:
         frame = fmp.statement(symbol, kind, allow_fetch=True, refresh=True)
-    return frame is not None and not frame.empty
+    if frame is None or frame.empty:
+        return False
+    if kind in STATEMENT_KINDS:
+        latest = max(
+            (v for v in frame["filingDate"] if isinstance(v, str) and v < today.isoformat()),
+            default=None,
+        )
+        if _age(latest, today) > _STATEMENT_STALE_MEDIAN_AGE_DAYS:
+            key = f"{kind}:{symbol}"
+            fmp.mark_old_filing(key)
+            return "old filing"
+    return True
+
+
+def _check(task, today, window):
+    symbol, kind = task
+    key = symbol if kind == "prices" else f"{kind}:{symbol}"
+    try:
+        with window.bind():
+            result = update_one(symbol, kind, today)
+        if result:
+            return "old filing" if result == "old filing" else "updated"
+        fmp.defer_auto_retry(key, today + dt.timedelta(days=7))
+        return "no data"
+    except fmp.FMPNetworkError as exc:
+        if str(exc) != "HTTP 402":
+            window.stop.set()
+            raise
+        fmp.defer_auto_retry(key, today + dt.timedelta(days=30))
+        return "HTTP 402"
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning("FMP rejected %s %s (%s)", symbol, kind, type(exc).__name__)
+        fmp.defer_auto_retry(key, today + dt.timedelta(days=2))
+        return "failed"
+
+
+def _summary(counts, total):
+    fields = [f"{counts['updated']:,} updated"]
+    for label in ("old filing", "no data", "failed", "HTTP 402"):
+        if counts[label]:
+            fields.append(f"{counts[label]:,} {label}")
+    remaining = total - sum(counts.values())
+    if remaining:
+        fields.append(f"{remaining:,} deferred")
+    return " · ".join(fields)
+
+
+def _run_batch(tasks, today, window, totals):
+    workers = 1 if serial_mode() else max(1, min(int(os.getenv("FMP_AUTO_WORKERS", "4")), 8))
+    workers = min(workers, len(tasks))
+    counts = Counter()
+    by_kind = defaultdict(Counter)
+    consecutive = 0
+    reason = ""
+    total = sum(totals.values())
+    with (
+        progress.track(len(tasks), "FMP cache", "checks") as bar,
+        ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fmp") as pool,
+    ):
+        pending = {}
+        index = 0
+        try:
+            while pending or index < len(tasks):
+                # Probe once before fanning out: bad keys / throttling stop at one GET.
+                width = workers if counts else 1
+                while not window.stop.is_set() and index < len(tasks) and len(pending) < width:
+                    task = tasks[index]
+                    index += 1
+                    pending[pool.submit(_check, task, today, window)] = task
+                    bar.set_note(
+                        f"{task[0]} · {task[1]} · {len(pending)} active · {counts['updated']:,} updated / {total:,} due"
+                    )
+                if not pending:
+                    break
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    _, kind = pending.pop(future)
+                    try:
+                        outcome = future.result()
+                    except fmp.FMPNetworkError as exc:
+                        reason = str(exc) if str(exc).startswith("HTTP ") else "network error"
+                        window.stop.set()
+                        continue
+                    except fmp.FMPQuotaExceeded as exc:
+                        reason = reason or str(exc)
+                        window.stop.set()
+                        continue
+                    counts[outcome] += 1
+                    by_kind[kind][outcome] += 1
+                    bar.advance()
+                    consecutive = consecutive + 1 if outcome in ("failed", "HTTP 402") else 0
+                    if consecutive >= 5:
+                        reason = reason or "repeated errors"
+                        window.stop.set()
+        finally:
+            window.stop.set()
+    for kind, due in totals.items():
+        detail = _summary(by_kind[kind], due)
+        logger.info("FMP %s: %s", kind, detail)
+        progress.observe(
+            "health",
+            source=f"FMP {kind}",
+            status="healthy" if by_kind[kind]["updated"] == due else "degraded",
+            detail=detail,
+        )
+    return _summary(counts, total) + (f" · {reason}" if reason else "")
 
 
 def refresh(
@@ -144,54 +271,8 @@ def refresh(
         if budget <= 0:
             return f"{total:,} deferred: quota or call limit"
         deadline = time.monotonic() + int(os.getenv("FMP_AUTO_MAX_SECONDS", "1500"))
-        updated = failed = empty = blocked = consecutive = 0
-        reason = ""
-        tasks = due[:budget]
-        with progress.track(len(tasks), "FMP cache", "checks") as bar:
-            for symbol, kind in tasks:
-                if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
-                    reason = "time limit or cancellation"
-                    break
-                bar.set_note(f"{symbol} · {kind} · {updated:,} updated / {total:,} due")
-                key = symbol if kind == "prices" else f"{kind}:{symbol}"
-                try:
-                    if update_one(symbol, kind, today):
-                        updated += 1
-                    else:
-                        empty += 1
-                        # Empty top-ups keep the last good file. Don't let a
-                        # delisted name consume the front of every batch.
-                        fmp.defer_auto_retry(key, today + dt.timedelta(days=7))
-                    consecutive = 0
-                except (fmp.FMPNetworkError, fmp.FMPQuotaExceeded) as exc:
-                    if str(exc) != "HTTP 402":
-                        reason = str(exc) if str(exc).startswith("HTTP ") else type(exc).__name__
-                        break
-                    blocked += 1
-                    consecutive += 1
-                    fmp.defer_auto_retry(key, today + dt.timedelta(days=30))
-                except (ValueError, KeyError, TypeError) as exc:
-                    logger.warning("FMP rejected %s %s (%s)", symbol, kind, type(exc).__name__)
-                    failed += 1
-                    consecutive += 1
-                    fmp.defer_auto_retry(key, today + dt.timedelta(days=2))
-                bar.advance()
-                if consecutive >= 5:
-                    reason = "repeated errors"
-                    break
-        remaining = total - updated - empty - failed - blocked
-        fields = [f"{updated:,} updated"]
-        for count, label in [
-            (empty, "no data"),
-            (failed, "failed"),
-            (blocked, "HTTP 402"),
-            (remaining, "deferred"),
-        ]:
-            if count:
-                fields.append(f"{count:,} {label}")
-        if reason:
-            fields.append(reason)
-        return " · ".join(fields)
+        totals = Counter(kind for _, kind in due + delayed)
+        return _run_batch(due[:budget], today, fmp.RequestWindow(budget, deadline, cancel), totals)
 
 
 def maintain(
@@ -202,7 +283,10 @@ def maintain(
     except Exception as exc:
         # Do not log provider URLs: the client authenticates via query string.
         result = f"failed: {type(exc).__name__}; using disk cache"
-    warning = any(word in result for word in ("failed", "deferred", "skipped", "no data", "HTTP"))
+    warning = any(
+        word in result
+        for word in ("failed", "deferred", "skipped", "no data", "old filing", "HTTP")
+    )
     logger.log(logging.WARNING if warning else logging.INFO, "FMP cache: %s", result)
     progress.stage_result("FMP cache", result, warning=warning)
     if result == "disabled" or result.startswith(("skipped:", "deferred:", "failed:")):

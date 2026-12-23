@@ -275,15 +275,20 @@ With `FMP_KEY`, `make fetch-data` and fresh `make run` invocations check scored 
 before loading features. Prices are due after 10 days, dividend histories after 30 days
 (for payers or existing histories), and quarterly income, balance and cash-flow statements
 after 45 days. These are ages of **successful checks**, not the company's last filing
-or payment. Missing inputs are eligible too. Held symbols go first. This reuses the
-existing refresh; there is no separate schedule or notification.
+or payment. Held symbols go first. Each pass interleaves prices, dividends and grouped
+statements, prioritizing existing overdue files within each group before missing ones.
+This reuses the existing refresh; there is no separate schedule or notification.
 
-- Default: up to 2,400 checks per invocation, respecting `FMP_DAILY_CAP` and the client
-  throttle. Stop starting requests after 1,500 seconds on `fetch-data` or 120 seconds on
+- Default: up to 2,400 HTTP attempts including retries. After the first check, up to
+  `FMP_AUTO_WORKERS=4` requests overlap (range 1–8). All workers share the same
+  `FMP_THROTTLE_S` spacing and `FMP_DAILY_CAP`, not a separate allowance per worker.
+  Stop starting requests after 1,500 seconds on `fetch-data` or 120 seconds on
   `run`; an in-flight request and local feature loading can take longer. Maintenance
-  runs alongside Yahoo prices unless `DAILY_INVESTOR_SERIAL=1`.
-- The dashboard shows the active symbol and dataset, then updated, deferred and failed
-  counts. Deferred checks resume on the next fresh run. Provider failures keep the
+  runs alongside Yahoo prices unless `DAILY_INVESTOR_SERIAL=1` (also forces one worker).
+- The dashboard shows pending work and per-dataset outcomes. A successful response with
+  no filing strictly before the run date in the last 135 days counts as **old filing**,
+  not updated. It's eligible again after 7 days instead of 45. These are checks, not
+  unique symbols. Deferred checks resume on the next fresh run. Provider failures keep the
   last good history; a partial batch does **not** clear stale-input safeguards.
 - `FMP_AUTO_REFRESH=0 make fetch-data` uses local FMP files only. To tune one batch:
   `FMP_AUTO_MAX_CALLS=200 FMP_AUTO_MAX_SECONDS=180 make fetch-data`.

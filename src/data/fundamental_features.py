@@ -438,8 +438,8 @@ def _guard_stale_dividend_history(
     newest = a64 - np.timedelta64(age_days, "D")
     logger.error(
         "fundamental_features: dividend cache is STALE — newest ex-date %s (freshest "
-        "tenth of %d payers) is %d days before asof=%s. Blanking div_growth_1y/div_streak_quarters; statement-based "
-        "quality inputs are equally old. Refresh with `daily-investor fmp`.",
+        "tenth of %d payers) is %d days before asof=%s. Blanking div_growth_1y/div_streak_quarters. "
+        "Check FMP dividend refresh counts; statement age is measured separately.",
         str(newest)[:10],
         len(ages),
         age_days,

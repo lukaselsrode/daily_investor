@@ -474,7 +474,8 @@ OPTIONS (run / fetch-data)
   ?                        Dashboard views; Esc resumes automatic phase switching.
   DAILY_INVESTOR_REPORT_DIR Local Markdown and JSON reports (default data/run_reports).
   FMP_AUTO_REFRESH=0       Disable automatic stale FMP checks (requires FMP_KEY).
-  FMP_AUTO_MAX_CALLS       Limit checks per refresh (default 2400; respects FMP_DAILY_CAP).
+  FMP_AUTO_MAX_CALLS       Limit attempts including retries (default 2400; respects FMP_DAILY_CAP).
+  FMP_AUTO_WORKERS         Concurrent checks (1–8, default 4); shared throttle and quota.
   FMP_AUTO_MAX_SECONDS     Stop starting checks after 120s (run) or 1500s (fetch-data).
   --skip-fetch-news        Refresh all other data but reuse the latest cached news
                            scrape (skips the slowest stage; any age). NEWS_FORCE_REFETCH=1 overrides
