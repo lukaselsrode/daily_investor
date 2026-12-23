@@ -39,6 +39,7 @@ _DATA_PLAN: list[tuple[str, float]] = [
     ("Account", 25),
     ("Universe", 60),
     ("Fundamentals", 20),
+    ("FMP cache", 0),  # size determined by due checks after fundamentals
     ("Price history", 780),
     ("Scoring", 80),
     ("News", 1100),

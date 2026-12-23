@@ -158,3 +158,208 @@ def test_statement_transient_error_raises_and_empty_is_cached(cache, monkeypatch
     monkeypatch.setattr(fmp, "_get", lambda url: (200, []))
     assert fmp.statement("XYZ", "income-statement", allow_fetch=True) is None
     assert fmp._read_meta("income-statement:XYZ")["status"] == "empty"
+
+
+def test_auto_refresh_resumes_and_merges_without_destroying_history(cache, monkeypatch):
+    from data import fmp_refresh as auto
+
+    today = datetime.date.fromisoformat(fmp._today())
+    old = _days_ago(200)
+    _write_prices("XYZ", [old])
+    _write_raw_meta("XYZ", status="ok", fetched=old, req_start="2010-01-01", req_end="2030-01-01")
+    divs = cache / "statements/dividends/XYZ.json"
+    divs.parent.mkdir(parents=True)
+    divs.write_text(json.dumps([{"date": old, "adjDividend": 1}]))
+    calls = []
+
+    def get(url):
+        calls.append(url.split("?")[0].split("/")[-1])
+        if calls[-1] == "dividend-adjusted":
+            assert f"from={old}" in url
+            return 200, _rows([_days_ago(1)])
+        if calls[-1] == "dividends":
+            return 200, [{"date": _days_ago(7), "adjDividend": 1.1}]
+        return 200, [
+            {
+                "date": _days_ago(80),
+                "filingDate": _days_ago(22),
+                "fiscalYear": "2026",
+                "period": "Q3",
+                "netIncome": 1,
+                "totalAssets": 2,
+                "operatingCashFlow": 3,
+            }
+        ]
+
+    monkeypatch.setattr(fmp, "_get", get)
+    monkeypatch.setenv("FMP_AUTO_MAX_CALLS", "2")
+    assert "deferred" in auto.refresh(["XYZ"], today, {"XYZ"}, set())
+    assert len(calls) == 2
+    monkeypatch.setenv("FMP_AUTO_MAX_CALLS", "9")
+    auto.refresh(["XYZ"], today, {"XYZ"}, set())
+    assert len(set(calls)) == len(calls) == 5
+    assert "current" in auto.refresh(["XYZ"], today, {"XYZ"}, set())
+    assert len(calls) == 5
+    assert len(json.loads(divs.read_text())) == 2
+    assert list(pd.read_parquet(fmp._price_path("XYZ")).index) == [old, _days_ago(1)]
+
+
+@pytest.mark.parametrize("status", [401, 402, 429, 503, 200])
+def test_auto_bad_response_keeps_history_and_does_not_claim_success(cache, monkeypatch, status):
+    from data import fmp_refresh as auto
+
+    path = cache / "statements/income-statement/XYZ.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('[{"date":"2022-01-01","filingDate":"2022-02-02"}]')
+    before = path.read_bytes()
+    monkeypatch.setattr(fmp, "_get", lambda url: (status, [{"error": "bad data"}]))
+    with pytest.raises((ValueError, fmp.FMPNetworkError)):
+        auto.update_one("XYZ", "income-statement", datetime.date.today())
+    assert path.read_bytes() == before and not fmp._read_meta("income-statement:XYZ")
+
+
+def test_no_fmp_calls_when_disabled_no_key_or_quota(cache, monkeypatch):
+    from data import fmp_refresh as auto
+
+    monkeypatch.setattr(fmp, "_get", lambda url: pytest.fail("unexpected network"))
+    args = (["XYZ"], datetime.date.today(), set(), set())
+    monkeypatch.setenv("FMP_AUTO_REFRESH", "0")
+    assert "disabled" in auto.refresh(*args)
+    monkeypatch.setenv("FMP_AUTO_REFRESH", "1")
+    monkeypatch.setattr(fmp, "_DAILY_CAP", 1)
+    fmp._save_quota({"date": fmp._today(), "count": 1})
+    assert "quota" in auto.refresh(*args)
+    monkeypatch.delenv("FMP_KEY")
+    assert "FMP_KEY" in auto.refresh(*args)
+
+
+def test_auto_rate_limit_stops_batch_and_preserves_price_metadata(cache, monkeypatch):
+    from data import fmp_refresh as auto
+
+    old = _days_ago(200)
+    _write_prices("XYZ", [old])
+    _write_raw_meta("XYZ", status="ok", fetched=old, req_start=old, req_end=old)
+    calls = []
+    monkeypatch.setattr(fmp, "_get", lambda url: (calls.append(1) or 429, []))
+    result = auto.refresh(["XYZ", "ABC"], datetime.date.today(), set(), {"XYZ"})
+    assert "429" in result and len(calls) == 1
+    assert fmp._read_meta("XYZ")["fetched"] == old
+
+
+def test_mixed_cache_does_not_reenable_stale_features(cache):
+    from data import fmp_refresh as auto
+    from data import volume_features as vf
+
+    today = datetime.date.today()
+    for symbol, age in [("OLD", 180), ("NEW", 1)]:
+        _write_raw_meta(f"dividends:{symbol}", status="ok", fetched=_days_ago(age))
+        _write_prices(symbol, [_days_ago(age + i) for i in reversed(range(40))])
+    df = pd.DataFrame(
+        {
+            "symbol": ["OLD", "NEW"],
+            "volume": 10.0,
+            "current_price": 2.0,
+            "div_growth_1y": 0.1,
+            "div_streak_quarters": 5.0,
+        }
+    )
+    vf.add_dollar_volume_features(df, today)
+    assert df.dollar_vol_21d.tolist() == [20.0, 100.0]
+    auto.mask_stale_dividends(df, today)
+    assert df.div_growth_1y.isna().tolist() == [True, False]
+    assert df.div_streak_quarters.isna().tolist() == [True, False]
+
+
+def test_expiry_and_retry_delay_for_bad_symbol(cache, monkeypatch):
+    from data import fmp_refresh as auto
+
+    today = datetime.date.today()
+    _write_prices("AAA", [_days_ago(9)])
+    _write_raw_meta("AAA", status="ok", fetched=_days_ago(9), req_end=_days_ago(9))
+    assert ("AAA", "prices") not in auto.plan(["AAA"], today, set(), set())
+    assert ("AAA", "prices") in auto.plan(["AAA"], today + datetime.timedelta(days=1), set(), set())
+    calls = []
+
+    def fail(symbol, kind, asof):
+        calls.append((symbol, kind))
+        raise fmp.FMPNetworkError("HTTP 402")
+
+    monkeypatch.setattr(auto, "update_one", fail)
+    monkeypatch.setenv("FMP_AUTO_MAX_CALLS", "1")
+    monkeypatch.setenv("FMP_AUTO_MAX_SECONDS", "0")
+    assert "time limit" in auto.refresh(["AAA"], today, set(), set()) and not calls
+    monkeypatch.setenv("FMP_AUTO_MAX_SECONDS", "60")
+    for _ in range(2):
+        assert "402" in auto.refresh(["AAA"], today, set(), set())
+    assert len(set(calls)) == 2
+
+
+@pytest.mark.parametrize("serial", [True, False])
+def test_feature_inputs_refresh_before_warming_and_skip_cached_run(monkeypatch, serial):
+    from cli.run_dashboard import RunState
+    from core import progress
+    from data import fmp_refresh as auto
+    from data import fundamentals as ff
+
+    state = RunState()
+    events = []
+
+    def update(symbols, today, payers, held, cancel):
+        assert payers == held == {"AAA"}
+        events.append("refresh")
+        return "current: no checks due"
+
+    def warm(*args):
+        events.append("warm")
+        return 1, 2
+
+    monkeypatch.setattr(auto, "refresh", update)
+    monkeypatch.setattr(ff, "serial_mode", lambda: serial)
+    monkeypatch.setattr(ff, "_warm_feature_caches", warm)
+    monkeypatch.setattr(
+        ff, "_enrich_with_momentum", lambda *args: progress.stage("Price history", "prices")
+    )
+    monkeypatch.setattr(ff, "read_data_as_pd", lambda name: "cached")
+    assert ff.get_fundamentals_df(["AAA"], False) == "cached" and not events
+    progress.set_sink(state)
+    try:
+        result = ff._prepare_feature_inputs(
+            ["AAA"], {"AAA": {"dividend_yield": 0.02}}, datetime.date.today(), {"AAA"}
+        )
+        assert result == ((None, None) if serial else (1, 2))
+        assert events == (["refresh"] if serial else ["refresh", "warm"])
+        assert [s.get("result") for s in state.steps if s["key"] == "FMP cache"] == [
+            "current: no checks due"
+        ]
+    finally:
+        progress.set_sink(None)
+
+
+def test_run_uses_shorter_budget_without_leaking_to_fetch(monkeypatch):
+    from cli import commands
+    from cli.main import _cmd_run
+
+    seen = []
+    monkeypatch.setattr(
+        commands, "cmd_run", lambda **kwargs: seen.append(os.environ["FMP_AUTO_MAX_SECONDS"])
+    )
+    monkeypatch.delenv("FMP_AUTO_MAX_SECONDS", raising=False)
+    _cmd_run([])
+    assert "FMP_AUTO_MAX_SECONDS" not in os.environ
+    monkeypatch.setenv("FMP_AUTO_MAX_SECONDS", "17")
+    _cmd_run([])
+    assert seen == ["120", "17"]
+
+
+@pytest.mark.parametrize("value", [None, float("inf"), 0])
+def test_bad_topup_price_does_not_replace_cache(cache, monkeypatch, value):
+    from data import fmp_refresh as auto
+
+    old = _days_ago(90)
+    _write_prices("AAA", [old])
+    rows = _rows([_days_ago(1)])
+    rows[0]["adjClose"] = value
+    monkeypatch.setattr(fmp, "_get", lambda url: (200, rows))
+    with pytest.raises(ValueError):
+        auto.update_one("AAA", "prices", datetime.date.today())
+    assert list(pd.read_parquet(fmp._price_path("AAA")).index) == [old]

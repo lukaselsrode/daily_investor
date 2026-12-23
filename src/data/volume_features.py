@@ -105,25 +105,20 @@ def compute_features_asof(
 _PRICE_CACHE_STALE_DAYS = 10
 
 
-def _cache_staleness_days(
+def _stale_prices(
     symbols: list[str], asof: _dt.date | str, cache: DollarVolumeCache
-) -> int | None:
-    """Days between asof and the newest cached bar across symbols (None if no cache).
-
-    Negative/zero when the cache reaches asof — always the case in historical
-    rescoring, where the cache extends past the date being scored.
-    """
-    newest = ""
-    for sym in symbols:
+) -> dict[str, int]:
+    """One refreshed symbol must not hide stale turnover on the rest."""
+    day = _dt.date.fromisoformat(_asof_iso(asof))
+    stale = {}
+    for sym in set(symbols):
         loaded = cache.series(sym)
         if loaded is None or len(loaded[0]) == 0:
             continue
-        last = str(loaded[0][-1])[:10]
-        if last > newest:
-            newest = last
-    if not newest:
-        return None
-    return (_dt.date.fromisoformat(_asof_iso(asof)) - _dt.date.fromisoformat(newest)).days
+        age = (day - _dt.date.fromisoformat(str(loaded[0][-1])[:10])).days
+        if age > _PRICE_CACHE_STALE_DAYS:
+            stale[sym] = age
+    return stale
 
 
 def add_dollar_volume_features(
@@ -154,30 +149,22 @@ def add_dollar_volume_features(
 
     coverage = float(df["dollar_vol_63d"].notna().mean())
 
-    stale_days = _cache_staleness_days(symbols, asof, cache)
-    cache_stale = stale_days is not None and stale_days > _PRICE_CACHE_STALE_DAYS
-    if cache_stale:
-        logger.error(
-            "volume_features: price cache is STALE — newest bar is %d days before "
-            "asof=%s. dollar_vol_21d (the risk.min_dollar_volume gate) falls back to "
-            "ADV x price where available. Refresh with `daily-investor fmp`.",
-            stale_days,
+    stale = _stale_prices(symbols, asof, cache)
+    if stale:
+        logger.warning(
+            "volume_features: price cache is STALE for %d symbols — median lag %d days "
+            "at asof=%s (ADV x price fallback enabled=%s)",
+            len(stale),
+            int(np.median(list(stale.values()))),
             _asof_iso(asof),
+            fallback_from_adv,
         )
-
     if fallback_from_adv and "volume" in df.columns and "current_price" in df.columns:
-        missing = df["dollar_vol_21d"].isna()
-        if cache_stale:
-            # The liquidity gate must not run on months-old turnover: prefer the
-            # live ADV x price wherever it exists, keep the cache value otherwise.
-            _live = pd.to_numeric(df["volume"], errors="coerce") * pd.to_numeric(
-                df["current_price"], errors="coerce"
-            )
-            missing = missing | _live.notna()
-        if missing.any():
-            adv = pd.to_numeric(df["volume"], errors="coerce")
-            px = pd.to_numeric(df["current_price"], errors="coerce")
-            df.loc[missing, "dollar_vol_21d"] = (adv * px)[missing]
+        live = pd.to_numeric(df["volume"], errors="coerce") * pd.to_numeric(
+            df["current_price"], errors="coerce"
+        )
+        replace = (df["dollar_vol_21d"].isna() | df["symbol"].isin(stale)) & live.notna()
+        df.loc[replace, "dollar_vol_21d"] = live[replace]
 
     log = logger.warning if coverage < COVERAGE_WARN_THRESHOLD else logger.info
     log(

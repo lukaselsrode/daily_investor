@@ -204,7 +204,7 @@ def test_std_capture_splits_lines_and_flushes_tail():
 
 def _fetch_state():
     state = rd.RunState()
-    state.plan([("Fundamentals", 20), ("Price history", 780), ("Scoring", 80),
+    state.plan([("Fundamentals", 20), ("FMP cache", 0), ("Price history", 780), ("Scoring", 80),
                 ("News", 1100), ("Market structure", 180), ("Snapshot", 30)])
     state.stage(1, "Fundamentals", "")
     return state
@@ -244,7 +244,8 @@ def test_scoring_stops_before_news_join_and_snapshot_follows_normally():
     state.stage_begin("News", "")
     state.stage(2, "Scoring", "")
     progress.finish_stage("Scoring")
-    assert _statuses(state)[2:4] == [("Scoring", "done"), ("News", "running")]
+    assert dict(_statuses(state))["Scoring"] == "done"
+    assert dict(_statuses(state))["News"] == "running"
     state.stage_end("News", False)
     state.stage(3, "Snapshot", "")
     assert _statuses(state)[-2:] == [("Market structure", "skipped"), ("Snapshot", "running")]
@@ -259,8 +260,9 @@ def test_cached_news_and_late_top_up_do_not_reopen_finished_stage():
     state.finish_stage("Scoring")
     state.track_start(1, "News", 5, "tickers")
     assert state.trackers[1]["label"] == "News top-up"
-    assert state.steps[3]["status"] == "done"
-    assert state.steps[3]["cached"]
+    news = next(s for s in state.steps if s["key"] == "News")
+    assert news["status"] == "done"
+    assert news["cached"]
 
 
 def test_stale_caches_survive_log_rotation_and_appear_on_exit(capsys):
@@ -281,9 +283,10 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
 
     state = _fetch_state()
     state.stage_begin("News", "")
+    state.stage_begin("FMP cache", "checking")
     state.stage(2, "Price history", "")
     state.stage_begin("Market structure", "")
-    for tid, label in enumerate(("News", "Price history", "Analyst ratings")):
+    for tid, label in enumerate(("News", "Price history", "Analyst ratings", "FMP cache")):
         state.track_start(tid, label, 50, "symbols")
         state.track_update(tid, 3, "note" * 50)
     state.add_record(logging.ERROR, "price cache is STALE — newest bar is 173 days before asof")
@@ -295,9 +298,9 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
             for width, height in ((140, 40), (80, 24)):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause(0.35)
-                assert "3 active" in str(app.query_one("#overall-text").render())
+                assert "4 active" in str(app.query_one("#overall-text").render())
                 assert not app.query_one("#spark-box").display
-                assert len(app.query(".tracker")) == 3
+                assert len(app.query(".tracker")) == 4
                 assert app.query_one("#bars").max_scroll_y == 0
                 assert app.query_one("#log").content_size.height >= 2
                 assert "prices 173d" in str(app.query_one("#health").render())
@@ -305,6 +308,7 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
             assert app._warn_only
             state.track_end(1, "prices", False)
             state.track_end(2, "ratings", False)
+            state.track_end(3, "FMP cache", False)
             await pilot.resize_terminal(140, 40)
             await pilot.pause(0.35)
             assert app.query_one("#spark-box").display
@@ -312,3 +316,61 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
         app._poll()  # a queued tick after shutdown must not query unmounted widgets
 
     asyncio.run(go())
+
+
+def test_fmp_status_and_decision_view_are_visible(monkeypatch, capsys):
+    import threading
+
+    from portfolio import outcome_tracker as ot
+
+    state = rd.RunState()
+    progress.set_sink(state)
+    monkeypatch.setattr(ot, "_append_row", lambda row: None)
+    monkeypatch.setattr(ot, "_append_journal_row", lambda row: None)
+    progress.stage("FMP cache", "checking")
+    progress.stage_result("FMP cache", "2 updated · 3 deferred", warning=True)
+    progress.stage("Price history", "prices")
+    ot.record_decision_candidate(
+        "AAA",
+        "SKIP",
+        False,
+        True,
+        skip_reason="risk limit",
+        sentiment_result="HOLD",
+        sentiment_confidence=78,
+    )
+    ot.record_decision_holding(
+        "BBB", "REVIEW", "EXIT", "REVIEW", False, primary_exit_driver="weak trend"
+    )
+
+    async def go():
+        app = rd._build_app(state, lambda: None, "Dashboard", "demo")
+        app.worker = threading.current_thread()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.3)
+            assert "3 deferred" in str(app.query_one("#fmp-status").render())
+            await pilot.press("d")
+            log = app.query_one("#log")
+            text = " ".join(line.text for line in log.lines)
+            assert "AAA" in text and "risk limit" in text and "78%" in text
+            assert "EXIT → REVIEW" in text and "weak trend" in text and "Price history" not in text
+            await pilot.press("d")
+            assert "Price history" in " ".join(line.text for line in log.lines)
+
+    asyncio.run(go())
+    rd._print_summary(state, "Dashboard")
+    assert "3 deferred" in capsys.readouterr().out
+
+
+
+
+
+def test_fmp_overlaps_prices_but_must_finish_before_scoring(monkeypatch):
+    monkeypatch.setattr(rd.time, "monotonic", lambda: 100.0)
+    state = _fetch_state()
+    state.stage_begin("News", "")
+    state.stage_begin("FMP cache", "")
+    state.stage(2, "Price history", "")
+    state.track_start(1, "FMP cache", 2000, "checks")
+    state.track_update(1, 10, None)
+    assert rd._remaining(state.steps, state.trackers, 110) == 1990 + 80 + 30

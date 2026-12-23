@@ -47,6 +47,7 @@ def _clock(seconds: float) -> str:
 # page or news top-up has its own progress row, not the ETA of its parent.
 _STAGE_COUNTERS = {
     "Fundamentals": "Fundamentals",
+    "FMP cache": "FMP cache",
     "Price history": "Price history",
     "News": "News",
     "Analyst ratings": "Market structure",
@@ -95,8 +96,9 @@ def _remaining(
         return sum(left.values())
     # News overlaps the whole fetch. Ratings start once fundamentals have
     # supplied symbols. All three paths join before Snapshot and trading.
-    prices = left.pop("Price history", 0) + left.pop("Scoring", 0)
-    symbols = left.pop("Fundamentals", 0) + max(prices, left.pop("Market structure", 0))
+    prices = max(left.pop("Price history", 0), left.pop("FMP cache", 0))
+    scoring = prices + left.pop("Scoring", 0)
+    symbols = left.pop("Fundamentals", 0) + max(scoring, left.pop("Market structure", 0))
     top_up = next((t for t in trackers.values() if t["label"] == "News top-up"), None)
     if top_up:
         seconds = _counter_eta(top_up, now)
@@ -153,13 +155,14 @@ class RunState:
                 for step in self.steps:
                     if step["key"] == "News" and step["status"] == "running":
                         step["cached"] = True
-            if level >= logging.ERROR:
-                # Retain the three existing cache diagnostics beyond log rotation.
+            if level >= logging.WARNING:
+                # Retain mixed-cache warnings as well as full-cache errors.
                 match = re.search(r"\b(price|dividend|statement) cache is STALE\b", text)
                 if match:
                     name = _CACHE_NAMES[match[1]]
                     age = re.search(r"\b(\d+) days\b", text[match.end() :])
                     self.stale[name] = f"{name} {age[1]}d" if age else name
+            if level >= logging.ERROR:
                 self.errors += 1
                 self.problems.append((level, text))
             elif level >= logging.WARNING:
@@ -240,6 +243,33 @@ class RunState:
         self.add_record(
             _OK, f"━━ {position} · {title}" + (f"  —  {detail}" if detail else ""), "stage"
         )
+
+    def stage_result(self, title: str, message: str, warning: bool) -> None:
+        with self.lock:
+            for step in self.steps:
+                if step["key"] == title and step["status"] == "running":
+                    step.update(result=message, warning=warning, detail=message)
+                    return
+
+    def decision(self, row: dict) -> None:
+        action = row["final_action"]
+        raw = row.get("raw_signal")
+        label = f"{raw} → {action}" if raw and raw != action else action
+        fields = [f"{row['symbol']:<6} {label}", row["record_type"]]
+        if row.get("current_value_metric") is not None:
+            fields.append(f"score {row['current_value_metric']:.3f}")
+        if row.get("sentiment_result"):
+            conf = row.get("sentiment_confidence")
+            pct = f" {conf:.0f}%" if conf is not None else ""
+            fields.append(f"sentiment {row['sentiment_result']}{pct}")
+        reason = (
+            row.get("risk_check_fail_reason")
+            or row.get("skip_reason")
+            or row.get("primary_exit_driver")
+        )
+        if reason:
+            fields.append(" ".join(str(reason).split()))
+        self.add_record(logging.INFO, "  ·  ".join(fields), f"decision:{action}")
 
     def finish_stage(self, title: str) -> None:
         with self.lock:
@@ -564,7 +594,10 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         #now { height: 12; border: round $primary; padding: 0 1; }
         #idle { color: $text-muted; padding: 1 0; }
         .tracker { height: 3; }
+        .dense .tracker { height: 2; }
+        .dense .tracker ProgressBar { display: none; }
         .t-title, .t-detail, #spark-label { height: 1; width: 100%; text-overflow: ellipsis; }
+        #fmp-status { height: 1; padding: 0 2; }
         #health { height: 1; background: #522536; color: #ffced6; padding: 0 2; text-style: bold; }
         .compact #tiles { height: 1; }
         .compact .tile { border: none; }
@@ -590,6 +623,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             Binding("q", "abort", "Abort run"),
             Binding("ctrl+c", "abort", "Abort run", show=False, priority=True),
             Binding("w", "toggle_filter", "Warnings only"),
+            Binding("d", "toggle_decisions", "Decisions"),
             Binding("f", "toggle_follow", "Follow log"),
         ]
 
@@ -598,6 +632,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             self._rows: dict[int, TrackerRow] = {}
             self._last_seq = 0
             self._warn_only = False
+            self._decisions_only = False
             self._abort_presses = 0
             self._abort_at = 0.0
             self._tick = 0
@@ -620,6 +655,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     gradient=gradient,
                 )
             yield Static(id="health")
+            yield Static(id="fmp-status")
             with Horizontal(id="body"):
                 # The plan gets the full height so every step is always visible.
                 yield VerticalScroll(Static(id="pipeline-text"), id="pipeline")
@@ -684,6 +720,12 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             health.display = bool(stale)
             if stale:
                 health.update(f"STALE INPUTS   {stale}")
+            fmp = next((s for s in stages if s["key"] == "FMP cache" and s.get("result")), None)
+            status = self.query_one("#fmp-status", Static)
+            status.display = fmp is not None
+            if fmp:
+                style = "bold #e0af68" if fmp["warning"] else "#7aa2f7"
+                status.update(Text(f"FMP   {fmp['result']}", style=style))
             self._render_top(now, idle)
             self._render_trackers(trackers, now)
             self._render_pipeline(stages, now)
@@ -736,8 +778,9 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     if s["detail"]:
                         text.append(f"     {s['detail']}\n", "dim")
                 elif status == "done":
-                    text.append("✔ ", "#9ece6a")
-                    text.append(f"{i:>2} {s['title']}", "#9ece6a")
+                    style = "#e0af68" if s.get("warning") else "#9ece6a"
+                    text.append("▲ " if s.get("warning") else "✔ ", style)
+                    text.append(f"{i:>2} {s['title']}", style)
                     took = "cached" if s.get("cached") else _clock(s["end"] - s["start"])
                     text.append(f"  {took}\n", "dim")
                 elif status == "failed":
@@ -822,7 +865,13 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             solo = next(iter(trackers)) if len(trackers) == 1 else None
             show_spark = solo is not None and self.size.height >= 30
             self.query_one("#spark-box").display = show_spark
-            panel.styles.height = 10 if show_spark else min(12, 2 + 3 * max(1, len(trackers)))
+            # Keep the log readable on short terminals even with four concurrent counters.
+            compact = len(trackers) >= 4 and self.size.height < 30
+            panel.set_class(compact, "dense")
+            row_height = 2 if compact else 3
+            panel.styles.height = (
+                10 if show_spark else min(14, 2 + row_height * max(1, len(trackers)))
+            )
             if solo != self._spark_tid:
                 self._spark_tid = solo
                 self._spark = collections.deque([0.0] * 60, maxlen=60)
@@ -862,6 +911,18 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 glyph, style = level_style[logging.CRITICAL]
             line = Text()
             line.append(time.strftime("%H:%M:%S", time.localtime(created)) + " ", "dim")
+            if source.startswith("decision:"):
+                action = source.partition(":")[2]
+                color = {
+                    "BUY": "#9ece6a",
+                    "EXIT": "#f7768e",
+                    "SKIP": "#e0af68",
+                    "REVIEW": "#bb9af7",
+                }.get(action, "#7aa2f7")
+                heading, _, detail = message.partition("  ·  ")
+                line.append(heading, f"bold {color}")
+                line.append("  ·  " + detail)
+                return line
             if glyph:
                 line.append(glyph + " ", style)
             line.append(message, style if level >= _OK or level == logging.DEBUG else "")
@@ -875,6 +936,8 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             self._last_seq = fresh[-1][0]
             log = self.query_one("#log", RichLog)
             for rec in fresh:
+                if self._decisions_only and not rec[4].startswith("decision:"):
+                    continue
                 if self._warn_only and rec[1] < logging.WARNING:
                     continue
                 log.write(self._format(rec), expand=True)
@@ -894,15 +957,27 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         # -- keys ------------------------------------------------------------
         def action_toggle_filter(self) -> None:
             self._warn_only = not self._warn_only
+            self._decisions_only = False
+            self._redraw_log()
+
+        def action_toggle_decisions(self) -> None:
+            self._decisions_only = not self._decisions_only
+            self._warn_only = False
+            self._redraw_log()
+
+        def _redraw_log(self) -> None:
             log = self.query_one("#log", RichLog)
             log.clear()
             with state.lock:
                 records = list(state.records)
-            for rec in records:
-                if self._warn_only and rec[1] < logging.WARNING:
-                    continue
-                log.write(self._format(rec), expand=True)
-            log.border_title = "LOG — warnings and errors only" if self._warn_only else "LOG"
+            self._render_log(records)
+            log.border_title = (
+                "DECISIONS · signals, not fills"
+                if self._decisions_only
+                else "LOG — warnings and errors only"
+                if self._warn_only
+                else "LOG"
+            )
 
         def action_toggle_follow(self) -> None:
             log = self.query_one("#log", RichLog)
@@ -986,7 +1061,7 @@ def _print_summary(state: RunState, title: str) -> None:
             else:
                 took = _clock((s["end"] or time.monotonic()) - s["start"])
             table.add_row(
-                marks.get(s["status"], ""),
+                "[yellow]▲[/]" if s.get("warning") else marks.get(s["status"], ""),
                 str(i),
                 escape(s["title"])
                 + (

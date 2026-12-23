@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.progress import decision as publish_decision
 from portfolio.exit_analysis import _safe_float as _sf
 
 logger = logging.getLogger(__name__)
@@ -379,6 +380,7 @@ def record_decision_holding(
 
     _append_row(row)
     _append_journal_row(row)
+    publish_decision(row)
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +457,7 @@ def record_decision_candidate(
 
     _append_row(row)
     _append_journal_row(row)
+    publish_decision(row)
 
 
 # ---------------------------------------------------------------------------

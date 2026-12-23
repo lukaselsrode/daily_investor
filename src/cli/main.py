@@ -107,7 +107,10 @@ def _cmd_fetch_data(rest: list[str]) -> None:
             "usage: daily-investor fetch-data [--skip-fetch-news] [--skip-account-data]\n\n"
             "Fetch valuations, dividends, holdings, fundamentals, news, and a "
             "scored snapshot. Places no trades. --skip-account-data preserves "
-            "existing dividends/holdings and avoids local Robinhood login."
+            "existing dividends/holdings and avoids local Robinhood login.\n"
+            "With FMP_KEY, stale FMP inputs are refreshed automatically. "
+            "FMP_AUTO_REFRESH=0 disables this; FMP_AUTO_MAX_CALLS and "
+            "FMP_AUTO_MAX_SECONDS limit each batch."
         )
         return
     from cli.commands import cmd_fetch_data
@@ -118,7 +121,15 @@ def _cmd_fetch_data(rest: list[str]) -> None:
 def _cmd_run(rest: list[str]) -> None:
     from cli.commands import cmd_run
 
-    cmd_run(skip_data="--skip-data" in rest, op_mode=_flag_value(rest, "--op-mode"))
+    # Don't turn an interactive trading run into a deep maintenance pass.
+    # Explicit operator limits win; never leak this default to a later fetch.
+    supplied = "FMP_AUTO_MAX_SECONDS" in os.environ
+    os.environ.setdefault("FMP_AUTO_MAX_SECONDS", "120")
+    try:
+        cmd_run(skip_data="--skip-data" in rest, op_mode=_flag_value(rest, "--op-mode"))
+    finally:
+        if not supplied:
+            os.environ.pop("FMP_AUTO_MAX_SECONDS", None)
 
 
 def _cmd_backtest(rest: list[str]) -> None:
@@ -456,6 +467,9 @@ OPTIONS (run)
   --op-mode safe|automated|no-sentiment
 
 OPTIONS (run / fetch-data)
+  FMP_AUTO_REFRESH=0       Disable automatic stale FMP checks (requires FMP_KEY).
+  FMP_AUTO_MAX_CALLS       Limit checks per refresh (default 2400; respects FMP_DAILY_CAP).
+  FMP_AUTO_MAX_SECONDS     Stop starting checks after 120s (run) or 1500s (fetch-data).
   --skip-fetch-news        Refresh all other data but reuse the latest cached news
                            scrape (skips the slowest stage; any age). NEWS_FORCE_REFETCH=1 overrides
                            the default 8h news-freshness reuse window.

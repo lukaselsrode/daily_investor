@@ -20,7 +20,8 @@ RB_CREDS=your_robinhood_password
 RB_MFA_SECRET=your_totp_secret        # optional — skips interactive MFA prompt
 RB_DEPOSIT_BANK=TOTAL CHECKING        # optional — linked-bank nickname for weekly deposits (default: first linked)
 ANTHROPIC_API_KEY=your_anthropic_key  # required for sentiment + LLM tune review
-FMP_KEY=your_fmp_key                  # optional — enables FMP backfills / survivorship-free cache refresh
+FMP_KEY=your_fmp_key                  # optional — enables automatic FMP maintenance and manual backfills
+# SENTIMENT_MODEL=claude-opus-5-6     # optional override of cfg/config.yaml
 EOF
 
 # 3. Verify setup — fetch data and save first snapshot (no trades placed)
@@ -268,8 +269,26 @@ daily-investor fmp build-dead-universe
 daily-investor fmp validate-cache
 ```
 
-All backfill commands are cache-first and quota-aware. Reads inside backtests are cache-only; only
-these explicit `fmp backfill-*` commands spend FMP calls.
+### Automatic FMP maintenance
+
+With `FMP_KEY`, `make fetch-data` and fresh `make run` invocations check scored symbols
+before loading features. Prices are due after 10 days, dividend histories after 30 days
+(for payers or existing histories), and quarterly income, balance and cash-flow statements
+after 45 days. These are ages of **successful checks**, not the company's last filing
+or payment. Missing inputs are eligible too. Held symbols go first. This reuses the
+existing refresh; there is no separate schedule or notification.
+
+- Default: up to 2,400 checks per invocation, respecting `FMP_DAILY_CAP` and the client
+  throttle. Stop starting requests after 1,500 seconds on `fetch-data` or 120 seconds on
+  `run`; an in-flight request and local feature loading can take longer. Maintenance
+  runs alongside Yahoo prices unless `DAILY_INVESTOR_SERIAL=1`.
+- The dashboard shows the active symbol and dataset, then updated, deferred and failed
+  counts. Deferred checks resume on the next fresh run. Provider failures keep the
+  last good history; a partial batch does **not** clear stale-input safeguards.
+- `FMP_AUTO_REFRESH=0 make fetch-data` uses local FMP files only. To tune one batch:
+  `FMP_AUTO_MAX_CALLS=200 FMP_AUTO_MAX_SECONDS=180 make fetch-data`.
+- Cached runs (`SKIP_DATA=1`) and backtest reads do not launch maintenance. Use the
+  explicit quota-aware backfill commands above for deep history and delisted symbols.
 
 ---
 
@@ -297,7 +316,8 @@ make run SKIP_NEWS=1                        # Refresh data but reuse cached news
 # Parallel tasks (∥) have independent counters; the ETA counts overlapping time once.
 # Stale price, dividend and filing warnings stay visible through the exit summary.
 # Whatever a command prints (a backtest report, a tune diff) is printed again on exit.
-# Keys: q (twice) abort · w warnings only · f pause/follow the log.
+# Keys: q (twice) abort · w warnings · d decisions only · f pause/follow the log.
+# Decisions show recorded signals, changes, scores, sentiment and reasons — not broker fills.
 DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line output with inline progress bars
 DAILY_INVESTOR_PLAIN=1 make run             # Plain line output — no bars or colour (automatic when piped or under cron)
 DAILY_INVESTOR_LOG_LEVEL=DEBUG make run     # Also show per-symbol detail (classification overrides, benchmark changes)

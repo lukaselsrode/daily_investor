@@ -238,6 +238,23 @@ def background_stage(title: str, detail: str = "") -> Iterator[None]:
             done(f"{title} finished in {took} (ran in parallel)")
 
 
+def stage_result(title: str, message: str, *, warning: bool = False) -> None:
+    """Persist an outcome after its progress bar disappears."""
+    sink = _sink
+    if sink is not None and hasattr(sink, "stage_result"):
+        sink.stage_result(title, message, warning)
+
+
+def decision(row: dict) -> None:
+    """Mirror a recorded decision; the dashboard never determines the action."""
+    sink = _sink
+    if sink is not None and hasattr(sink, "decision"):
+        try:
+            sink.decision(row)
+        except Exception:
+            pass  # an optional display must not interfere with the ledger
+
+
 def finish_stage(title: str) -> None:
     """Stop the foreground timer before waiting for parallel work, if displayed."""
     sink = _sink

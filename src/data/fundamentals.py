@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Event
 
 import numpy as np
 import pandas as pd
@@ -969,6 +970,46 @@ def _warm_feature_caches(symbols: list[str], asof: datetime.date) -> tuple:
     return volume_cache, statement_cache
 
 
+def _prepare_feature_inputs(symbols, fundamentals, asof, held):
+    """Refresh before warming; never score an in-memory copy from before a top-up."""
+    from core import progress
+    from data.fmp_refresh import maintain
+
+    payers = {s for s in symbols if safe_float(fundamentals[s].get("dividend_yield"), 0) > 0}
+    cancel = Event()
+    detail = f"{len(symbols):,} names · prices, dividends, filings"
+    if serial_mode():
+        progress.stage("FMP cache", detail)
+        maintain(symbols, asof, payers, held, cancel)
+        _enrich_with_momentum(symbols, fundamentals)
+        return None, None
+
+    started = Event()
+
+    def prepare():
+        with progress.background_stage("FMP cache", detail):
+            started.set()
+            maintain(symbols, asof, payers, held, cancel)
+            if cancel.is_set():
+                return None, None
+            with progress.track(None, "Loading FMP features"):
+                return _warm_feature_caches(symbols, asof)
+
+    task = BackgroundTask(prepare, "fmp-cache-warm")
+    try:
+        # Register the parallel step before the main thread advances past it.
+        started.wait(timeout=2)
+        _enrich_with_momentum(symbols, fundamentals)
+        progress.finish_stage("Price history")
+        try:
+            return task.result()
+        except Exception as exc:
+            logger.warning("FMP cache warm-up failed (loading inline): %s", type(exc).__name__)
+            return None, None
+    finally:
+        cancel.set()
+
+
 def get_fundamentals_df(
     tickers: list[str],
     force_refresh: bool,
@@ -1031,12 +1072,9 @@ def get_fundamentals_df(
     _enrich_with_quotes(list(fundamentals.keys()), fundamentals)
     momentum_symbols = _momentum_universe(fundamentals)
     asof = datetime.date.today()
-    warm_task: BackgroundTask[tuple] | None = None
-    if momentum_symbols and not serial_mode():
-        warm_task = BackgroundTask(
-            lambda: _warm_feature_caches(momentum_symbols, asof), "fmp-cache-warm"
-        )
-    _enrich_with_momentum(momentum_symbols, fundamentals)
+    volume_cache, statement_cache = _prepare_feature_inputs(
+        momentum_symbols, fundamentals, asof, portfolio_symbols or set()
+    )
 
     r1m_have = sum(1 for s in momentum_symbols if fundamentals[s].get("return_1m") is not None)
     r1m_pct = r1m_have / max(len(momentum_symbols), 1) * 100
@@ -1071,14 +1109,6 @@ def get_fundamentals_df(
     # PIT dollar-volume features for quality/momentum scoring (peer-2). Cache-only
     # (never networks); a stale FMP cache degrades to share-ADV × price for the 21d
     # horizon and logs a coverage warning rather than blocking the daily run.
-    volume_cache = statement_cache = None
-    if warm_task is not None:
-        try:
-            volume_cache, statement_cache = warm_task.result()
-        except Exception as _warm_err:
-            # Fresh caches below: the feature functions load for themselves.
-            logger.warning("FMP cache warm-up failed (loading inline): %s", _warm_err)
-
     try:
         from data.volume_features import add_dollar_volume_features
 
@@ -1091,9 +1121,11 @@ def get_fundamentals_df(
     # Cache-only over data/fmp_cache_adj/; uncovered symbols stay NaN and score
     # neutral with quality_fallback_reason="no_fundamentals".
     try:
+        from data.fmp_refresh import mask_stale_dividends
         from data.fundamental_features import add_fundamental_features
 
         add_fundamental_features(df_raw, asof=asof, cache=statement_cache)
+        mask_stale_dividends(df_raw, asof)
     except Exception as _ff_err:
         logger.warning("fundamental features failed (non-fatal): %s", _ff_err)
 

@@ -25,13 +25,16 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
+import tempfile
 import time
 
 import pandas as pd
 import requests
 
 from core.logging import get_logger
+from core.paths import atomic_write_text
 
 logger = get_logger(__name__)
 
@@ -78,8 +81,7 @@ def _load_quota() -> dict:
 
 def _save_quota(q: dict) -> None:
     _ensure_dirs()
-    with open(_QUOTA_PATH, "w") as fh:
-        json.dump(q, fh)
+    atomic_write_text(_QUOTA_PATH, json.dumps(q))
 
 
 def calls_remaining() -> int | None:
@@ -115,6 +117,13 @@ def _read_meta(symbol: str) -> dict | None:
         return None
 
 
+def defer_auto_retry(key: str, until: datetime.date) -> None:
+    """Keep successful coverage dates intact; a later successful write clears the delay."""
+    meta = _read_meta(key) or {}
+    meta["auto_retry_after"] = until.isoformat()
+    atomic_write_text(_meta_path(key), json.dumps(meta))
+
+
 def _write_meta(
     symbol: str,
     status: str,
@@ -134,8 +143,7 @@ def _write_meta(
         # received, and the last bar lags only on weekends/holidays (clamping to it would
         # force a pointless refetch every weekend).
         rec["req_end"] = min(req_end, rec["fetched"])
-    with open(_meta_path(symbol), "w") as fh:
-        json.dump(rec, fh)
+    atomic_write_text(_meta_path(symbol), json.dumps(rec))
 
 
 def _cover_end(meta: dict) -> str | None:
@@ -199,11 +207,18 @@ def _get(url: str) -> tuple[int, object]:
             return resp.status_code, resp.json()
         except ValueError:
             return resp.status_code, resp.text
-    raise FMPNetworkError(f"{url.split('?')[0]}: {last_exc}")
+    # requests errors may include a URL containing the API credential.
+    raise FMPNetworkError(f"{url.split('?')[0]}: {type(last_exc).__name__}")
 
 
 def eod_prices(
-    symbol: str, start: str, end: str, allow_fetch: bool = False, adjusted: bool = True
+    symbol: str,
+    start: str,
+    end: str,
+    allow_fetch: bool = False,
+    adjusted: bool = True,
+    *,
+    refresh: bool = False,
 ) -> pd.DataFrame | None:
     """Daily EOD prices for `symbol` over [start, end], cache-first.
 
@@ -230,7 +245,7 @@ def eod_prices(
         # missing span. Old meta without req_start/req_end is treated as not-covering -> re-fetch.
         # _cover_end caps future-dated req_end at the fetch date so a stale cache tops up.
         fs, fe = (meta or {}).get("req_start"), _cover_end(meta or {})
-        if fs and fe and fs <= start and fe >= end:
+        if not refresh and fs and fe and fs <= start and fe >= end:
             df = pd.read_parquet(cached)
             return df.loc[(df.index >= start) & (df.index <= end)]
         if not allow_fetch:
@@ -243,7 +258,7 @@ def eod_prices(
             elif end <= fe and start < fs:  # only the head (deeper history) is missing
                 fetch_end = fs
 
-    if meta and meta.get("status") in ("premium", "empty", "error"):
+    if not refresh and meta and meta.get("status") in ("premium", "empty", "error"):
         return None  # known-bad — do not waste a call
 
     if not allow_fetch:
@@ -254,6 +269,10 @@ def eod_prices(
     _endpoint = "dividend-adjusted" if adjusted else "full"
     url = f"{_BASE}/historical-price-eod/{_endpoint}?symbol={symbol}&from={fetch_start}&to={fetch_end}&apikey={_api_key()}"
     status, payload = _get(url)
+    if refresh:
+        _check_refresh(status, payload, symbol)
+        if not payload and os.path.exists(cached):
+            return None
     if status == 402:
         _write_meta(symbol, "premium", "402 paywalled on current plan")
         return None
@@ -280,6 +299,28 @@ def eod_prices(
     # else: the /full endpoint already returns open/high/low/close/volume.
     keep = [c for c in ("open", "high", "low", "close", "volume") if c in df.columns]
     df = df[keep]
+    if refresh:
+        # Never replace a good bar with a malformed or out-of-range response.
+        if (
+            not {"open", "high", "low", "close", "volume"} <= set(df.columns)
+            or df.index.hasnans
+            or df.index.has_duplicates
+            or df.index.max() > end
+            or df.index.min() < fetch_start
+        ):
+            raise ValueError("invalid FMP price response")
+        df = df.apply(pd.to_numeric, errors="coerce")
+        if (
+            df.isna().any().any()
+            or df.abs().eq(float("inf")).any().any()
+            or df["close"].le(0).any()
+            or df["volume"].lt(0).any()
+        ):
+            raise ValueError("invalid FMP price values")
+        if (
+            datetime.date.fromisoformat(end) - datetime.date.fromisoformat(df.index.max())
+        ).days > 7:
+            return None
     # MERGE with the existing cache so the deep history PERSISTS. FMP serves a rolling
     # most-recent ~5000 bars, so a plain overwrite erodes the deep floor on every refresh.
     # Union old+new; new wins on overlapping dates (its dividend adjustments are current).
@@ -289,9 +330,17 @@ def eod_prices(
             df = pd.concat([prior, df])
             df = df[~df.index.duplicated(keep="last")].sort_index()
         except Exception:
-            pass
+            if refresh:
+                raise  # never truncate deep history to just a top-up
     _ensure_dirs()
-    df.to_parquet(cached)
+    with tempfile.NamedTemporaryFile(dir=_PRICE_DIR, suffix=".tmp", delete=False) as tmp:
+        tmp_name = tmp.name
+    try:
+        df.to_parquet(tmp_name)
+        os.replace(tmp_name, cached)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
     _write_meta(symbol, "ok", f"{len(df)} bars", req_start=cover_start, req_end=cover_end)
     return df.loc[(df.index >= start) & (df.index <= end)]
 
@@ -299,8 +348,50 @@ def eod_prices(
 _PERIOD_ENDPOINTS = {"income-statement", "balance-sheet-statement", "cash-flow-statement"}
 
 
+def _check_refresh(status: int, payload: object, symbol: str) -> None:
+    if status != 200:
+        raise FMPNetworkError(f"HTTP {status}")
+    if not isinstance(payload, list) or any(
+        not isinstance(row, dict) or row.get("symbol", symbol) != symbol for row in payload
+    ):
+        raise ValueError("invalid FMP response")
+
+
+def _merge_statement(path: str, kind: str, rows: list[dict]) -> list[dict]:
+    """Keep older periods outside the rolling window and separate same-day specials."""
+    fields = {
+        "income-statement": "netIncome",
+        "cash-flow-statement": "operatingCashFlow",
+        "balance-sheet-statement": "totalAssets",
+    }
+    for row in rows:
+        if not row.get("date"):
+            raise ValueError("missing statement date")
+        datetime.date.fromisoformat(row["date"])
+        if kind == "dividends":
+            if not math.isfinite(float(row.get("adjDividend", row.get("dividend")))):
+                raise ValueError("invalid dividend amount")
+        else:
+            datetime.date.fromisoformat(row["filingDate"])
+            if not math.isfinite(float(row[fields[kind]])):
+                raise ValueError("incomplete statement")
+    if os.path.exists(path):
+        with open(path) as fh:
+            previous = json.load(fh)
+        # Replace overlapping events by date as a group, not by amount (splits).
+        dates = {row["date"] for row in rows}
+        rows = rows + [r for r in previous if r["date"] not in dates]
+    return sorted(rows, key=lambda r: r["date"], reverse=True)
+
+
 def statement(
-    symbol: str, kind: str, period: str = "quarter", limit: int = 44, allow_fetch: bool = False
+    symbol: str,
+    kind: str,
+    period: str = "quarter",
+    limit: int = 44,
+    allow_fetch: bool = False,
+    *,
+    refresh: bool = False,
 ) -> pd.DataFrame | None:
     """Cached raw FMP statement for point-in-time fundamentals reconstruction.
 
@@ -313,7 +404,7 @@ def statement(
     """
     sdir = os.path.join(_STMT_DIR, kind)
     path = os.path.join(sdir, f"{_safe(symbol)}.json")
-    if os.path.exists(path):
+    if os.path.exists(path) and not (refresh and allow_fetch):
         try:
             with open(path) as fh:
                 return pd.DataFrame(json.load(fh))
@@ -322,7 +413,7 @@ def statement(
 
     mkey = f"{kind}:{symbol}"
     meta = _read_meta(mkey)
-    if meta and meta.get("status") in ("premium", "empty", "error"):
+    if not refresh and meta and meta.get("status") in ("premium", "empty", "error"):
         return None
     if not allow_fetch:
         return None
@@ -332,6 +423,12 @@ def statement(
     else:
         url = f"{_BASE}/{kind}?symbol={symbol}&limit={limit}&apikey={_api_key()}"
     status, payload = _get(url)
+    if refresh:
+        _check_refresh(status, payload, symbol)
+        if payload:
+            payload = _merge_statement(path, kind, payload)
+        elif os.path.exists(path):
+            return None
     if status == 402:
         _write_meta(mkey, "premium", "402 paywalled on current plan")
         return None
@@ -343,8 +440,7 @@ def statement(
         return None
 
     os.makedirs(sdir, exist_ok=True)
-    with open(path, "w") as fh:
-        json.dump(payload, fh)
+    atomic_write_text(path, json.dumps(payload, allow_nan=False))
     _write_meta(mkey, "ok", f"{len(payload)} periods")
     return pd.DataFrame(payload)
 
