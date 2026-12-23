@@ -6,6 +6,7 @@ and backtesting can use point-in-time fundamentals without depending on `researc
 (research stays read-only / offline-only). This thin re-export keeps existing research
 and test imports working. Import from `data.pit_fundamentals` in new code.
 """
+
 from __future__ import annotations
 
 from data.pit_fundamentals import (  # noqa: F401

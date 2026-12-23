@@ -19,6 +19,7 @@ Columns rewritten (when a joined snapshot row exists):
 `conditional_momentum_score` is a decision-time interaction feature with no snapshot
 column — left frozen.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -54,6 +55,7 @@ class _SnapshotJoiner:
 
     def __init__(self) -> None:
         from strategy.snapshots import list_snapshots
+
         by_date: dict[datetime.date, Path] = {}
         for d, p in list_snapshots():
             by_date[d] = p  # ascending → last intraday run wins
@@ -72,13 +74,22 @@ class _SnapshotJoiner:
     def frame(self, d: datetime.date) -> pd.DataFrame | None:
         if d not in self._frames:
             try:
-                cols = ["symbol", "value_metric", "value_score", "quality_score",
-                        "income_score", "momentum_score", "scoring_model_version"]
+                cols = [
+                    "symbol",
+                    "value_metric",
+                    "value_score",
+                    "quality_score",
+                    "income_score",
+                    "momentum_score",
+                    "scoring_model_version",
+                ]
                 df = pd.read_parquet(self._paths[d])
                 keep = [c for c in cols if c in df.columns]
                 df = df[keep].copy()
                 df["_rank_pct"] = pd.to_numeric(df["value_metric"], errors="coerce").rank(pct=True)
-                self._frames[d] = df.drop_duplicates(subset=["symbol"], keep="last").set_index("symbol")
+                self._frames[d] = df.drop_duplicates(subset=["symbol"], keep="last").set_index(
+                    "symbol"
+                )
             except Exception as exc:
                 logger.warning("migrate-outcomes: unreadable snapshot for %s: %s", d, exc)
                 self._frames[d] = None
@@ -167,8 +178,13 @@ def migrate_decision_outcomes(dry_run: bool = False) -> dict:
         return stats
     stats["backup"] = str(_backup(path))
     df.to_parquet(path, index=False)
-    logger.info("migrate-outcomes: %s — %d/%d rows rewritten (backup %s)",
-                path.name, stats["rewritten"], stats["rows"], stats["backup"])
+    logger.info(
+        "migrate-outcomes: %s — %d/%d rows rewritten (backup %s)",
+        path.name,
+        stats["rewritten"],
+        stats["rows"],
+        stats["backup"],
+    )
     return stats
 
 
@@ -214,18 +230,27 @@ def migrate_buy_context(dry_run: bool = False) -> dict:
         return stats
     stats["backup"] = str(_backup(path))
     df.to_csv(path, index=False)
-    logger.info("migrate-outcomes: %s — %d/%d rows rewritten (backup %s)",
-                path.name, stats["rewritten"], stats["rows"], stats["backup"])
+    logger.info(
+        "migrate-outcomes: %s — %d/%d rows rewritten (backup %s)",
+        path.name,
+        stats["rewritten"],
+        stats["rows"],
+        stats["backup"],
+    )
     return stats
 
 
 def cmd_migrate_outcomes(dry_run: bool = False) -> None:
     """CLI entry: migrate both ledgers, print a summary."""
-    for name, fn in (("decision_outcomes", migrate_decision_outcomes),
-                     ("buy_context", migrate_buy_context)):
+    for name, fn in (
+        ("decision_outcomes", migrate_decision_outcomes),
+        ("buy_context", migrate_buy_context),
+    ):
         stats = fn(dry_run=dry_run)
-        print(f"{name}: {stats['rewritten']}/{stats['rows']} rewritten, "
-              f"{stats['skipped_current']} already current, "
-              f"{stats['no_snapshot']} without a joinable snapshot"
-              + (f", backup: {stats['backup']}" if stats["backup"] else "")
-              + (" [DRY RUN]" if dry_run else ""))
+        print(
+            f"{name}: {stats['rewritten']}/{stats['rows']} rewritten, "
+            f"{stats['skipped_current']} already current, "
+            f"{stats['no_snapshot']} without a joinable snapshot"
+            + (f", backup: {stats['backup']}" if stats["backup"] else "")
+            + (" [DRY RUN]" if dry_run else "")
+        )

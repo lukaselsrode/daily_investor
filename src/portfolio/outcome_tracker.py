@@ -41,16 +41,16 @@ logger = logging.getLogger(__name__)
 
 _SCHEMA: list[str] = [
     # ── Identity + decision ──────────────────────────────────────────────────
-    "record_type",              # "holding" | "candidate"
-    "timestamp",                # ISO 8601 datetime (precise)
-    "decision_date",            # YYYY-MM-DD
+    "record_type",  # "holding" | "candidate"
+    "timestamp",  # ISO 8601 datetime (precise)
+    "decision_date",  # YYYY-MM-DD
     "symbol",
     "company_name",
-    "sleeve",                   # "active" | "ETF/core" (holding only)
-    "decision_state",           # BUY/HOLD/WATCH/REVIEW/TRIM/HARVEST/EXIT/SKIP
-    "raw_signal",               # raw action before DAE adjustment
-    "final_action",             # action after DAE (same as decision_state for simple cases)
-    "executed_bool",            # was trade actually placed?
+    "sleeve",  # "active" | "ETF/core" (holding only)
+    "decision_state",  # BUY/HOLD/WATCH/REVIEW/TRIM/HARVEST/EXIT/SKIP
+    "raw_signal",  # raw action before DAE adjustment
+    "final_action",  # action after DAE (same as decision_state for simple cases)
+    "executed_bool",  # was trade actually placed?
     "order_id",
     # ── Price / P&L (holding) ────────────────────────────────────────────────
     "price",
@@ -78,7 +78,7 @@ _SCHEMA: list[str] = [
     "premature_exit_probability",
     "primary_exit_driver",
     "secondary_exit_driver",
-    "exit_reason_weights",      # JSON string
+    "exit_reason_weights",  # JSON string
     "rationale_text",
     # ── Context ──────────────────────────────────────────────────────────────
     "regime",
@@ -98,28 +98,28 @@ _SCHEMA: list[str] = [
     "proposed_allocation",
     "final_allocation",
     # ── Partial exit details (TRIM decisions) ───────────────────────────────
-    "trim_fraction",             # fraction of position sold (e.g. 0.33)
-    "quantity_sold",             # shares sold in a trim
-    "quantity_remaining",        # shares kept after trim
+    "trim_fraction",  # fraction of position sold (e.g. 0.33)
+    "quantity_sold",  # shares sold in a trim
+    "quantity_remaining",  # shares kept after trim
     # ── Cluster / regime context ─────────────────────────────────────────────
-    "cluster",                   # optional market cluster label (string)
+    "cluster",  # optional market cluster label (string)
     # ── Archetype classification ─────────────────────────────────────────────
-    "archetype",                 # classified archetype label at decision time
-    "archetype_confidence",      # float 0–1 confidence in the classification
-    "archetype_drivers",         # JSON string list of driver strings
-    "archetype_at_entry",        # archetype label captured at original buy
-    "archetype_at_exit",         # archetype label at the exit decision
-    "decision_source",           # "global_rule" | "archetype_rule" | "both" | ""
+    "archetype",  # classified archetype label at decision time
+    "archetype_confidence",  # float 0–1 confidence in the classification
+    "archetype_drivers",  # JSON string list of driver strings
+    "archetype_at_entry",  # archetype label captured at original buy
+    "archetype_at_exit",  # archetype label at the exit decision
+    "decision_source",  # "global_rule" | "archetype_rule" | "both" | ""
     # ── Cluster concentration metadata (populated when cluster cap is enforced) ──
     "cluster_id",
     "current_cluster_weight",
     "projected_cluster_weight",
     "cluster_limit",
-    "cluster_decision",          # "allowed" | "downsized" | "blocked" | ""
+    "cluster_decision",  # "allowed" | "downsized" | "blocked" | ""
     "cluster_block_reason",
     # ── Post-decision price path (backfilled later) ──────────────────────────
     "max_drawdown_after_decision",  # worst drawdown within 90d of decision
-    "max_runup_after_decision",     # best runup within 90d of decision
+    "max_runup_after_decision",  # best runup within 90d of decision
     # ── Outcomes (backfilled later) ──────────────────────────────────────────
     "future_7d_return",
     "future_30d_return",
@@ -127,16 +127,16 @@ _SCHEMA: list[str] = [
     "future_7d_vs_spy",
     "future_30d_vs_spy",
     "future_90d_vs_spy",
-    "outperformed_hold",        # True if stock outperformed SPY 30d
-    "premature_exit",           # True if EXIT → stock gained ≥2% after
-    "bad_hold",                 # True if HOLD → stock lost ≥5% while SPY flat/up
-    "good_trim",                # True if TRIM → stock declined or underperformed SPY
-    "good_exit",                # True if EXIT → stock declined and underperformed SPY
+    "outperformed_hold",  # True if stock outperformed SPY 30d
+    "premature_exit",  # True if EXIT → stock gained ≥2% after
+    "bad_hold",  # True if HOLD → stock lost ≥5% while SPY flat/up
+    "good_trim",  # True if TRIM → stock declined or underperformed SPY
+    "good_exit",  # True if EXIT → stock declined and underperformed SPY
 ]
 
 # Columns that hold SPY reference prices for VS-SPY computation
 _SPY_HORIZON_COLS = {
-    7:  ("future_7d_return",  "future_7d_vs_spy"),
+    7: ("future_7d_return", "future_7d_vs_spy"),
     30: ("future_30d_return", "future_30d_vs_spy"),
     90: ("future_90d_return", "future_90d_vs_spy"),
 }
@@ -165,9 +165,7 @@ def symbols_due_for_backfill(
         if return_col not in df.columns:
             continue
         elapsed = decision_dates.map(
-            lambda value, days=horizon: (
-                (as_of - value).days >= days if pd.notna(value) else False
-            )
+            lambda value, days=horizon: (as_of - value).days >= days if pd.notna(value) else False
         )
         due |= eligible & elapsed & df[return_col].isna()
 
@@ -175,9 +173,18 @@ def symbols_due_for_backfill(
 
 
 _JOURNAL_COLS = [
-    "timestamp", "decision_date", "symbol", "record_type", "decision_state",
-    "final_action", "executed_bool", "percent_change", "current_value_metric",
-    "holding_days", "regime", "rationale_text",
+    "timestamp",
+    "decision_date",
+    "symbol",
+    "record_type",
+    "decision_state",
+    "final_action",
+    "executed_bool",
+    "percent_change",
+    "current_value_metric",
+    "holding_days",
+    "regime",
+    "rationale_text",
 ]
 
 
@@ -185,9 +192,11 @@ _JOURNAL_COLS = [
 # Path helpers
 # ---------------------------------------------------------------------------
 
+
 def _data_dir() -> Path:
     try:
         from core.paths import DATA_DIR
+
         return DATA_DIR
     except Exception:
         return Path(__file__).parent.parent.parent / "data"
@@ -208,6 +217,7 @@ def _journal_path() -> Path:
 # ---------------------------------------------------------------------------
 # Load / save
 # ---------------------------------------------------------------------------
+
 
 def load_outcomes() -> pd.DataFrame:
     """Load all recorded decision outcomes. Returns empty DataFrame if none exist."""
@@ -236,6 +246,7 @@ def _save_outcomes(df: pd.DataFrame) -> None:
 
 def _sf(v) -> float | None:
     import math
+
     try:
         f = float(v)
         return None if math.isnan(f) else f
@@ -247,6 +258,7 @@ def _sf(v) -> float | None:
 # Record a holding decision
 # ---------------------------------------------------------------------------
 
+
 def record_decision_holding(
     symbol: str,
     decision_state: str,
@@ -254,122 +266,124 @@ def record_decision_holding(
     final_action: str,
     executed_bool: bool,
     *,
-    timestamp: str | None   = None,
+    timestamp: str | None = None,
     company_name: str | None = None,
-    sleeve: str | None       = None,
-    order_id: str | None     = None,
-    price: float | None      = None,
-    equity: float | None     = None,
+    sleeve: str | None = None,
+    order_id: str | None = None,
+    price: float | None = None,
+    equity: float | None = None,
     percent_change: float | None = None,
-    equity_change: float | None  = None,
-    holding_days: int | None     = None,
-    buy_date: str | None         = None,
-    entry_price: float | None    = None,
+    equity_change: float | None = None,
+    holding_days: int | None = None,
+    buy_date: str | None = None,
+    entry_price: float | None = None,
     current_value_metric: float | None = None,
-    score_at_buy: float | None   = None,
-    score_delta: float | None    = None,
-    value_score: float | None    = None,
-    quality_score: float | None  = None,
-    income_score: float | None   = None,
+    score_at_buy: float | None = None,
+    score_delta: float | None = None,
+    value_score: float | None = None,
+    quality_score: float | None = None,
+    income_score: float | None = None,
     momentum_score: float | None = None,
     conditional_momentum_score: float | None = None,
     rank_percentile: float | None = None,
-    rank_at_buy: float | None    = None,
-    rank_delta: float | None     = None,
-    thesis_intact_score: float | None       = None,
-    exit_confidence: str | None             = None,
+    rank_at_buy: float | None = None,
+    rank_delta: float | None = None,
+    thesis_intact_score: float | None = None,
+    exit_confidence: str | None = None,
     premature_exit_probability: float | None = None,
-    primary_exit_driver: str | None         = None,
-    secondary_exit_driver: str | None       = None,
-    exit_reason_weights: dict | None        = None,
-    rationale_text: str | None              = None,
-    regime: str | None     = None,
-    sector: str | None     = None,
-    industry: str | None   = None,
+    primary_exit_driver: str | None = None,
+    secondary_exit_driver: str | None = None,
+    exit_reason_weights: dict | None = None,
+    rationale_text: str | None = None,
+    regime: str | None = None,
+    sector: str | None = None,
+    industry: str | None = None,
     reliability_score: float | None = None,
-    yield_trap_flag: bool | None    = None,
-    trim_fraction: float | None     = None,
-    quantity_sold: float | None     = None,
+    yield_trap_flag: bool | None = None,
+    trim_fraction: float | None = None,
+    quantity_sold: float | None = None,
     quantity_remaining: float | None = None,
-    cluster: str | None             = None,
-    archetype: str | None           = None,
+    cluster: str | None = None,
+    archetype: str | None = None,
     archetype_confidence: float | None = None,
-    archetype_drivers: list | None  = None,
-    archetype_at_entry: str | None  = None,
-    archetype_at_exit: str | None   = None,
-    decision_source: str | None     = None,
-    cluster_id: str | None          = None,
+    archetype_drivers: list | None = None,
+    archetype_at_entry: str | None = None,
+    archetype_at_exit: str | None = None,
+    decision_source: str | None = None,
+    cluster_id: str | None = None,
     current_cluster_weight: float | None = None,
     projected_cluster_weight: float | None = None,
-    cluster_limit: float | None     = None,
-    cluster_decision: str | None    = None,
+    cluster_limit: float | None = None,
+    cluster_decision: str | None = None,
     cluster_block_reason: str | None = None,
 ) -> None:
     """Append one holding-evaluation record to decision_outcomes.parquet."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    ts  = timestamp or now.isoformat()
+    ts = timestamp or now.isoformat()
     date_str = now.strftime("%Y-%m-%d")
 
     row: dict = {col: None for col in _SCHEMA}
-    row.update({
-        "record_type":    "holding",
-        "timestamp":      ts,
-        "decision_date":  date_str,
-        "symbol":         symbol,
-        "company_name":   company_name,
-        "sleeve":         sleeve,
-        "decision_state": decision_state,
-        "raw_signal":     raw_signal,
-        "final_action":   final_action,
-        "executed_bool":  executed_bool,
-        "order_id":       order_id,
-        "price":          price,
-        "equity":         equity,
-        "percent_change": percent_change,
-        "equity_change":  equity_change,
-        "holding_days":   holding_days,
-        "buy_date":       buy_date,
-        "entry_price":    entry_price,
-        "current_value_metric":        current_value_metric,
-        "score_at_buy":                score_at_buy,
-        "score_delta":                 score_delta,
-        "value_score":                 value_score,
-        "quality_score":               quality_score,
-        "income_score":                income_score,
-        "momentum_score":              momentum_score,
-        "conditional_momentum_score":  conditional_momentum_score,
-        "rank_percentile":             rank_percentile,
-        "rank_at_buy":                 rank_at_buy,
-        "rank_delta":                  rank_delta,
-        "thesis_intact_score":         thesis_intact_score,
-        "exit_confidence":             exit_confidence,
-        "premature_exit_probability":  premature_exit_probability,
-        "primary_exit_driver":         primary_exit_driver,
-        "secondary_exit_driver":       secondary_exit_driver,
-        "exit_reason_weights":         json.dumps(exit_reason_weights) if exit_reason_weights else None,
-        "rationale_text":              rationale_text,
-        "regime":          regime,
-        "sector":          sector,
-        "industry":        industry,
-        "reliability_score": reliability_score,
-        "yield_trap_flag":   yield_trap_flag,
-        "trim_fraction":     trim_fraction,
-        "quantity_sold":     quantity_sold,
-        "quantity_remaining": quantity_remaining,
-        "cluster":           cluster,
-        "archetype":              archetype,
-        "archetype_confidence":   archetype_confidence,
-        "archetype_drivers":      json.dumps(archetype_drivers) if archetype_drivers else None,
-        "archetype_at_entry":     archetype_at_entry,
-        "archetype_at_exit":      archetype_at_exit,
-        "decision_source":        decision_source,
-        "cluster_id":               cluster_id,
-        "current_cluster_weight":   current_cluster_weight,
-        "projected_cluster_weight": projected_cluster_weight,
-        "cluster_limit":            cluster_limit,
-        "cluster_decision":         cluster_decision,
-        "cluster_block_reason":     cluster_block_reason,
-    })
+    row.update(
+        {
+            "record_type": "holding",
+            "timestamp": ts,
+            "decision_date": date_str,
+            "symbol": symbol,
+            "company_name": company_name,
+            "sleeve": sleeve,
+            "decision_state": decision_state,
+            "raw_signal": raw_signal,
+            "final_action": final_action,
+            "executed_bool": executed_bool,
+            "order_id": order_id,
+            "price": price,
+            "equity": equity,
+            "percent_change": percent_change,
+            "equity_change": equity_change,
+            "holding_days": holding_days,
+            "buy_date": buy_date,
+            "entry_price": entry_price,
+            "current_value_metric": current_value_metric,
+            "score_at_buy": score_at_buy,
+            "score_delta": score_delta,
+            "value_score": value_score,
+            "quality_score": quality_score,
+            "income_score": income_score,
+            "momentum_score": momentum_score,
+            "conditional_momentum_score": conditional_momentum_score,
+            "rank_percentile": rank_percentile,
+            "rank_at_buy": rank_at_buy,
+            "rank_delta": rank_delta,
+            "thesis_intact_score": thesis_intact_score,
+            "exit_confidence": exit_confidence,
+            "premature_exit_probability": premature_exit_probability,
+            "primary_exit_driver": primary_exit_driver,
+            "secondary_exit_driver": secondary_exit_driver,
+            "exit_reason_weights": json.dumps(exit_reason_weights) if exit_reason_weights else None,
+            "rationale_text": rationale_text,
+            "regime": regime,
+            "sector": sector,
+            "industry": industry,
+            "reliability_score": reliability_score,
+            "yield_trap_flag": yield_trap_flag,
+            "trim_fraction": trim_fraction,
+            "quantity_sold": quantity_sold,
+            "quantity_remaining": quantity_remaining,
+            "cluster": cluster,
+            "archetype": archetype,
+            "archetype_confidence": archetype_confidence,
+            "archetype_drivers": json.dumps(archetype_drivers) if archetype_drivers else None,
+            "archetype_at_entry": archetype_at_entry,
+            "archetype_at_exit": archetype_at_exit,
+            "decision_source": decision_source,
+            "cluster_id": cluster_id,
+            "current_cluster_weight": current_cluster_weight,
+            "projected_cluster_weight": projected_cluster_weight,
+            "cluster_limit": cluster_limit,
+            "cluster_decision": cluster_decision,
+            "cluster_block_reason": cluster_block_reason,
+        }
+    )
 
     _append_row(row)
     _append_journal_row(row)
@@ -379,28 +393,29 @@ def record_decision_holding(
 # Record a candidate decision
 # ---------------------------------------------------------------------------
 
+
 def record_decision_candidate(
     symbol: str,
     decision_state: str,
     selected_bool: bool,
     skipped_bool: bool,
     *,
-    timestamp: str | None     = None,
-    skip_reason: str | None   = None,
+    timestamp: str | None = None,
+    skip_reason: str | None = None,
     current_value_metric: float | None = None,
     value_score: float | None = None,
     quality_score: float | None = None,
-    income_score: float | None  = None,
+    income_score: float | None = None,
     momentum_score: float | None = None,
     rank_percentile: float | None = None,
-    candidate_rank: int | None   = None,
+    candidate_rank: int | None = None,
     sentiment_result: str | None = None,
     sentiment_confidence: float | None = None,
-    risk_check_passed: bool | None      = None,
-    risk_check_fail_reason: str | None  = None,
-    proposed_allocation: float | None   = None,
-    final_allocation: float | None      = None,
-    regime: str | None          = None,
+    risk_check_passed: bool | None = None,
+    risk_check_fail_reason: str | None = None,
+    proposed_allocation: float | None = None,
+    final_allocation: float | None = None,
+    regime: str | None = None,
     reliability_score: float | None = None,
     price: float | None = None,
 ) -> None:
@@ -410,39 +425,41 @@ def record_decision_candidate(
     backfill: fill_future_returns computes forward returns from row["price"],
     so candidates logged without it can never answer "was skipping right?"."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    ts  = timestamp or now.isoformat()
+    ts = timestamp or now.isoformat()
     date_str = now.strftime("%Y-%m-%d")
 
     row: dict = {col: None for col in _SCHEMA}
-    row.update({
-        "record_type":    "candidate",
-        "timestamp":      ts,
-        "decision_date":  date_str,
-        "symbol":         symbol,
-        "decision_state": decision_state,
-        "raw_signal":     decision_state,
-        "final_action":   decision_state,
-        "executed_bool":  selected_bool,
-        "price":          price,
-        "current_value_metric": current_value_metric,
-        "value_score":    value_score,
-        "quality_score":  quality_score,
-        "income_score":   income_score,
-        "momentum_score": momentum_score,
-        "rank_percentile": rank_percentile,
-        "regime":          regime,
-        "reliability_score": reliability_score,
-        "selected_bool":   selected_bool,
-        "skipped_bool":    skipped_bool,
-        "skip_reason":     skip_reason,
-        "candidate_rank":  candidate_rank,
-        "sentiment_result":         sentiment_result,
-        "sentiment_confidence":     sentiment_confidence,
-        "risk_check_passed":        risk_check_passed,
-        "risk_check_fail_reason":   risk_check_fail_reason,
-        "proposed_allocation":      proposed_allocation,
-        "final_allocation":         final_allocation,
-    })
+    row.update(
+        {
+            "record_type": "candidate",
+            "timestamp": ts,
+            "decision_date": date_str,
+            "symbol": symbol,
+            "decision_state": decision_state,
+            "raw_signal": decision_state,
+            "final_action": decision_state,
+            "executed_bool": selected_bool,
+            "price": price,
+            "current_value_metric": current_value_metric,
+            "value_score": value_score,
+            "quality_score": quality_score,
+            "income_score": income_score,
+            "momentum_score": momentum_score,
+            "rank_percentile": rank_percentile,
+            "regime": regime,
+            "reliability_score": reliability_score,
+            "selected_bool": selected_bool,
+            "skipped_bool": skipped_bool,
+            "skip_reason": skip_reason,
+            "candidate_rank": candidate_rank,
+            "sentiment_result": sentiment_result,
+            "sentiment_confidence": sentiment_confidence,
+            "risk_check_passed": risk_check_passed,
+            "risk_check_fail_reason": risk_check_fail_reason,
+            "proposed_allocation": proposed_allocation,
+            "final_allocation": final_allocation,
+        }
+    )
 
     _append_row(row)
     _append_journal_row(row)
@@ -452,10 +469,11 @@ def record_decision_candidate(
 # Append helpers
 # ---------------------------------------------------------------------------
 
+
 def _append_row(row: dict) -> None:
     existing = load_outcomes()
-    new_df   = pd.DataFrame([row], columns=_SCHEMA)
-    updated  = pd.concat([existing, new_df], ignore_index=True)
+    new_df = pd.DataFrame([row], columns=_SCHEMA)
+    updated = pd.concat([existing, new_df], ignore_index=True)
 
     # Dedup: drop identical (symbol, timestamp, decision_state) rows
     dedup_keys = ["symbol", "timestamp", "decision_state"]
@@ -485,6 +503,7 @@ def _append_journal_row(row: dict) -> None:
 # Fill future returns (backfill job)
 # ---------------------------------------------------------------------------
 
+
 def fill_future_returns(
     current_prices: dict[str, float],
     spy_current_price: float | None = None,
@@ -506,7 +525,7 @@ def fill_future_returns(
     if df.empty:
         return 0
 
-    today    = datetime.date.today()
+    today = datetime.date.today()
     n_updated = 0
 
     for idx, row in df.iterrows():
@@ -516,9 +535,9 @@ def fill_future_returns(
         except ValueError:
             continue
 
-        days_ago   = (today - decision_date).days
-        ticker     = str(row.get("symbol") or row.get("ticker", ""))
-        entry_px   = _sf(row.get("price") or row.get("price_at_decision"))
+        days_ago = (today - decision_date).days
+        ticker = str(row.get("symbol") or row.get("ticker", ""))
+        entry_px = _sf(row.get("price") or row.get("price_at_decision"))
         decision_state = str(row.get("decision_state", ""))
 
         if not ticker or entry_px is None or entry_px <= 0:
@@ -566,7 +585,9 @@ def fill_future_returns(
 
             # good_trim: TRIM decision, stock subsequently declined or underperformed
             if decision_state == "TRIM" and pd.isna(row.get("good_trim")):
-                df.at[idx, "good_trim"] = ret_30d < 0.0 or (spy_30d_vs is not None and spy_30d_vs < 0)
+                df.at[idx, "good_trim"] = ret_30d < 0.0 or (
+                    spy_30d_vs is not None and spy_30d_vs < 0
+                )
                 n_updated += 1
 
             # good_exit: EXIT decision, stock declined AND underperformed SPY
@@ -584,6 +605,7 @@ def fill_future_returns(
 # Calibration summary — research / diagnostics only
 # NEVER fed back into live scoring or factor weights.
 # ---------------------------------------------------------------------------
+
 
 def get_calibration_summary(df: pd.DataFrame | None = None) -> dict:
     """
@@ -606,9 +628,14 @@ def get_calibration_summary(df: pd.DataFrame | None = None) -> dict:
 
     if df.empty:
         return {
-            "premature_exit_rate": None, "trim_success_rate": None,
-            "harvest_regret_rate": None, "bad_hold_rate": None,
-            "n_exit": 0, "n_trim": 0, "n_harvest": 0, "n_hold": 0,
+            "premature_exit_rate": None,
+            "trim_success_rate": None,
+            "harvest_regret_rate": None,
+            "bad_hold_rate": None,
+            "n_exit": 0,
+            "n_trim": 0,
+            "n_harvest": 0,
+            "n_hold": 0,
         }
 
     def _rate(mask_state: str, bool_col: str, invert: bool = False) -> tuple[float | None, int]:
@@ -619,9 +646,9 @@ def get_calibration_summary(df: pd.DataFrame | None = None) -> dict:
         rate = float(resolved.astype(bool).mean())
         return (1.0 - rate if invert else rate), len(resolved)
 
-    premature_exit_rate, n_exit    = _rate("EXIT",    "premature_exit")
-    trim_success_rate,   n_trim    = _rate("TRIM",    "good_trim")
-    bad_hold_rate,       n_hold    = _rate("HOLD",    "bad_hold")
+    premature_exit_rate, n_exit = _rate("EXIT", "premature_exit")
+    trim_success_rate, n_trim = _rate("TRIM", "good_trim")
+    bad_hold_rate, n_hold = _rate("HOLD", "bad_hold")
 
     # Harvest regret: HARVEST exit + stock continued ≥10% (premature_exit proxy at higher bar)
     harvest_subset = df[df["decision_state"] == "HARVEST"]
@@ -634,13 +661,13 @@ def get_calibration_summary(df: pd.DataFrame | None = None) -> dict:
 
     return {
         "premature_exit_rate": premature_exit_rate,
-        "trim_success_rate":   trim_success_rate,
+        "trim_success_rate": trim_success_rate,
         "harvest_regret_rate": harvest_regret_rate,
-        "bad_hold_rate":       bad_hold_rate,
-        "n_exit":              n_exit,
-        "n_trim":              n_trim,
-        "n_harvest":           n_harvest,
-        "n_hold":              n_hold,
+        "bad_hold_rate": bad_hold_rate,
+        "n_exit": n_exit,
+        "n_trim": n_trim,
+        "n_harvest": n_harvest,
+        "n_hold": n_hold,
     }
 
 
@@ -676,9 +703,9 @@ def get_archetype_calibration_summary(df: pd.DataFrame | None = None) -> dict:
                 return None, 0
             return float(resolved.astype(bool).mean()), len(resolved)
 
-        trim_rate,  n_trim  = _rate("TRIM",    "good_trim")
-        exit_rate,  n_exit  = _rate("EXIT",    "premature_exit")
-        hold_rate,  n_hold  = _rate("HOLD",    "bad_hold")
+        trim_rate, n_trim = _rate("TRIM", "good_trim")
+        exit_rate, n_exit = _rate("EXIT", "premature_exit")
+        hold_rate, n_hold = _rate("HOLD", "bad_hold")
 
         h_sub = sub[sub["decision_state"] == "HARVEST"]
         if "future_30d_return" in h_sub.columns:
@@ -701,17 +728,17 @@ def get_archetype_calibration_summary(df: pd.DataFrame | None = None) -> dict:
                 avg_hold_days = round(float(hd_vals.mean()), 1)
 
         result[arch] = {
-            "trim_success_rate":   trim_rate,
+            "trim_success_rate": trim_rate,
             "premature_exit_rate": exit_rate,
-            "bad_hold_rate":       hold_rate,
+            "bad_hold_rate": hold_rate,
             "harvest_regret_rate": harvest_regret,
-            "avg_30d_return":      avg_return,
-            "avg_holding_days":    avg_hold_days,
-            "n_trim":              n_trim,
-            "n_exit":              n_exit,
-            "n_hold":              n_hold,
-            "n_harvest":           n_harvest,
-            "n_total":             len(sub),
+            "avg_30d_return": avg_return,
+            "avg_holding_days": avg_hold_days,
+            "n_trim": n_trim,
+            "n_exit": n_exit,
+            "n_hold": n_hold,
+            "n_harvest": n_harvest,
+            "n_total": len(sub),
         }
 
     return result

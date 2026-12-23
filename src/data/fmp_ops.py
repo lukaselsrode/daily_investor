@@ -5,6 +5,7 @@ These functions are the CLI-facing layer around data.fmp_client. They keep live
 network calls explicit (allow_fetch=True only), quota-aware, resumable, and safe
 for research workflows. Backtests continue to read the cache only.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -39,17 +40,19 @@ class FMPCacheStatus:
 
     def pretty(self) -> str:
         rem = "unknown" if self.calls_remaining is None else str(self.calls_remaining)
-        return "\n".join([
-            "FMP cache status",
-            f"  cache_dir:             {self.cache_dir}",
-            f"  FMP_KEY present:       {self.key_present}",
-            f"  calls remaining:       {rem}",
-            f"  price files:           {self.price_files}",
-            f"  statement files:       {self.statement_files}",
-            f"  negative meta files:   {self.negative_meta_files}",
-            f"  delisted roster rows:  {self.delisted_roster_rows}",
-            f"  dead universe rows:    {self.dead_universe_rows}",
-        ])
+        return "\n".join(
+            [
+                "FMP cache status",
+                f"  cache_dir:             {self.cache_dir}",
+                f"  FMP_KEY present:       {self.key_present}",
+                f"  calls remaining:       {rem}",
+                f"  price files:           {self.price_files}",
+                f"  statement files:       {self.statement_files}",
+                f"  negative meta files:   {self.negative_meta_files}",
+                f"  delisted roster rows:  {self.delisted_roster_rows}",
+                f"  dead universe rows:    {self.dead_universe_rows}",
+            ]
+        )
 
 
 @dataclass(frozen=True)
@@ -154,6 +157,7 @@ def load_symbol_list(source: str = "current", *, max_symbols: int | None = None)
     symbols: list[str] = []
     if source == "current":
         from data.cache import read_data_as_pd
+
         df = read_data_as_pd("agg_data")
         if df is None or "symbol" not in df.columns:
             raise RuntimeError("No agg_data CSV with a symbol column found; run fetch-data first.")
@@ -181,10 +185,11 @@ def backfill_prices(
     force: bool = False,
 ) -> FMPBackfillReport:
     """Backfill adjusted EOD prices for symbols, resuming through fmp_client's cache."""
+    from core.progress import tracked
     from data import fmp_client as fmp
 
     ok = skipped = failed = 0
-    for sym in symbols:
+    for sym in tracked(symbols, "FMP price backfill", unit="symbols"):
         # Range-aware skip: only skip when the cache ALREADY covers [start, end]. A plain
         # parquet-exists check would skip 2021-cached symbols on a 2006 deep-backfill request.
         if not force and fmp.covers(sym, start, end):
@@ -224,8 +229,10 @@ def backfill_statements(
 
     kinds = kinds or list(STATEMENT_KINDS)
     requested = len(symbols) * len(kinds)
+    from core.progress import tracked
+
     ok = skipped = failed = 0
-    for sym in symbols:
+    for sym in tracked(symbols, "FMP statement backfill", unit="symbols"):
         for kind in kinds:
             if not force and _statement_path(sym, kind).exists():
                 ok += 1
@@ -303,7 +310,9 @@ def build_dead_universe(
     else:
         roster = fmp.delisted_companies(allow_fetch=True)
     if roster is None or roster.empty or "symbol" not in roster.columns:
-        raise RuntimeError("No delisted roster available; run `daily-investor fmp backfill-delisted` first.")
+        raise RuntimeError(
+            "No delisted roster available; run `daily-investor fmp backfill-delisted` first."
+        )
 
     rows: list[dict] = []
     scanned = failed = skipped = 0
@@ -331,12 +340,16 @@ def build_dead_universe(
         if not np.isfinite(max_adv) or max_adv < min_adv:
             skipped += 1
             continue
-        rows.append({
-            "symbol": sym,
-            "first_date": str(px.index.min()),
-            "delist_date": str(rec.get("delistedDate") or rec.get("delisted_date") or px.index.max()),
-            "max_adv": max_adv,
-        })
+        rows.append(
+            {
+                "symbol": sym,
+                "first_date": str(px.index.min()),
+                "delist_date": str(
+                    rec.get("delistedDate") or rec.get("delisted_date") or px.index.max()
+                ),
+                "max_adv": max_adv,
+            }
+        )
 
     out = _cache_dir() / "dead_universe.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -42,6 +42,12 @@ def test_refresh_pass_persists(monkeypatch):
     dm = _patch_pipeline(monkeypatch, stored)
     # refresh=True path calls rb.build_holdings + enrichment; stub them out.
     monkeypatch.setattr(dm.rb, "build_holdings", lambda *a, **k: {})
+    # Stub the market-structure enrichment too: unstubbed it refreshed the stale
+    # AAPL/MSFT rows over the REAL network and rewrote data/market_structure.csv.
+    import data.market_structure as ms
+    monkeypatch.setattr(
+        ms, "load_market_structure_df", lambda *a, **k: pd.DataFrame(columns=["symbol"])
+    )
     out = dm.get_data(refresh=True)
     assert not out.empty
     assert len(stored) == 1 and stored[0][0] == "agg_data"

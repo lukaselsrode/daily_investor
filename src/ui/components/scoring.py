@@ -11,23 +11,40 @@ from ui.utils import data_date, fmt_bin_index, load_config_raw, load_latest_csv,
 
 _SCORE_COLS = ["value_metric", "value_score", "quality_score", "income_score", "momentum_score"]
 _PEER_RANK_COLS = [
-    "value_industry_rank", "value_sector_rank",
-    "quality_industry_rank", "quality_sector_rank",
-    "momentum_industry_rank", "momentum_sector_rank",
-    "income_industry_rank", "income_sector_rank",
+    "value_industry_rank",
+    "value_sector_rank",
+    "quality_industry_rank",
+    "quality_sector_rank",
+    "momentum_industry_rank",
+    "momentum_sector_rank",
+    "income_industry_rank",
+    "income_sector_rank",
 ]
 _PEER_FALLBACK_COLS = [
-    "value_fallback_reason", "quality_fallback_reason",
-    "momentum_fallback_reason", "income_fallback_reason",
+    "value_fallback_reason",
+    "quality_fallback_reason",
+    "momentum_fallback_reason",
+    "income_fallback_reason",
 ]
-_META_COLS  = ["symbol", "owned", "tradeable", "sector", "industry", "pe_ratio", "pb_ratio",
-               "dividend_yield", "volume", "current_price", "yield_trap_flag"]
-_FRIENDLY   = {
-    "value_metric":     "Composite Score",
-    "value_score":      "Value",
-    "quality_score":    "Quality",
-    "income_score":     "Income",
-    "momentum_score":   "Momentum",
+_META_COLS = [
+    "symbol",
+    "owned",
+    "tradeable",
+    "sector",
+    "industry",
+    "pe_ratio",
+    "pb_ratio",
+    "dividend_yield",
+    "volume",
+    "current_price",
+    "yield_trap_flag",
+]
+_FRIENDLY = {
+    "value_metric": "Composite Score",
+    "value_score": "Value",
+    "quality_score": "Quality",
+    "income_score": "Income",
+    "momentum_score": "Momentum",
 }
 
 
@@ -42,9 +59,9 @@ def render() -> None:
 
     cfg = load_config_raw()
     # Live entry gate (decoupled from metric_threshold, which anchors exits).
-    thresh = (cfg.get("candidate_selection", {}) or {}).get(
-        "entry_threshold_override"
-    ) or cfg.get("metric_threshold", 0.0)
+    thresh = (cfg.get("candidate_selection", {}) or {}).get("entry_threshold_override") or cfg.get(
+        "metric_threshold", 0.0
+    )
     thresh = float(thresh)
 
     # Cross-reference holdings CSV to tag owned symbols
@@ -55,7 +72,9 @@ def render() -> None:
     if "symbol" in df.columns:
         df["owned"] = df["symbol"].isin(owned_symbols)
 
-    st.caption(f"Source: agg_data {data_date('agg_data')} | {len(df)} symbols | live entry gate = {thresh} | owned: {len(owned_symbols)}")
+    st.caption(
+        f"Source: agg_data {data_date('agg_data')} | {len(df)} symbols | live entry gate = {thresh} | owned: {len(owned_symbols)}"
+    )
 
     # ---- Filters ----------------------------------------------------------
     with st.expander("Filters", expanded=True):
@@ -63,14 +82,18 @@ def render() -> None:
         with c1:
             sym_filter = st.text_input("Symbol search").upper().strip()
         with c2:
-            sectors = ["All"] + sorted(df["sector"].dropna().unique().tolist()) if "sector" in df.columns else ["All"]
+            sectors = (
+                ["All"] + sorted(df["sector"].dropna().unique().tolist())
+                if "sector" in df.columns
+                else ["All"]
+            )
             sector_filter = st.selectbox("Sector", sectors)
         with c3:
             min_metric = st.slider("Min composite score", -1.0, 2.0, float(thresh), 0.05)
         with c4:
             hide_yield_traps = st.checkbox("Hide yield traps", value=False)
-            candidates_only  = st.checkbox("Buy candidates only", value=False)
-            owned_only       = st.checkbox("Owned positions only", value=False)
+            candidates_only = st.checkbox("Buy candidates only", value=False)
+            owned_only = st.checkbox("Owned positions only", value=False)
             # peer-3 removed liquidity from the quality factor, so thin OTC/ADR
             # names with strong fundamentals rank high on RAW scores — but the
             # buy path drops them at the min_liquidity_volume pre-filter before
@@ -79,10 +102,14 @@ def render() -> None:
             tradeable_only = st.checkbox("Tradeable only (ADV gate)", value=True)
 
     from util import RISK_LIMITS
+
     _min_vol = float(RISK_LIMITS["min_liquidity_volume"])
     _min_dv = float(RISK_LIMITS.get("min_dollar_volume", 0.0))
-    _adv = pd.to_numeric(df.get("volume"), errors="coerce").fillna(0.0) \
-        if "volume" in df.columns else pd.Series(0.0, index=df.index)
+    _adv = (
+        pd.to_numeric(df.get("volume"), errors="coerce").fillna(0.0)
+        if "volume" in df.columns
+        else pd.Series(0.0, index=df.index)
+    )
     df["tradeable"] = _adv >= _min_vol
     if _min_dv > 0 and "dollar_vol_21d" in df.columns:
         _dv = pd.to_numeric(df["dollar_vol_21d"], errors="coerce").fillna(0.0)
@@ -119,7 +146,11 @@ def render() -> None:
     # ---- Score distribution -----------------------------------------------
     if "value_metric" in view.columns and len(view):
         st.subheader("Composite score distribution")
-        st.bar_chart(fmt_bin_index(view["value_metric"].dropna().value_counts(bins=20, sort=False).sort_index()))
+        st.bar_chart(
+            fmt_bin_index(
+                view["value_metric"].dropna().value_counts(bins=20, sort=False).sort_index()
+            )
+        )
 
     # ---- Main table -------------------------------------------------------
     peer_available = any(c in view.columns for c in _PEER_FALLBACK_COLS)
@@ -134,7 +165,11 @@ def render() -> None:
         format_func=lambda c: _FRIENDLY.get(c, c),
         index=0,
     )
-    view_sorted = view[display_cols].sort_values(sort_col, ascending=False) if sort_col in view.columns else view[display_cols]
+    view_sorted = (
+        view[display_cols].sort_values(sort_col, ascending=False)
+        if sort_col in view.columns
+        else view[display_cols]
+    )
     st.dataframe(view_sorted, width="stretch", height=400)
 
     # ---- Symbol drill-down ------------------------------------------------
@@ -171,9 +206,15 @@ def render() -> None:
                 if "yield_trap_flag" in r:
                     st.metric("yield_trap", "⚠️ YES" if r["yield_trap_flag"] else "✅ no")
                 if "buy_to_sell_ratio" in r:
-                    st.metric("buy_to_sell_ratio", r["buy_to_sell_ratio"] if pd.notna(r["buy_to_sell_ratio"]) else "—")
+                    st.metric(
+                        "buy_to_sell_ratio",
+                        r["buy_to_sell_ratio"] if pd.notna(r["buy_to_sell_ratio"]) else "—",
+                    )
                 if "current_price" in r:
-                    st.metric("current_price", f"${r['current_price']:.2f}" if pd.notna(r["current_price"]) else "—")
+                    st.metric(
+                        "current_price",
+                        f"${r['current_price']:.2f}" if pd.notna(r["current_price"]) else "—",
+                    )
                 if "owned" in r:
                     st.metric("owned", "✅ Yes" if r["owned"] else "No")
 
@@ -188,9 +229,25 @@ def render() -> None:
                     for col in ["equity", "percent_change", "equity_change", "average_buy_price"]:
                         if col in hr:
                             hr[col] = pd.to_numeric(hr[col], errors="coerce")
-                    hc1.metric("Equity", f"${float(hr['equity']):,.2f}" if pd.notna(hr.get("equity")) else "—")
-                    hc2.metric("Qty", f"{float(hr['quantity']):.4f}" if pd.notna(hr.get("quantity")) else "—")
-                    hc3.metric("Avg buy price", f"${float(hr['average_buy_price']):,.2f}" if pd.notna(hr.get("average_buy_price")) else "—")
-                    hc4.metric("% change", f"{float(hr['percent_change']):+.2f}%" if pd.notna(hr.get("percent_change")) else "—")
+                    hc1.metric(
+                        "Equity",
+                        f"${float(hr['equity']):,.2f}" if pd.notna(hr.get("equity")) else "—",
+                    )
+                    hc2.metric(
+                        "Qty",
+                        f"{float(hr['quantity']):.4f}" if pd.notna(hr.get("quantity")) else "—",
+                    )
+                    hc3.metric(
+                        "Avg buy price",
+                        f"${float(hr['average_buy_price']):,.2f}"
+                        if pd.notna(hr.get("average_buy_price"))
+                        else "—",
+                    )
+                    hc4.metric(
+                        "% change",
+                        f"{float(hr['percent_change']):+.2f}%"
+                        if pd.notna(hr.get("percent_change"))
+                        else "—",
+                    )
     else:
         st.info("No symbols match current filters.")

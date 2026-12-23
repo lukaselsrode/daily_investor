@@ -24,6 +24,7 @@ Design choices (v1, documented):
 - A causal trailing dollar-volume array is returned for cap-proxy position sizing (no look-ahead,
   unlike the static market_caps snapshot).
 """
+
 from __future__ import annotations
 
 import os
@@ -40,8 +41,11 @@ _PRICE_DIR = os.path.join(_CACHE_DIR, "prices")
 _DEAD_PARQUET = os.path.join(_CACHE_DIR, "dead_universe.parquet")
 
 _NEUTRAL_FUND_COLS = {
-    "value_metric": 0.0, "position_52w": np.nan, "return_1m": np.nan,
-    "baseline_score": 0.0, "market_cap": np.nan,
+    "value_metric": 0.0,
+    "position_52w": np.nan,
+    "return_1m": np.nan,
+    "baseline_score": 0.0,
+    "market_cap": np.nan,
 }
 # Fundamentals filled with the cross-sectional MEDIAN of the alive universe (see module
 # docstring): zero put dead names below the live min_quality_score buy gate, making them
@@ -68,13 +72,20 @@ def dead_universe() -> pd.DataFrame:
     """The pre-scanned liquid delisted names (symbol, first_date, delist_date, max_adv)."""
     if os.path.exists(_DEAD_PARQUET):
         return pd.read_parquet(_DEAD_PARQUET)
-    logger.warning("dead_universe.parquet missing — run the dead-universe scan; no dead names added")
+    logger.warning(
+        "dead_universe.parquet missing — run the dead-universe scan; no dead names added"
+    )
     return pd.DataFrame(columns=["symbol", "first_date", "delist_date", "max_adv"])
 
 
-def assemble(agg_df: pd.DataFrame, symbols: list[str], etf_list: list[str],
-             benchmark_symbol: str, n_days: int,
-             add_dead: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def assemble(
+    agg_df: pd.DataFrame,
+    symbols: list[str],
+    etf_list: list[str],
+    benchmark_symbol: str,
+    n_days: int,
+    add_dead: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Build survivorship-free (closes, extended_agg_df, dollar_volume, tradeable) from the FMP cache.
 
     closes:          date×symbol adjusted Close, dead names trailing-ffilled to final price.
@@ -111,7 +122,9 @@ def assemble(agg_df: pd.DataFrame, symbols: list[str], etf_list: list[str],
             sym = str(row["symbol"])
             if sym in have:
                 continue
-            if str(row["delist_date"]) <= start:   # delisted before the window starts → never tradeable here
+            if (
+                str(row["delist_date"]) <= start
+            ):  # delisted before the window starts → never tradeable here
                 continue
             s = _load_series(sym)
             if s is None or len(s) < 30:
@@ -128,22 +141,32 @@ def assemble(agg_df: pd.DataFrame, symbols: list[str], etf_list: list[str],
     # Trailing forward-fill ONLY for dead names (mark held positions at final price post-delisting).
     if dead_added:
         closes[dead_added] = closes[dead_added].ffill()
-    logger.info("Survivorship-free inputs: %d survivors+etfs, +%d liquid dead names",
-                len(want), len(dead_added))
+    logger.info(
+        "Survivorship-free inputs: %d survivors+etfs, +%d liquid dead names",
+        len(want),
+        len(dead_added),
+    )
 
     # Extend agg_df with rows for the dead names: median-neutral fundamentals (so the live
     # quality gate treats them as average, not auto-rejected) + momentum from prices.
     if dead_added:
         medians = {
             c: float(pd.to_numeric(agg_df.get(c), errors="coerce").median())
-            if c in agg_df.columns and np.isfinite(pd.to_numeric(agg_df.get(c), errors="coerce").median())
+            if c in agg_df.columns
+            and np.isfinite(pd.to_numeric(agg_df.get(c), errors="coerce").median())
             else 0.0
             for c in _MEDIAN_FUND_COLS
         }
         rows = []
         for sym in dead_added:
-            rec = {"symbol": sym, "volume": float(np.nanmax(vol_cols[sym].reindex(cal).values) or 0.0),
-                   "sector": "Unknown", "industry": "Unknown", **_NEUTRAL_FUND_COLS, **medians}
+            rec = {
+                "symbol": sym,
+                "volume": float(np.nanmax(vol_cols[sym].reindex(cal).values) or 0.0),
+                "sector": "Unknown",
+                "industry": "Unknown",
+                **_NEUTRAL_FUND_COLS,
+                **medians,
+            }
             rows.append(rec)
         dead_df = pd.DataFrame(rows)
         for c in agg_df.columns:

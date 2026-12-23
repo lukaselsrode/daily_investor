@@ -11,9 +11,63 @@ import sys
 # Ensure src/ is on path so both old and new modules are importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+# Tests must never append to the production log (2026-12-23: mock WARNING/ERROR
+# lines from the suite were indistinguishable from real run failures).
+os.environ.setdefault("DAILY_INVESTOR_LOG_FILE", os.devnull)
+
 import pytest
 
 from config.manager import ConfigManager
+
+
+@pytest.fixture(autouse=True)
+def isolate_portfolio_state(tmp_path, monkeypatch):
+    """Point every portfolio state file at a per-test tmp dir.
+
+    PortfolioManager and its trackers persist peaks, buy/sell history, weak
+    streaks, the position journal and the decision ledger under data/. A test
+    driving sell_cycle()/buy_cycle() with fake holdings would otherwise rewrite
+    the live stores — and the peak store is purged to the names currently held,
+    so one fake-holdings test would erase every real trailing-stop peak.
+    Tests that set their own paths still win: their monkeypatch runs later.
+    """
+    import importlib
+
+    state = tmp_path / "_portfolio_state"
+    state.mkdir()
+
+    from portfolio.manager import PortfolioManager
+    for attr, name in (
+        ("_PEAK_PRICES_CSV", "peak_prices.csv"),
+        ("_BUY_HISTORY_CSV", "buy_history.csv"),
+        ("_SELL_HISTORY_CSV", "sell_history.csv"),
+    ):
+        monkeypatch.setattr(PortfolioManager, attr, str(state / name), raising=False)
+
+    # Regime: no label cached from another test, no write to data/regime_last.json.
+    try:
+        _det = importlib.import_module("strategy.regimes.detector")
+        _det.reset_regime_cache()
+        monkeypatch.setattr(_det, "_regime_state_file", lambda: str(state / "regime_last.json"))
+    except Exception:
+        pass
+
+    for mod_name, attr, value in (
+        ("portfolio.progress_tracker", "_LAST_PROGRESS_CSV", str(state / "last_progress.csv")),
+        ("portfolio.thesis_confirm_tracker", "_WEAK_STREAK_CSV", str(state / "weak_streak.csv")),
+        ("portfolio.position_journal", "DATA_DIR", state),
+        ("portfolio.buy_context", "DATA_DIR", state),
+        ("portfolio.sleeve_tracker", "DATA_DIR", state),
+        ("portfolio.outcome_tracker", "DATA_DIR", state),
+        ("portfolio.decision_adjustment_engine", "DATA_DIR", state),
+    ):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        if hasattr(mod, attr):
+            monkeypatch.setattr(mod, attr, value)
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -143,31 +197,3 @@ def isolate_data_writers(tmp_path, monkeypatch):
     # Position-event journal + thesis weak-streak store.
     monkeypatch.setattr(pj, "_journal_path", lambda: tmp_path / "position_journal.csv")
     monkeypatch.setattr(tct, "_WEAK_STREAK_CSV", str(tmp_path / "weak_streak.csv"))
-
-
-@pytest.fixture(autouse=True)
-def pre_halt_trade_budget(request, monkeypatch):
-    """OPERATOR HALT (2026-08-18): cfg/config.yaml sets daily_trade_budget: 0 and
-    daily_budget_aplus_uncapped: false — live entries are stopped below the capital floor
-    (account $346.68 < $350; a_plus cohort 0-for-3, -$86 that week).
-
-    Mechanism tests across the suite exercise a TRADEABLE system and were written against the
-    pre-halt posture, so this fixture restores it for them at the source every consumer reads
-    (data.odte_config — daily_trade_budget() imports it at call time). Tests that pin the live
-    halt itself opt out with @pytest.mark.halt_posture; un-halting must update those tests, not
-    this fixture."""
-    if request.node.get_closest_marker("halt_posture"):
-        return
-    import data.odte_config as _oc
-    monkeypatch.setattr(_oc, "DAILY_TRADE_BUDGET", 2)
-    monkeypatch.setattr(_oc, "DAILY_BUDGET_APLUS_UNCAPPED", True)
-    # E0 RE-ARM (2026-08-21): cfg sets entry_family: e0_15min. Mechanism tests across the suite
-    # exercise the alignment confirmation chain and were written against it; restore it at the
-    # SOURCE every consumer imports from. E0 mechanism tests (test_odte_e0_entry.py) opt in by
-    # monkeypatching the family to e0_15min themselves; the arm itself is pinned by the
-    # halt_posture tests, which see the live value.
-    import data.odte_candidate_watch as _cw
-    import data.odte_entry_gate as _eg
-    monkeypatch.setattr(_oc, "ENTRY_FAMILY", "alignment")
-    monkeypatch.setattr(_cw, "ENTRY_FAMILY", "alignment")
-    monkeypatch.setattr(_eg, "ENTRY_FAMILY", "alignment")

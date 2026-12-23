@@ -15,16 +15,21 @@ import streamlit as st
 # Cached compute helpers
 # ---------------------------------------------------------------------------
 
+
 @st.cache_data(ttl=600)
 def _load_summary(horizon: int, ic_type: str) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
+
     return FactorResearchEngine().compute_conditional_ic(horizon_days=horizon, ic_type=ic_type)
 
 
 @st.cache_data(ttl=600)
 def _load_timeseries(horizon: int, ic_type: str) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
-    return FactorResearchEngine().compute_conditional_ic_timeseries(horizon_days=horizon, ic_type=ic_type)
+
+    return FactorResearchEngine().compute_conditional_ic_timeseries(
+        horizon_days=horizon, ic_type=ic_type
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -33,26 +38,26 @@ def _load_timeseries(horizon: int, ic_type: str) -> pd.DataFrame:
 
 _GROUP_COLOR: dict[str, str] = {
     "quality_conditioned": "#2ecc71",
-    "income_conditioned":  "#3498db",
-    "blended":             "#9b59b6",
-    "value_conditioned":   "#e67e22",
-    "baseline":            "#95a5a6",
+    "income_conditioned": "#3498db",
+    "blended": "#9b59b6",
+    "value_conditioned": "#e67e22",
+    "baseline": "#95a5a6",
 }
 
 _GROUP_LABEL: dict[str, str] = {
     "quality_conditioned": "Quality-Conditioned",
-    "income_conditioned":  "Income-Conditioned",
-    "blended":             "Blended",
-    "value_conditioned":   "Value-Conditioned (Exp.)",
-    "baseline":            "Baseline",
+    "income_conditioned": "Income-Conditioned",
+    "blended": "Blended",
+    "value_conditioned": "Value-Conditioned (Exp.)",
+    "baseline": "Baseline",
 }
 
 _METRIC_FMT: dict[str, str] = {
-    "mean_ic":         "{:+.4f}",
-    "icir":            "{:+.3f}",
-    "hit_rate":        "{:.1%}",
-    "t_stat":          "{:+.3f}",
-    "tail_ic":         "{:+.4f}",
+    "mean_ic": "{:+.4f}",
+    "icir": "{:+.3f}",
+    "hit_rate": "{:.1%}",
+    "t_stat": "{:+.3f}",
+    "tail_ic": "{:+.4f}",
     "stability_score": "{:.1%}",
 }
 
@@ -82,13 +87,14 @@ def _verdict(row: pd.Series, baseline_mean_ic: float) -> str:
 # Leaderboard table
 # ---------------------------------------------------------------------------
 
+
 def _render_leaderboard(df: pd.DataFrame) -> None:
     if df.empty:
         st.info("No data — need ≥ 2 snapshots with the required base score columns.")
         return
 
     baseline_row = df[df["feature"] == "momentum_score"]
-    baseline_ic  = float(baseline_row["mean_ic"].iloc[0]) if not baseline_row.empty else 0.0
+    baseline_ic = float(baseline_row["mean_ic"].iloc[0]) if not baseline_row.empty else 0.0
 
     st.caption(
         f"**Baseline momentum_score mean IC: {baseline_ic:+.4f}** — "
@@ -96,19 +102,29 @@ def _render_leaderboard(df: pd.DataFrame) -> None:
     )
 
     display = df.copy()
-    display["Group"]          = display["group"].map(_GROUP_LABEL).fillna(display["group"])
-    display["Feature"]        = display["label"]
-    display["Mean IC"]        = display["mean_ic"].map("{:+.4f}".format)
-    display["ICIR"]           = display["icir"].map("{:+.3f}".format)
-    display["Hit Rate"]       = display["hit_rate"].map("{:.1%}".format)
-    display["t-stat"]         = display["t_stat"].map("{:+.3f}".format)
-    display["Tail IC (p25)"]  = display["tail_ic"].map("{:+.4f}".format)
-    display["Stability"]      = display["stability_score"].map("{:.1%}".format)
-    display["n"]              = display["n_periods"]
-    display["Verdict"]        = display.apply(lambda r: _verdict(r, baseline_ic), axis=1)
+    display["Group"] = display["group"].map(_GROUP_LABEL).fillna(display["group"])
+    display["Feature"] = display["label"]
+    display["Mean IC"] = display["mean_ic"].map("{:+.4f}".format)
+    display["ICIR"] = display["icir"].map("{:+.3f}".format)
+    display["Hit Rate"] = display["hit_rate"].map("{:.1%}".format)
+    display["t-stat"] = display["t_stat"].map("{:+.3f}".format)
+    display["Tail IC (p25)"] = display["tail_ic"].map("{:+.4f}".format)
+    display["Stability"] = display["stability_score"].map("{:.1%}".format)
+    display["n"] = display["n_periods"]
+    display["Verdict"] = display.apply(lambda r: _verdict(r, baseline_ic), axis=1)
 
-    cols_show = ["Feature", "Group", "Mean IC", "ICIR", "Hit Rate",
-                 "t-stat", "Tail IC (p25)", "Stability", "n", "Verdict"]
+    cols_show = [
+        "Feature",
+        "Group",
+        "Mean IC",
+        "ICIR",
+        "Hit Rate",
+        "t-stat",
+        "Tail IC (p25)",
+        "Stability",
+        "n",
+        "Verdict",
+    ]
     st.dataframe(
         display[cols_show].reset_index(drop=True),
         width="stretch",
@@ -120,6 +136,7 @@ def _render_leaderboard(df: pd.DataFrame) -> None:
 # Rolling IC comparison chart
 # ---------------------------------------------------------------------------
 
+
 def _render_timeseries(ts: pd.DataFrame, selected_features: list[str]) -> None:
     if ts.empty:
         st.info("No time-series data available.")
@@ -128,30 +145,33 @@ def _render_timeseries(ts: pd.DataFrame, selected_features: list[str]) -> None:
     fig = go.Figure()
 
     for feat in selected_features:
-        grp   = ts[ts["feature"] == feat].sort_values("date")
+        grp = ts[ts["feature"] == feat].sort_values("date")
         if grp.empty:
             continue
         is_baseline = feat == "momentum_score"
         from strategy.factor_interactions import _FEAT_META
-        meta  = _FEAT_META.get(feat, {})
+
+        meta = _FEAT_META.get(feat, {})
         label = meta.get("label", "Baseline Momentum") if not is_baseline else "Baseline Momentum"
         group = meta.get("group", "baseline") if not is_baseline else "baseline"
         color = _GROUP_COLOR.get(group, "#aaa")
         width = 3 if is_baseline else 1.5
-        dash  = "dash" if is_baseline else "solid"
+        dash = "dash" if is_baseline else "solid"
 
-        fig.add_trace(go.Scatter(
-            x=grp["date"],
-            y=grp["ic"],
-            mode="lines+markers",
-            name=label,
-            line=dict(color=color, width=width, dash=dash),
-            marker=dict(size=5),
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=grp["date"],
+                y=grp["ic"],
+                mode="lines+markers",
+                name=label,
+                line=dict(color=color, width=width, dash=dash),
+                marker=dict(size=5),
+            )
+        )
 
     fig.add_hline(y=0, line_dash="dot", line_color="#555", line_width=1)
-    fig.add_hrect(y0=0.02, y1=0.06,  fillcolor="green", opacity=0.04, line_width=0)
-    fig.add_hrect(y0=-0.06, y1=-0.02, fillcolor="red",   opacity=0.04, line_width=0)
+    fig.add_hrect(y0=0.02, y1=0.06, fillcolor="green", opacity=0.04, line_width=0)
+    fig.add_hrect(y0=-0.06, y1=-0.02, fillcolor="red", opacity=0.04, line_width=0)
 
     fig.update_layout(
         xaxis_title="Snapshot Date",
@@ -172,6 +192,7 @@ def _render_timeseries(ts: pd.DataFrame, selected_features: list[str]) -> None:
 # Decile bar chart
 # ---------------------------------------------------------------------------
 
+
 def _render_decile_comparison(best_feature: str, horizon: int) -> None:
     from research.ic_engine import FactorResearchEngine
 
@@ -180,6 +201,7 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
         # Decile spread requires adding interaction features to each snapshot first —
         # use a thin wrapper that sets features on snapshot copies.
         from strategy.factor_interactions import add_interaction_features
+
         engine = FactorResearchEngine()
         dates_map = engine._load_dates_map()
         sorted_dates = sorted(dates_map.keys())
@@ -191,7 +213,7 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
         for i, t_date in enumerate(sorted_dates):
             fwd_date = None
             best_diff = 9999
-            for fwd in sorted_dates[i + 1:]:
+            for fwd in sorted_dates[i + 1 :]:
                 diff = (fwd - t_date).days
                 if diff < min_days:
                     continue
@@ -202,7 +224,7 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
                     best_diff = abs(diff - h)
             if fwd_date is None:
                 continue
-            df_t   = dates_map[t_date].copy()
+            df_t = dates_map[t_date].copy()
             df_fwd = dates_map[fwd_date]
             fr = engine._forward_returns(df_t, df_fwd)
             if fr.empty:
@@ -220,7 +242,9 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
             return pd.DataFrame()
         all_data = pd.concat(pooled)
         try:
-            all_data["decile"] = pd.qcut(all_data["factor_val"], n_deciles, labels=False, duplicates="drop") + 1
+            all_data["decile"] = (
+                pd.qcut(all_data["factor_val"], n_deciles, labels=False, duplicates="drop") + 1
+            )
         except ValueError:
             return pd.DataFrame()
         return (
@@ -240,14 +264,15 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
             if df_d.empty:
                 st.info("Insufficient data for decile analysis.")
                 continue
-            fig = go.Figure(go.Bar(
-                x=df_d["decile"].astype(str),
-                y=(df_d["mean_forward_return"] * 100).round(3),
-                marker_color=[
-                    "#2ecc71" if v > 0 else "#e74c3c"
-                    for v in df_d["mean_forward_return"]
-                ],
-            ))
+            fig = go.Figure(
+                go.Bar(
+                    x=df_d["decile"].astype(str),
+                    y=(df_d["mean_forward_return"] * 100).round(3),
+                    marker_color=[
+                        "#2ecc71" if v > 0 else "#e74c3c" for v in df_d["mean_forward_return"]
+                    ],
+                )
+            )
             fig.add_hline(y=0, line_dash="dot", line_color="#555", line_width=1)
             fig.update_layout(
                 xaxis_title="Quintile",
@@ -267,41 +292,42 @@ def _render_decile_comparison(best_feature: str, horizon: int) -> None:
 # Research conclusion
 # ---------------------------------------------------------------------------
 
+
 def _render_conclusion(df: pd.DataFrame, horizon: int) -> None:
     if df.empty:
         return
 
     baseline_row = df[df["feature"] == "momentum_score"]
-    engineered   = df[df["feature"] != "momentum_score"]
+    engineered = df[df["feature"] != "momentum_score"]
 
     if baseline_row.empty or engineered.empty:
         return
 
-    baseline_ic   = float(baseline_row["mean_ic"].iloc[0])
-    best          = engineered.iloc[0]
-    best_delta    = best["mean_ic"] - baseline_ic
-    n_better      = int((engineered["mean_ic"] > baseline_ic).sum())
-    n_total       = len(engineered)
-    min_periods   = int(df["n_periods"].min())
+    baseline_ic = float(baseline_row["mean_ic"].iloc[0])
+    best = engineered.iloc[0]
+    best_delta = best["mean_ic"] - baseline_ic
+    n_better = int((engineered["mean_ic"] > baseline_ic).sum())
+    n_total = len(engineered)
+    min_periods = int(df["n_periods"].min())
 
     # Confidence is low unless we have enough observations
     if min_periods < 5:
         confidence = "LOW"
-        conf_note  = f"Only {min_periods} snapshot pairs — treat all findings as exploratory."
+        conf_note = f"Only {min_periods} snapshot pairs — treat all findings as exploratory."
     elif min_periods < 15:
         confidence = "MEDIUM"
-        conf_note  = f"{min_periods} snapshot pairs — directional signal, not statistically definitive."
+        conf_note = (
+            f"{min_periods} snapshot pairs — directional signal, not statistically definitive."
+        )
     else:
         confidence = "HIGH"
-        conf_note  = f"{min_periods} snapshot pairs — results are more reliable."
+        conf_note = f"{min_periods} snapshot pairs — results are more reliable."
 
     _CONF_ICON = {"HIGH": "🟢", "MEDIUM": "🟡", "LOW": "🔴"}
 
     with st.container(border=True):
         st.markdown(f"**Research Conclusion — {horizon}-day horizon**")
-        st.markdown(
-            f"{_CONF_ICON[confidence]} **Confidence: {confidence}** — {conf_note}"
-        )
+        st.markdown(f"{_CONF_ICON[confidence]} **Confidence: {confidence}** — {conf_note}")
         st.divider()
 
         if best_delta > 0.005 and best["hit_rate"] >= 0.5:
@@ -343,6 +369,7 @@ def _render_conclusion(df: pd.DataFrame, horizon: int) -> None:
 # Main render
 # ---------------------------------------------------------------------------
 
+
 def render() -> None:
     st.subheader("Conditional Factor Interactions")
     st.caption(
@@ -355,12 +382,16 @@ def render() -> None:
     c1, c2, c3 = st.columns([2, 2, 2])
     with c1:
         horizon = st.selectbox(
-            "Horizon (days)", [5, 20, 60, 120], index=1,
+            "Horizon (days)",
+            [5, 20, 60, 120],
+            index=1,
             key="cfi_horizon",
         )
     with c2:
         ic_type = st.selectbox(
-            "IC type", ["spearman", "pearson"], index=0,
+            "IC type",
+            ["spearman", "pearson"],
+            index=0,
             key="cfi_ic_type",
         )
     with c3:
@@ -376,7 +407,7 @@ def render() -> None:
 
     with st.spinner("Computing conditional IC across snapshots…"):
         summary = _load_summary(horizon, ic_type)
-        ts      = _load_timeseries(horizon, ic_type)
+        ts = _load_timeseries(horizon, ic_type)
 
     if summary.empty:
         st.warning(
@@ -387,11 +418,9 @@ def render() -> None:
         return
 
     # Filter to selected groups + baseline
-    visible_features = (
-        summary[
-            (summary["group"].isin(show_groups)) | (summary["feature"] == "momentum_score")
-        ]
-    )
+    visible_features = summary[
+        (summary["group"].isin(show_groups)) | (summary["feature"] == "momentum_score")
+    ]
 
     # ── Leaderboard ──────────────────────────────────────────────────────────
     st.markdown("#### Leaderboard")
@@ -407,7 +436,7 @@ def render() -> None:
     )
 
     feat_options = [f["name"] for f in INTERACTION_FEATURES if f["group"] in show_groups]
-    feat_labels  = {f["name"]: f["label"] for f in INTERACTION_FEATURES}
+    feat_labels = {f["name"]: f["label"] for f in INTERACTION_FEATURES}
 
     selected_ts = st.multiselect(
         "Features to plot",
@@ -425,7 +454,7 @@ def render() -> None:
     best_row = summary[summary["feature"] != "momentum_score"]
     if not best_row.empty:
         best_feature = str(best_row.iloc[0]["feature"])
-        best_label   = str(best_row.iloc[0]["label"])
+        best_label = str(best_row.iloc[0]["label"])
         st.markdown("#### Quintile Spread — Best vs Baseline")
         st.caption(
             f"Pooled quintiles across all snapshot pairs. "

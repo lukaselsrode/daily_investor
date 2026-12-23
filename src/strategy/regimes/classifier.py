@@ -6,6 +6,7 @@ vs when you deployed. This function is VIX-primary (the live rule); the backtest
 it with historical ^VIX so its regime labels match live by construction.
 
 Pure and stateless — confidence/notes/hysteresis live in the caller (detector.py)."""
+
 from __future__ import annotations
 
 from strategy.regimes.models import RegimeLabel
@@ -29,13 +30,13 @@ def classify_regime(
     """
     if regime_config is None:
         from config.manager import ConfigManager
+
         regime_config = ConfigManager.get().regime
     vix_def = regime_config.vix_defensive_threshold
     vix_neut = regime_config.vix_neutral_threshold
 
     spy_above_200 = (
-        spy_price is not None and spy_ma200 is not None and spy_ma200 > 0
-        and spy_price > spy_ma200
+        spy_price is not None and spy_ma200 is not None and spy_ma200 > 0 and spy_price > spy_ma200
     )
 
     if vix is not None and vix >= vix_def:

@@ -49,24 +49,24 @@ def run_stability_scan(
 
     from reporting import compute_parameter_stability, generate_all_reports
 
-    sp         = STABILITY_PARAMS
-    bp         = BACKTEST_PARAMS
-    windows    = windows    or sp["windows"]
+    sp = STABILITY_PARAMS
+    bp = BACKTEST_PARAMS
+    windows = windows or sp["windows"]
     objectives = objectives or sp["objectives"]
     output_dir = output_dir or sp["output_dir"]
-    maxiter    = sp["scan_maxiter"]
-    popsize    = sp["scan_popsize"]
-    cv_thr     = sp["unstable_cv_threshold"]
+    maxiter = sp["scan_maxiter"]
+    popsize = sp["scan_popsize"]
+    cv_thr = sp["unstable_cv_threshold"]
     spread_thr = sp["unstable_spread_threshold"]
 
     print(
-        f"\n{'='*64}\n"
+        f"\n{'=' * 64}\n"
         f"STABILITY SCAN — RESEARCH / DIAGNOSTIC ONLY\n"
         f"Never modifies config.yaml.\n"
         f"Windows: {windows}\n"
         f"Objectives: {objectives}\n"
         f"Output: {output_dir}\n"
-        f"{'='*64}\n"
+        f"{'=' * 64}\n"
     )
 
     window_results: list[dict] = []
@@ -82,33 +82,22 @@ def run_stability_scan(
 
         train_sl, val_sl = split_price_window(n_days, bp.get("train_pct", 0.70))
 
-        def _opt_sl(arr, _train_sl=train_sl):
-            return arr[_train_sl] if arr is not None else None
+        # The canonical slicer — a hand-rolled field list here silently left newer
+        # per-day panels (PIT factors, dollar volume, VIX, dates) in full-load coordinates.
+        from backtesting.regime_scope import slice_precomp
 
-        tune_precomp = precomp._replace(
-            prices=precomp.prices[train_sl],
-            etf_prices=precomp.etf_prices[train_sl],
-            benchmark_prices=precomp.benchmark_prices[train_sl],
-            position_52w_daily=precomp.position_52w_daily[train_sl],
-            return_1m_daily=precomp.return_1m_daily[train_sl],
-            bin_indices_daily=precomp.bin_indices_daily[train_sl],
-            has_position_52w_daily=precomp.has_position_52w_daily[train_sl],
-            ret_5d_daily=_opt_sl(precomp.ret_5d_daily),
-            ret_3m_daily=_opt_sl(precomp.ret_3m_daily),
-            ret_6m_daily=_opt_sl(precomp.ret_6m_daily),
-            rs_3m_daily=_opt_sl(precomp.rs_3m_daily),
-            rs_6m_daily=_opt_sl(precomp.rs_6m_daily),
-            vol_3m_daily=_opt_sl(precomp.vol_3m_daily),
-            above_50dma_daily=_opt_sl(precomp.above_50dma_daily),
-            above_200dma_daily=_opt_sl(precomp.above_200dma_daily),
-        )
+        tune_precomp = slice_precomp(precomp, train_sl)
 
         per_obj: dict = {}
         for obj in objectives:
             print(f"  Optimizing {obj} …", end=" ", flush=True)
             try:
                 params, result = _run_single(
-                    tune_precomp, obj, starting_capital, maxiter, popsize  # type: ignore[arg-type]
+                    tune_precomp,
+                    obj,
+                    starting_capital,
+                    maxiter,
+                    popsize,  # type: ignore[arg-type]
                 )
                 per_obj[obj] = {"params": params, "result": result}
                 print(
@@ -131,16 +120,18 @@ def run_stability_scan(
             report = run_backtest_report(precomp, avg_params, train_sl, val_sl)
             vr = report.validation_result
             val_passed, _ = validate_tuned_params(report, bp)
-            val_excess   = (vr.total_return - report.validation_benchmark_return) if vr else 0.0
-            val_sharpe   = vr.sharpe if vr else 0.0
+            val_excess = (vr.total_return - report.validation_benchmark_return) if vr else 0.0
+            val_sharpe = vr.sharpe if vr else 0.0
             val_drawdown = vr.max_drawdown if vr else 0.0
-            avg_result   = report.train_result
+            avg_result = report.train_result
         except Exception as e:
             print(f"  ⚠ Report failed for {n_days}d: {e}")
             val_passed = False
             val_excess = val_sharpe = val_drawdown = 0.0
             avg_result = run_simulation(
-                tune_precomp, avg_params, starting_capital,
+                tune_precomp,
+                avg_params,
+                starting_capital,
                 slippage_bps=bp["slippage_bps"],
                 commission_per_trade=bp["commission_per_trade"],
                 weekly_contribution=bp["weekly_contribution"],
@@ -150,25 +141,32 @@ def run_stability_scan(
         sharpe_p = per_obj.get("sharpe", {})
         calmar_p = per_obj.get("calmar", {})
         sc_spread_vec = []
-        if sharpe_p and calmar_p and sharpe_p.get("params") is not None and calmar_p.get("params") is not None:
+        if (
+            sharpe_p
+            and calmar_p
+            and sharpe_p.get("params") is not None
+            and calmar_p.get("params") is not None
+        ):
             sc_spread_vec = np.abs(sharpe_p["params"] - calmar_p["params"])
         unstable_count = int(np.sum(sc_spread_vec > spread_thr)) if len(sc_spread_vec) else 0
 
-        window_results.append({
-            "window":           n_days,
-            "params_avg":       avg_params,
-            "params_sharpe":    sharpe_p["params"] if sharpe_p else None,
-            "params_calmar":    calmar_p["params"] if calmar_p else None,
-            "result_sharpe":    sharpe_p["result"] if sharpe_p else None,
-            "result_calmar":    calmar_p["result"] if calmar_p else None,
-            "val_excess_return": val_excess,
-            "val_sharpe":       val_sharpe,
-            "val_drawdown":     val_drawdown,
-            "turnover":         avg_result.turnover_estimate,
-            "trades":           avg_result.trades_made,
-            "unstable_params":  unstable_count,
-            "validation_passed": val_passed,
-        })
+        window_results.append(
+            {
+                "window": n_days,
+                "params_avg": avg_params,
+                "params_sharpe": sharpe_p["params"] if sharpe_p else None,
+                "params_calmar": calmar_p["params"] if calmar_p else None,
+                "result_sharpe": sharpe_p["result"] if sharpe_p else None,
+                "result_calmar": calmar_p["result"] if calmar_p else None,
+                "val_excess_return": val_excess,
+                "val_sharpe": val_sharpe,
+                "val_drawdown": val_drawdown,
+                "turnover": avg_result.turnover_estimate,
+                "trades": avg_result.trades_made,
+                "unstable_params": unstable_count,
+                "validation_passed": val_passed,
+            }
+        )
 
         status = "✓ passed" if val_passed else "✗ failed"
         print(
@@ -180,6 +178,7 @@ def run_stability_scan(
 
     if not window_results:
         import pandas as pd
+
         print("\n⚠ No windows completed successfully — no reports generated.")
         return {"window_results": [], "stability_df": pd.DataFrame(), "output_paths": {}}
 
@@ -187,10 +186,12 @@ def run_stability_scan(
         window_results, PARAM_NAMES, cv_threshold=cv_thr, spread_threshold=spread_thr
     )
 
-    n_unstable = int((stability_df["stability"] == "UNSTABLE").sum()) if not stability_df.empty else 0
-    max_allow  = sp["max_unstable_params"]
+    n_unstable = (
+        int((stability_df["stability"] == "UNSTABLE").sum()) if not stability_df.empty else 0
+    )
+    max_allow = sp["max_unstable_params"]
 
-    print(f"\n{'='*64}")
+    print(f"\n{'=' * 64}")
     print(f"Stability scan complete: {len(window_results)} windows")
     print(f"Unstable parameters: {n_unstable} (threshold: {max_allow})")
     if n_unstable > max_allow:
@@ -198,11 +199,9 @@ def run_stability_scan(
         print("  Consider fixing the most volatile params and re-tuning.")
     else:
         print("✓ Parameter count within stability budget.")
-    print(f"{'='*64}")
+    print(f"{'=' * 64}")
 
-    output_paths = generate_all_reports(
-        window_results, stability_df, PARAM_NAMES, output_dir
-    )
+    output_paths = generate_all_reports(window_results, stability_df, PARAM_NAMES, output_dir)
 
     print("\nOutputs written:")
     for label, path in output_paths.items():
@@ -210,8 +209,8 @@ def run_stability_scan(
 
     return {
         "window_results": window_results,
-        "stability_df":   stability_df,
-        "output_paths":   output_paths,
+        "stability_df": stability_df,
+        "output_paths": output_paths,
     }
 
 

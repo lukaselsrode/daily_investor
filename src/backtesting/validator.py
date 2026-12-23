@@ -85,21 +85,15 @@ class WalkForwardValidator:
         min_exc = bp.get("min_validation_excess_return", 0.0)
         val_excess = vr.total_return - report.validation_benchmark_return
         if val_excess < min_exc:
-            reasons.append(
-                f"Validation excess return {val_excess:+.2%} < {min_exc:+.2%}"
-            )
+            reasons.append(f"Validation excess return {val_excess:+.2%} < {min_exc:+.2%}")
 
         max_dd = bp.get("max_validation_drawdown", -0.20)
         if vr.max_drawdown < max_dd:
-            reasons.append(
-                f"Validation max drawdown {vr.max_drawdown:.2%} < {max_dd:.2%}"
-            )
+            reasons.append(f"Validation max drawdown {vr.max_drawdown:.2%} < {max_dd:.2%}")
 
         min_sh = bp.get("min_validation_sharpe", 0.25)
         if vr.sharpe < min_sh:
-            reasons.append(
-                f"Validation Sharpe {vr.sharpe:.3f} < {min_sh:.3f}"
-            )
+            reasons.append(f"Validation Sharpe {vr.sharpe:.3f} < {min_sh:.3f}")
 
         return len(reasons) == 0, reasons
 
@@ -140,10 +134,15 @@ class WalkForwardValidator:
         if reasons:
             logger.warning("Validation gates FAILED: %s", "; ".join(reasons))
         else:
-            logger.info("Validation gates passed (val excess=%.2f%%)", (
-                (report.validation_result.total_return - report.validation_benchmark_return) * 100
-                if report.validation_result else 0.0
-            ))
+            logger.info(
+                "Validation gates passed (val excess=%.2f%%)",
+                (
+                    (report.validation_result.total_return - report.validation_benchmark_return)
+                    * 100
+                    if report.validation_result
+                    else 0.0
+                ),
+            )
 
         return ValidationResult(
             passed=passed,

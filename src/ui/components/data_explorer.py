@@ -91,8 +91,9 @@ def render() -> None:
             else:
                 filter_val = None
         with fc3:
-            col_select = st.multiselect("Show columns", df.columns.tolist(),
-                                         default=df.columns.tolist()[:12])
+            col_select = st.multiselect(
+                "Show columns", df.columns.tolist(), default=df.columns.tolist()[:12]
+            )
 
     # Apply filter
     view = df.copy()
@@ -108,13 +109,19 @@ def render() -> None:
 
     show_cols = [c for c in col_select if c in view.columns] or view.columns.tolist()
     st.dataframe(view[show_cols], width="stretch", height=380)
-    st.download_button("⬇ Download filtered CSV", view[show_cols].to_csv(index=False),
-                       file_name="export.csv", mime="text/csv")
+    st.download_button(
+        "⬇ Download filtered CSV",
+        view[show_cols].to_csv(index=False),
+        file_name="export.csv",
+        mime="text/csv",
+    )
 
     # ---- Charts -----------------------------------------------------------
     st.divider()
     st.subheader("Visualizations")
-    chart_type = st.selectbox("Chart type", ["Histogram", "Scatter", "Bar (grouped)", "Correlation heatmap"])
+    chart_type = st.selectbox(
+        "Chart type", ["Histogram", "Scatter", "Bar (grouped)", "Correlation heatmap"]
+    )
 
     if chart_type == "Histogram" and num_cols:
         hcol = st.selectbox("Column", num_cols)
@@ -129,6 +136,7 @@ def render() -> None:
         scatter_df = view[[x, y]].dropna()
         try:
             import plotly.express as px
+
             color_col = color_by if color_by != "(none)" and color_by in view.columns else None
             sdf = view[[x, y] + ([color_col] if color_col else [])].dropna()
             fig = px.scatter(sdf, x=x, y=y, color=color_col, opacity=0.6)
@@ -137,7 +145,9 @@ def render() -> None:
             st.scatter_chart(scatter_df, x=x, y=y)
 
     elif chart_type == "Bar (grouped)" and "sector" in view.columns and num_cols:
-        bcol = st.selectbox("Value column", [c for c in _SCORE_COLS if c in view.columns] or num_cols)
+        bcol = st.selectbox(
+            "Value column", [c for c in _SCORE_COLS if c in view.columns] or num_cols
+        )
         grouped = view.groupby("sector")[bcol].mean().sort_values(ascending=False)
         st.bar_chart(grouped)
 
@@ -147,8 +157,13 @@ def render() -> None:
             corr = view[score_cols].corr()
             try:
                 import plotly.express as px
-                fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r",
-                                title="Factor score correlations")
+
+                fig = px.imshow(
+                    corr,
+                    text_auto=".2f",
+                    color_continuous_scale="RdBu_r",
+                    title="Factor score correlations",
+                )
                 st.plotly_chart(fig, width="stretch")
             except ImportError:
                 st.dataframe(corr.style.background_gradient(cmap="RdBu", vmin=-1, vmax=1))
@@ -167,11 +182,17 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
         "Correlation matrix (factor scores)",
     }
     if preset in _needs_scores and not score_cols:
-        st.info("This view needs factor-score columns (value_metric, *_score). "
-                "Pick a scored dataset like `agg_data` to use it.")
+        st.info(
+            "This view needs factor-score columns (value_metric, *_score). "
+            "Pick a scored dataset like `agg_data` to use it."
+        )
         return
 
-    if preset == "Top composite score by sector" and "sector" in df.columns and "value_metric" in df.columns:
+    if (
+        preset == "Top composite score by sector"
+        and "sector" in df.columns
+        and "value_metric" in df.columns
+    ):
         grouped = df.groupby("sector")["value_metric"].mean().sort_values(ascending=False)
         st.subheader("Mean composite score by sector")
         st.bar_chart(grouped)
@@ -180,22 +201,38 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
         tabs = st.tabs(score_cols)
         for tab, col in zip(tabs, score_cols):
             with tab:
-                st.bar_chart(fmt_bin_index(df[col].dropna().value_counts(bins=25, sort=False).sort_index()))
+                st.bar_chart(
+                    fmt_bin_index(df[col].dropna().value_counts(bins=25, sort=False).sort_index())
+                )
 
-    elif preset == "Momentum vs quality scatter" and "momentum_score" in df.columns and "quality_score" in df.columns:
+    elif (
+        preset == "Momentum vs quality scatter"
+        and "momentum_score" in df.columns
+        and "quality_score" in df.columns
+    ):
         try:
             import plotly.express as px
-            fig = px.scatter(df, x="quality_score", y="momentum_score",
-                             color="sector" if "sector" in df.columns else None,
-                             hover_data=["symbol"] if "symbol" in df.columns else None,
-                             opacity=0.6)
+
+            fig = px.scatter(
+                df,
+                x="quality_score",
+                y="momentum_score",
+                color="sector" if "sector" in df.columns else None,
+                hover_data=["symbol"] if "symbol" in df.columns else None,
+                opacity=0.6,
+            )
             st.plotly_chart(fig, width="stretch")
         except ImportError:
-            st.scatter_chart(df[["quality_score", "momentum_score"]].dropna(),
-                             x="quality_score", y="momentum_score")
+            st.scatter_chart(
+                df[["quality_score", "momentum_score"]].dropna(),
+                x="quality_score",
+                y="momentum_score",
+            )
 
-    elif preset == "Dividend yield vs yield_trap_flag" and all(c in df.columns for c in ["dividend_yield", "yield_trap_flag"]):
-        traps    = df[df["yield_trap_flag"].astype(bool)]["dividend_yield"].dropna()
+    elif preset == "Dividend yield vs yield_trap_flag" and all(
+        c in df.columns for c in ["dividend_yield", "yield_trap_flag"]
+    ):
+        traps = df[df["yield_trap_flag"].astype(bool)]["dividend_yield"].dropna()
         no_traps = df[~df["yield_trap_flag"].astype(bool)]["dividend_yield"].dropna()
         c1, c2 = st.columns(2)
         c1.metric("Yield traps — median yield", f"{traps.median():.2%}" if len(traps) else "—")
@@ -209,6 +246,7 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
         corr = df[score_cols].corr()
         try:
             import plotly.express as px
+
             fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r")
             st.plotly_chart(fig, width="stretch")
         except ImportError:
@@ -216,10 +254,16 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
 
     elif preset == "Volume distribution" and "volume" in df.columns:
         vol = df["volume"].dropna()
-        st.bar_chart(fmt_bin_index(vol.clip(upper=vol.quantile(0.95)).value_counts(bins=30, sort=False).sort_index()))
+        st.bar_chart(
+            fmt_bin_index(
+                vol.clip(upper=vol.quantile(0.95)).value_counts(bins=30, sort=False).sort_index()
+            )
+        )
 
     else:
         # Preset selected but this dataset lacks the columns it needs.
-        st.info(f"'{preset}' isn't available for this dataset — it needs columns "
-                "this CSV doesn't have (e.g. sector / specific factor scores / volume). "
-                "Try the `agg_data` dataset or the — custom — view.")
+        st.info(
+            f"'{preset}' isn't available for this dataset — it needs columns "
+            "this CSV doesn't have (e.g. sector / specific factor scores / volume). "
+            "Try the `agg_data` dataset or the — custom — view."
+        )

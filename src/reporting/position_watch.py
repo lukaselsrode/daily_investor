@@ -26,11 +26,12 @@ logger = logging.getLogger(__name__)
 
 _WATCH_CSV = "position_watch.csv"
 _STATE_JSON = "position_watch_state.json"
-_NEAR_BAND = 0.05   # warn within 5pp of the stop — "one bad day from a breach"
+_NEAR_BAND = 0.05  # warn within 5pp of the stop — "one bad day from a breach"
 
 
 def _data_dir() -> str:
     import data.cache as _dc  # call-time attr so test data-dir redirects apply
+
     return str(_dc.DATA_DIRECTORY)
 
 
@@ -65,43 +66,57 @@ def build_watch_events(
 
     events: list[dict] = []
     if regime_today and regime_prev and regime_today != regime_prev:
-        events.append({
-            "type": "regime_change", "symbol": "",
-            "detail": f"regime {regime_prev} -> {regime_today}; sleeve sizing and "
-                      f"stops change at the next weekly run",
-            "value": regime_today,
-        })
+        events.append(
+            {
+                "type": "regime_change",
+                "symbol": "",
+                "detail": f"regime {regime_prev} -> {regime_today}; sleeve sizing and "
+                f"stops change at the next weekly run",
+                "value": regime_today,
+            }
+        )
 
     for sym, h in (holdings or {}).items():
         pnl = _pnl(h)
         if pnl is None:
             continue
         if pnl <= stop:
-            events.append({
-                "type": "stop_breach", "symbol": sym,
-                "detail": f"{sym} {pnl:+.1%} is through the {stop:.0%} stop — the bot "
-                          f"cannot act until Wednesday; manual review warranted",
-                "value": f"{pnl:.4f}",
-            })
+            events.append(
+                {
+                    "type": "stop_breach",
+                    "symbol": sym,
+                    "detail": f"{sym} {pnl:+.1%} is through the {stop:.0%} stop — the bot "
+                    f"cannot act until Wednesday; manual review warranted",
+                    "value": f"{pnl:.4f}",
+                }
+            )
         elif pnl <= stop + near_band:
-            events.append({
-                "type": "stop_near", "symbol": sym,
-                "detail": f"{sym} {pnl:+.1%} is within {near_band:.0%} of the "
-                          f"{stop:.0%} stop",
-                "value": f"{pnl:.4f}",
-            })
+            events.append(
+                {
+                    "type": "stop_near",
+                    "symbol": sym,
+                    "detail": f"{sym} {pnl:+.1%} is within {near_band:.0%} of the {stop:.0%} stop",
+                    "value": f"{pnl:.4f}",
+                }
+            )
         if pnl >= tp:
-            events.append({
-                "type": "take_profit_reached", "symbol": sym,
-                "detail": f"{sym} {pnl:+.1%} is past the +{tp:.0%} full-exit level",
-                "value": f"{pnl:.4f}",
-            })
+            events.append(
+                {
+                    "type": "take_profit_reached",
+                    "symbol": sym,
+                    "detail": f"{sym} {pnl:+.1%} is past the +{tp:.0%} full-exit level",
+                    "value": f"{pnl:.4f}",
+                }
+            )
         elif pnl >= harvest:
-            events.append({
-                "type": "harvest_reached", "symbol": sym,
-                "detail": f"{sym} {pnl:+.1%} is past the +{harvest:.0%} harvest level",
-                "value": f"{pnl:.4f}",
-            })
+            events.append(
+                {
+                    "type": "harvest_reached",
+                    "symbol": sym,
+                    "detail": f"{sym} {pnl:+.1%} is past the +{harvest:.0%} harvest level",
+                    "value": f"{pnl:.4f}",
+                }
+            )
     return events
 
 
@@ -147,6 +162,7 @@ def run_position_watch(holdings: dict) -> list[dict]:
         regime_today: str | None = None
         try:
             from strategy.regimes.detector import get_current_regime
+
             regime_today = get_current_regime()
         except Exception as exc:
             logger.debug("position-watch regime unavailable: %s", exc)
@@ -155,8 +171,11 @@ def run_position_watch(holdings: dict) -> list[dict]:
         for e in events:
             logger.warning("⚠ WATCH %s: %s", e["type"], e["detail"])
         if not events:
-            logger.info("Position watch: no intra-week warnings (%d holdings, regime=%s)",
-                        len(holdings or {}), regime_today or "n/a")
+            logger.info(
+                "Position watch: no intra-week warnings (%d holdings, regime=%s)",
+                len(holdings or {}),
+                regime_today or "n/a",
+            )
         _append_ledger(events, today)
         _save_state({"date": today, "regime": regime_today or state.get("regime")})
         return events

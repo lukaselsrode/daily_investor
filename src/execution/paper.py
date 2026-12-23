@@ -42,13 +42,19 @@ class PaperBroker(BrokerAdapter):
         if price <= 0:
             return OrderResult(symbol, "buy", amount, 0, False, None, "rejected", "no price")
         if self._cash < amount:
-            return OrderResult(symbol, "buy", amount, 0, False, None, "rejected", "insufficient cash")
+            return OrderResult(
+                symbol, "buy", amount, 0, False, None, "rejected", "insufficient cash"
+            )
         qty = amount / price
         self._cash -= amount
-        pos = self._holdings.setdefault(symbol, {"quantity": 0.0, "average_buy_price": price, "equity": 0.0})
+        pos = self._holdings.setdefault(
+            symbol, {"quantity": 0.0, "average_buy_price": price, "equity": 0.0}
+        )
         old_qty = pos["quantity"]
         pos["quantity"] = old_qty + qty
-        pos["average_buy_price"] = (old_qty * pos["average_buy_price"] + qty * price) / pos["quantity"]
+        pos["average_buy_price"] = (old_qty * pos["average_buy_price"] + qty * price) / pos[
+            "quantity"
+        ]
         pos["equity"] = pos["quantity"] * price
         logger.info(f"[Paper] BUY {symbol} ${amount:.2f} @ ${price:.2f} ({qty:.4f} shares)")
         return OrderResult(symbol, "buy", amount, qty, True, f"paper-{symbol}", "filled")

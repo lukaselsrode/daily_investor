@@ -26,34 +26,41 @@ from ui.utils import DATA_DIR, data_date, load_config_raw, load_latest_csv, no_d
 # ---------------------------------------------------------------------------
 
 _FLOAT_COLS = [
-    "quantity", "average_buy_price", "equity",
-    "percent_change", "equity_change", "percentage", "current_price", "pe_ratio",
+    "quantity",
+    "average_buy_price",
+    "equity",
+    "percent_change",
+    "equity_change",
+    "percentage",
+    "current_price",
+    "pe_ratio",
 ]
 
 _STATE_COLOR: dict[str, str] = {
-    "BUY":     "#2ecc71",
-    "HOLD":    "#3498db",
-    "WATCH":   "#f39c12",
-    "REVIEW":  "#9b59b6",
-    "TRIM":    "#e67e22",
+    "BUY": "#2ecc71",
+    "HOLD": "#3498db",
+    "WATCH": "#f39c12",
+    "REVIEW": "#9b59b6",
+    "TRIM": "#e67e22",
     "HARVEST": "#1abc9c",
-    "EXIT":    "#e74c3c",
+    "EXIT": "#e74c3c",
 }
 
 _STATE_ICON: dict[str, str] = {
-    "BUY":     "🟢",
-    "HOLD":    "🔵",
-    "WATCH":   "🟡",
-    "REVIEW":  "🟣",
-    "TRIM":    "🔶",
+    "BUY": "🟢",
+    "HOLD": "🔵",
+    "WATCH": "🟡",
+    "REVIEW": "🟣",
+    "TRIM": "🔶",
     "HARVEST": "💰",
-    "EXIT":    "🔴",
+    "EXIT": "🔴",
 }
 
 
 # ---------------------------------------------------------------------------
 # Data loaders
 # ---------------------------------------------------------------------------
+
 
 @st.cache_data(ttl=120)
 def _load_holdings() -> pd.DataFrame | None:
@@ -74,6 +81,7 @@ def _load_agg() -> pd.DataFrame | None:
 @st.cache_data(ttl=300)
 def _load_buy_context() -> pd.DataFrame:
     from portfolio.buy_context import backfill_buy_context
+
     return backfill_buy_context()
 
 
@@ -82,6 +90,7 @@ def _load_score_history(symbol: str) -> pd.DataFrame:
     """Load per-symbol score history from snapshots."""
     try:
         from strategy.snapshots import load_snapshots
+
         all_snaps = load_snapshots()
         if all_snaps.empty or "symbol" not in all_snaps.columns:
             return pd.DataFrame()
@@ -106,12 +115,14 @@ def _load_peak_prices() -> dict[str, float]:
 
 def _load_journal() -> pd.DataFrame:
     from portfolio.position_journal import load_journal
+
     return load_journal()
 
 
 # ---------------------------------------------------------------------------
 # Universe rank computation
 # ---------------------------------------------------------------------------
+
 
 def _compute_universe_ranks(agg: pd.DataFrame) -> dict[str, float]:
     """Percentile rank of value_metric across today's universe."""
@@ -124,7 +135,7 @@ def _compute_universe_ranks(agg: pd.DataFrame) -> dict[str, float]:
     ranks: dict[str, float] = {}
     for _, row in agg.iterrows():
         sym = row.get("symbol")
-        v   = pd.to_numeric(row.get("value_metric"), errors="coerce")
+        v = pd.to_numeric(row.get("value_metric"), errors="coerce")
         if sym and not pd.isna(v):
             ranks[str(sym)] = float((vm < v).sum() / universe_size)
     return ranks
@@ -133,6 +144,7 @@ def _compute_universe_ranks(agg: pd.DataFrame) -> dict[str, float]:
 # ---------------------------------------------------------------------------
 # Build enriched holdings frame
 # ---------------------------------------------------------------------------
+
 
 def _enrich_holdings(
     holdings: pd.DataFrame,
@@ -161,9 +173,18 @@ def _enrich_holdings(
 
     if agg is not None and "symbol" in agg.columns:
         score_cols = [
-            "sector", "industry", "value_metric", "quality_score", "momentum_score",
-            "income_score", "value_score", "yield_trap_flag", "reliability_score",
-            "strategy_bucket", "above_200dma", "above_50dma",
+            "sector",
+            "industry",
+            "value_metric",
+            "quality_score",
+            "momentum_score",
+            "income_score",
+            "value_score",
+            "yield_trap_flag",
+            "reliability_score",
+            "strategy_bucket",
+            "above_200dma",
+            "above_50dma",
         ]
         merge_cols = ["symbol"] + [c for c in score_cols if c in agg.columns]
         df = df.merge(agg[merge_cols], on="symbol", how="left")
@@ -192,27 +213,30 @@ def _enrich_holdings(
     # Archetype classification per active position
     from portfolio.position_archetypes import classify_archetype
     from ui.utils import load_config_raw as _lcr
+
     _arch_cfg = _lcr().get("archetype_management", {})
 
     # Pre-load market structure signals (maintenance_ratio, etc.) for active positions
     _mkt_structure: dict[str, dict] = {}
     try:
         from data.market_structure import load_market_structure
+
         _active_syms = list(df[df["sleeve"] != "ETF/core"]["symbol"].dropna().astype(str).unique())
         if _active_syms:
             _mkt_structure = load_market_structure(_active_syms, auto_refresh=False)
     except Exception:
         pass
 
-    archetype_col       = []
+    archetype_col = []
     arch_confidence_col = []
-    arch_drivers_col    = []
-    arch_policy_col     = []
+    arch_drivers_col = []
+    arch_policy_col = []
 
     # Resolve the regime ONCE per render — factor attribution must use the same
     # effective (regime-tilted) weights the composite used, and detection may
     # hit the network.
     from portfolio.position_rationale import detect_regime_for_attribution
+
     _regime = detect_regime_for_attribution()
 
     # Build rationale for each row
@@ -234,12 +258,12 @@ def _enrich_holdings(
     decision_output_col = []
 
     for _, row in df.iterrows():
-        sym     = str(row.get("symbol", ""))
-        sleeve  = str(row.get("sleeve", "active"))
+        sym = str(row.get("symbol", ""))
+        sleeve = str(row.get("sleeve", "active"))
         holding = row.to_dict()
-        ctx     = ctx_by_sym.get(sym)
-        peak    = peak_prices.get(sym)
-        rank    = ranks.get(sym)
+        ctx = ctx_by_sym.get(sym)
+        peak = peak_prices.get(sym)
+        rank = ranks.get(sym)
 
         if sleeve == "ETF/core":
             etf_role_col.append(etf_role(sym))
@@ -283,15 +307,30 @@ def _enrich_holdings(
             # Archetype classification for active positions
             try:
                 _arch_signals: dict = {}
-                for _k in ("quality_score", "momentum_score", "value_score", "income_score",
-                           "value_metric", "yield_trap_flag", "sector", "industry",
-                           "buy_to_sell_ratio"):
+                for _k in (
+                    "quality_score",
+                    "momentum_score",
+                    "value_score",
+                    "income_score",
+                    "value_metric",
+                    "yield_trap_flag",
+                    "sector",
+                    "industry",
+                    "buy_to_sell_ratio",
+                ):
                     if _k in row.index:
                         _arch_signals[_k] = row.get(_k)
                 # Enrich with market structure signals
                 _ms = _mkt_structure.get(sym, {})
-                for _mk in ("maintenance_ratio", "day_trade_ratio", "instrument_type",
-                            "country", "market_cap", "description", "num_employees"):
+                for _mk in (
+                    "maintenance_ratio",
+                    "day_trade_ratio",
+                    "instrument_type",
+                    "country",
+                    "market_cap",
+                    "description",
+                    "num_employees",
+                ):
                     _mv = _ms.get(_mk)
                     if _mv is not None:
                         _arch_signals[_mk] = _mv
@@ -323,25 +362,25 @@ def _enrich_holdings(
             exit_analysis_col.append(pr.exit_analysis)
             decision_output_col.append(pr.decision_output)
 
-    df["archetype"]            = archetype_col
-    df["arch_confidence"]      = arch_confidence_col
-    df["arch_drivers"]         = arch_drivers_col
-    df["arch_policy"]          = arch_policy_col
-    df["state"]           = state_col
-    df["state_reason"]    = state_reason_col
-    df["rationale"]       = rationale_col
-    df["top_positive"]    = top_pos_col
-    df["top_negative"]    = top_neg_col
-    df["risk_flags"]      = risk_flags_col
-    df["next_action"]     = next_action_col
-    df["score_at_buy"]    = score_at_buy_col
-    df["score_delta"]     = score_delta_col
-    df["rank_pct_now"]    = rank_pct_now_col
+    df["archetype"] = archetype_col
+    df["arch_confidence"] = arch_confidence_col
+    df["arch_drivers"] = arch_drivers_col
+    df["arch_policy"] = arch_policy_col
+    df["state"] = state_col
+    df["state_reason"] = state_reason_col
+    df["rationale"] = rationale_col
+    df["top_positive"] = top_pos_col
+    df["top_negative"] = top_neg_col
+    df["risk_flags"] = risk_flags_col
+    df["next_action"] = next_action_col
+    df["score_at_buy"] = score_at_buy_col
+    df["score_delta"] = score_delta_col
+    df["rank_pct_now"] = rank_pct_now_col
     df["rank_pct_at_buy"] = rank_pct_buy_col
-    df["holding_days"]    = holding_days_col
-    df["etf_role"]        = etf_role_col
-    df["thesis_intact"]   = thesis_intact_col
-    df["exit_analysis"]   = exit_analysis_col
+    df["holding_days"] = holding_days_col
+    df["etf_role"] = etf_role_col
+    df["thesis_intact"] = thesis_intact_col
+    df["exit_analysis"] = exit_analysis_col
     df["decision_output"] = decision_output_col
 
     return df
@@ -350,6 +389,7 @@ def _enrich_holdings(
 # ---------------------------------------------------------------------------
 # Tab: Overview
 # ---------------------------------------------------------------------------
+
 
 def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
     active = df[df["sleeve"] == "active"]
@@ -361,23 +401,28 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
             return v.sum() if not v.empty else None
         return None
 
-    total_equity  = _sum(df, "equity")
+    total_equity = _sum(df, "equity")
     active_equity = _sum(active, "equity")
-    etf_equity    = _sum(etf_df, "equity")
-    active_pnl    = _sum(active, "equity_change")
-    etf_pnl       = _sum(etf_df, "equity_change")
+    etf_equity = _sum(etf_df, "equity")
+    active_pnl = _sum(active, "equity_change")
+    etf_pnl = _sum(etf_df, "equity_change")
 
     # Regime (from RegimeDetector if available)
     regime_label = "—"
     try:
         from strategy.regimes import RegimeDetector
+
         r = RegimeDetector().current_regime()
         regime_label = r.regime if r else "—"
     except Exception:
         pass
 
     # Status counts
-    state_counts = df[df["sleeve"] == "active"]["state"].value_counts().to_dict() if "state" in df.columns else {}
+    state_counts = (
+        df[df["sleeve"] == "active"]["state"].value_counts().to_dict()
+        if "state" in df.columns
+        else {}
+    )
 
     # ── Summary cards ─────────────────────────────────────────────────────────
     c1, c2, c3, c4 = st.columns(4)
@@ -394,7 +439,7 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
     if etf_pnl is not None:
         r2.metric("ETF P&L", f"${etf_pnl:+,.2f}", delta_color="normal")
     if total_equity and total_equity > 0 and active_equity is not None:
-        r3.metric("Active weight", f"{active_equity/total_equity:.1%}")
+        r3.metric("Active weight", f"{active_equity / total_equity:.1%}")
     if "state" in df.columns and not active.empty:
         vm_mean = pd.to_numeric(active.get("value_metric", pd.Series()), errors="coerce").mean()
         if not pd.isna(vm_mean):
@@ -405,8 +450,12 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
     # ── Status counts ────────────────────────────────────────────────────────
     st.markdown("**Active position status**")
     all_states = ["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"]
-    all_icons  = ["🟢",  "🔵",   "🟡",    "🟣",     "🔶",   "💰",      "🔴"]
-    active_states = [(s, ic) for s, ic in zip(all_states, all_icons) if state_counts.get(s, 0) > 0 or s in ("HOLD", "EXIT")]
+    all_icons = ["🟢", "🔵", "🟡", "🟣", "🔶", "💰", "🔴"]
+    active_states = [
+        (s, ic)
+        for s, ic in zip(all_states, all_icons)
+        if state_counts.get(s, 0) > 0 or s in ("HOLD", "EXIT")
+    ]
     sc = st.columns(len(active_states))
     for i, (state, icon) in enumerate(active_states):
         n = state_counts.get(state, 0)
@@ -416,11 +465,12 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
     # ── Suspicious exit summary ───────────────────────────────────────────────
     if "exit_analysis" in df.columns:
         from portfolio.exit_analysis import compute_premature_exit_rate
+
         exit_rows = df[(df["sleeve"] == "active") & (df["state"].isin(["EXIT", "WATCH"]))]
         eas = [ea for ea in exit_rows["exit_analysis"].tolist() if ea is not None]
         if eas:
             premature = [ea for ea in eas if ea.is_premature]
-            rate      = compute_premature_exit_rate(eas)
+            rate = compute_premature_exit_rate(eas)
             if premature:
                 syms = ", ".join(ea.symbol for ea in premature)
                 st.warning(
@@ -442,9 +492,9 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
 
     if "sleeve" in df.columns and total_equity and total_equity > 0 and not active.empty:
         st.divider()
-        active_wt  = (active_equity or 0) / total_equity
-        n_pos      = len(df)
-        top5_wt    = pd.to_numeric(df["equity"], errors="coerce").nlargest(5).sum() / total_equity
+        active_wt = (active_equity or 0) / total_equity
+        n_pos = len(df)
+        top5_wt = pd.to_numeric(df["equity"], errors="coerce").nlargest(5).sum() / total_equity
         characters = []
         if active_wt >= 0.50:
             characters.append("Active-heavy")
@@ -456,8 +506,8 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
             characters.append("Concentrated")
         if top5_wt >= 0.60:
             characters.append(f"Top-5 = {top5_wt:.0%} of portfolio")
-        exits   = state_counts.get("EXIT",   0)
-        watches = state_counts.get("WATCH",  0)
+        exits = state_counts.get("EXIT", 0)
+        watches = state_counts.get("WATCH", 0)
         reviews = state_counts.get("REVIEW", 0)
         if exits + watches + reviews >= 3:
             characters.append("Deteriorating (several WATCH/REVIEW/EXIT signals)")
@@ -465,7 +515,11 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
         if "quality_score" in active.columns:
             avg_q = pd.to_numeric(active["quality_score"], errors="coerce").mean()
             if not pd.isna(avg_q):
-                characters.append("Quality-heavy" if avg_q > 0.7 else ("Quality-light" if avg_q < 0.2 else "Balanced quality"))
+                characters.append(
+                    "Quality-heavy"
+                    if avg_q > 0.7
+                    else ("Quality-light" if avg_q < 0.2 else "Balanced quality")
+                )
 
         st.markdown("**Portfolio character:** " + " · ".join(characters) if characters else "—")
 
@@ -473,6 +527,7 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
 # ---------------------------------------------------------------------------
 # Tab: Holdings Intelligence Table
 # ---------------------------------------------------------------------------
+
 
 def _tab_holdings_intel(df: pd.DataFrame) -> None:
     st.caption("Position intelligence — state, thesis health, factor drivers, and next action.")
@@ -485,8 +540,10 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
         )
     with fc2:
         state_filter = st.multiselect(
-            "Status", ["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"],
-            default=["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"], key="pi_state"
+            "Status",
+            ["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"],
+            default=["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"],
+            key="pi_state",
         )
     with fc3:
         if "sector" in df.columns:
@@ -497,14 +554,18 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
     with fc4:
         sort_by = st.selectbox(
             "Sort by",
-            ["equity", "percent_change", "value_metric", "quality_score", "score_delta", "holding_days"],
+            [
+                "equity",
+                "percent_change",
+                "value_metric",
+                "quality_score",
+                "score_delta",
+                "holding_days",
+            ],
             key="pi_sort",
         )
 
-    view = df[
-        (df["sleeve"].isin(sleeve_filter)) &
-        (df["state"].isin(state_filter))
-    ].copy()
+    view = df[(df["sleeve"].isin(sleeve_filter)) & (df["state"].isin(state_filter))].copy()
     if sector_choice != "All" and "sector" in view.columns:
         view = view[view["sector"] == sector_choice]
 
@@ -512,15 +573,28 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
         view = view.sort_values(sort_by, ascending=(sort_by not in ["equity"]), na_position="last")
 
     # Display columns
-    display_cols = [c for c in [
-        "symbol", "name", "sleeve", "state",
-        "equity", "percent_change", "equity_change",
-        "holding_days",
-        "value_metric", "quality_score", "momentum_score",
-        "score_at_buy", "score_delta",
-        "top_positive", "top_negative",
-        "next_action",
-    ] if c in view.columns]
+    display_cols = [
+        c
+        for c in [
+            "symbol",
+            "name",
+            "sleeve",
+            "state",
+            "equity",
+            "percent_change",
+            "equity_change",
+            "holding_days",
+            "value_metric",
+            "quality_score",
+            "momentum_score",
+            "score_at_buy",
+            "score_delta",
+            "top_positive",
+            "top_negative",
+            "next_action",
+        ]
+        if c in view.columns
+    ]
 
     def _fmt_state(v):
         icon = _STATE_ICON.get(str(v), "")
@@ -544,7 +618,11 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
 
     def _color_pct(v):
         try:
-            return "color: #2ecc71" if float(str(v).replace("%", "").replace("+", "")) > 0 else "color: #e74c3c"
+            return (
+                "color: #2ecc71"
+                if float(str(v).replace("%", "").replace("+", "")) > 0
+                else "color: #e74c3c"
+            )
         except Exception:
             return ""
 
@@ -554,10 +632,12 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
     st.dataframe(styled, width="stretch", height=480, hide_index=True)
 
     # Risk alerts
-    exits   = df[(df["state"] == "EXIT") & (df["sleeve"] == "active")]
+    exits = df[(df["state"] == "EXIT") & (df["sleeve"] == "active")]
     watches = df[(df["state"] == "WATCH") & (df["sleeve"] == "active")]
     if not exits.empty:
-        st.error(f"🔴 EXIT signals: **{', '.join(exits['symbol'].tolist())}** — review immediately.")
+        st.error(
+            f"🔴 EXIT signals: **{', '.join(exits['symbol'].tolist())}** — review immediately."
+        )
     if not watches.empty:
         st.warning(f"🟡 WATCH: **{', '.join(watches['symbol'].tolist())}** — thesis weakening.")
 
@@ -567,6 +647,7 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
 # ---------------------------------------------------------------------------
 # Sector / industry breakdown (used by Holdings Intel tab)
 # ---------------------------------------------------------------------------
+
 
 def _sector_breakdown(df: pd.DataFrame) -> None:
     import plotly.graph_objects as go
@@ -586,21 +667,19 @@ def _sector_breakdown(df: pd.DataFrame) -> None:
     c1, c2 = st.columns(2)
 
     with c1:
-        sector_data = (
-            active.groupby("sector")["equity"].sum()
-            .sort_values(ascending=False)
-            .dropna()
-        )
+        sector_data = active.groupby("sector")["equity"].sum().sort_values(ascending=False).dropna()
         if not sector_data.empty:
-            fig = go.Figure(go.Pie(
-                labels=sector_data.index,
-                values=sector_data.values,
-                hole=0.45,
-                textinfo="label+percent",
-                insidetextorientation="radial",
-                textfont=dict(size=11),
-                marker=dict(line=dict(color="#0e1117", width=1.5)),
-            ))
+            fig = go.Figure(
+                go.Pie(
+                    labels=sector_data.index,
+                    values=sector_data.values,
+                    hole=0.45,
+                    textinfo="label+percent",
+                    insidetextorientation="radial",
+                    textfont=dict(size=11),
+                    marker=dict(line=dict(color="#0e1117", width=1.5)),
+                )
+            )
             fig.update_layout(
                 height=320,
                 margin=dict(l=10, r=10, t=10, b=10),
@@ -614,21 +693,24 @@ def _sector_breakdown(df: pd.DataFrame) -> None:
     with c2:
         if "industry" in active.columns:
             ind_data = (
-                active.groupby("industry")["equity"].sum()
+                active.groupby("industry")["equity"]
+                .sum()
                 .sort_values(ascending=True)
                 .dropna()
                 .tail(12)
             )
             if not ind_data.empty:
-                fig = go.Figure(go.Bar(
-                    x=ind_data.values,
-                    y=ind_data.index,
-                    orientation="h",
-                    marker_color="#3498db",
-                    text=[f"${v:,.0f}" for v in ind_data.values],
-                    textposition="outside",
-                    textfont=dict(size=10),
-                ))
+                fig = go.Figure(
+                    go.Bar(
+                        x=ind_data.values,
+                        y=ind_data.index,
+                        orientation="h",
+                        marker_color="#3498db",
+                        text=[f"${v:,.0f}" for v in ind_data.values],
+                        textposition="outside",
+                        textfont=dict(size=10),
+                    )
+                )
                 fig.update_layout(
                     height=320,
                     margin=dict(l=10, r=60, t=10, b=10),
@@ -645,13 +727,17 @@ def _sector_breakdown(df: pd.DataFrame) -> None:
 # Tab: Active Sleeve (expandable per-position detail)
 # ---------------------------------------------------------------------------
 
+
 def _position_score_chart(history: pd.DataFrame, key_prefix: str = "") -> None:
     if history.empty:
         st.caption("No snapshot history available for this symbol.")
         return
     import plotly.graph_objects as go
-    score_cols = [c for c in ["value_metric", "quality_score", "momentum_score"] if c in history.columns]
-    date_col   = "snapshot_date" if "snapshot_date" in history.columns else None
+
+    score_cols = [
+        c for c in ["value_metric", "quality_score", "momentum_score"] if c in history.columns
+    ]
+    date_col = "snapshot_date" if "snapshot_date" in history.columns else None
     if not score_cols or date_col is None:
         return
 
@@ -659,18 +745,21 @@ def _position_score_chart(history: pd.DataFrame, key_prefix: str = "") -> None:
     colors = {"value_metric": "#3498db", "quality_score": "#2ecc71", "momentum_score": "#f39c12"}
     labels = {"value_metric": "Composite", "quality_score": "Quality", "momentum_score": "Momentum"}
     for col in score_cols:
-        fig.add_trace(go.Scatter(
-            x=history[date_col],
-            y=pd.to_numeric(history[col], errors="coerce"),
-            mode="lines+markers",
-            name=labels.get(col, col),
-            line=dict(color=colors.get(col, "#aaa"), width=2),
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=history[date_col],
+                y=pd.to_numeric(history[col], errors="coerce"),
+                mode="lines+markers",
+                name=labels.get(col, col),
+                line=dict(color=colors.get(col, "#aaa"), width=2),
+            )
+        )
     fig.update_layout(
         height=220,
         margin=dict(l=20, r=10, t=15, b=20),
         legend=dict(orientation="h", y=1.15),
-        plot_bgcolor="#0e1117", paper_bgcolor="#0e1117",
+        plot_bgcolor="#0e1117",
+        paper_bgcolor="#0e1117",
         font=dict(color="#cdd6f4"),
         xaxis=dict(gridcolor="#2d3436"),
         yaxis=dict(gridcolor="#2d3436", zeroline=False),
@@ -688,7 +777,7 @@ def _render_exit_analysis(ea, key_prefix: str = "") -> None:
         return
 
     _CONF_COLOR = {"HIGH": "#e74c3c", "MEDIUM": "#f39c12", "LOW": "#3498db"}
-    conf_color  = _CONF_COLOR.get(ea.confidence, "#aaa")
+    conf_color = _CONF_COLOR.get(ea.confidence, "#aaa")
 
     st.markdown("**Exit Root-Cause Analysis**")
 
@@ -743,32 +832,41 @@ def _render_exit_analysis(ea, key_prefix: str = "") -> None:
                 bar_colors.append("#f39c12")
             else:
                 bar_colors.append("#3498db")
-        bar_colors = [bar_colors[i] for i, (k, v) in enumerate(ordered_weights.items()) if v > 0.005]
+        bar_colors = [
+            bar_colors[i] for i, (k, v) in enumerate(ordered_weights.items()) if v > 0.005
+        ]
 
-        fig = go.Figure(go.Bar(
-            x=values,
-            y=labels,
-            orientation="h",
-            marker_color=bar_colors,
-            text=[f"{v:.1%}" for v in values],
-            textposition="outside",
-        ))
+        fig = go.Figure(
+            go.Bar(
+                x=values,
+                y=labels,
+                orientation="h",
+                marker_color=bar_colors,
+                text=[f"{v:.1%}" for v in values],
+                textposition="outside",
+            )
+        )
         fig.update_layout(
             height=max(120, len(non_zero) * 28),
             margin=dict(l=10, r=60, t=10, b=10),
             xaxis=dict(tickformat=".0%", range=[0, 1.05], gridcolor="#2d3436"),
             yaxis=dict(gridcolor="#2d3436"),
-            plot_bgcolor="#0e1117", paper_bgcolor="#0e1117",
+            plot_bgcolor="#0e1117",
+            paper_bgcolor="#0e1117",
             font=dict(color="#cdd6f4", size=11),
         )
         st.plotly_chart(fig, width="stretch", key=f"exit_weights_{key_prefix}")
 
         # Raw weight table in expander
-        with st.expander("Exit reason weights (full breakdown)", key=f"exit_weights_exp_{key_prefix}"):
-            weight_df = pd.DataFrame([
-                {"Driver": DRIVER_LABELS.get(k, k), "Weight": f"{v:.1%}"}
-                for k, v in ordered_weights.items()
-            ])
+        with st.expander(
+            "Exit reason weights (full breakdown)", key=f"exit_weights_exp_{key_prefix}"
+        ):
+            weight_df = pd.DataFrame(
+                [
+                    {"Driver": DRIVER_LABELS.get(k, k), "Weight": f"{v:.1%}"}
+                    for k, v in ordered_weights.items()
+                ]
+            )
             st.dataframe(weight_df, width="stretch", hide_index=True)
 
 
@@ -776,17 +874,24 @@ def _factor_decomp_chart(contribs: dict[str, float], key_prefix: str = "") -> No
     if not contribs:
         return
     import plotly.graph_objects as go
+
     labels = list(contribs.keys())
     values = list(contribs.values())
     colors = ["#2ecc71" if v >= 0 else "#e74c3c" for v in values]
-    fig = go.Figure(go.Bar(
-        x=values, y=labels, orientation="h",
-        marker_color=colors,
-    ))
+    fig = go.Figure(
+        go.Bar(
+            x=values,
+            y=labels,
+            orientation="h",
+            marker_color=colors,
+        )
+    )
     fig.add_vline(x=0, line_dash="dot", line_color="#555")
     fig.update_layout(
-        height=160, margin=dict(l=10, r=10, t=10, b=10),
-        plot_bgcolor="#0e1117", paper_bgcolor="#0e1117",
+        height=160,
+        margin=dict(l=10, r=10, t=10, b=10),
+        plot_bgcolor="#0e1117",
+        paper_bgcolor="#0e1117",
         font=dict(color="#cdd6f4"),
         xaxis=dict(gridcolor="#2d3436"),
         yaxis=dict(gridcolor="#2d3436"),
@@ -801,9 +906,7 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
     )
 
     _regime = detect_regime_for_attribution()
-    active = df[df["sleeve"] == "active"].sort_values(
-        "equity", ascending=False, na_position="last"
-    )
+    active = df[df["sleeve"] == "active"].sort_values("equity", ascending=False, na_position="last")
 
     if active.empty:
         st.info("No active positions found.")
@@ -815,21 +918,23 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
         _total_eq = float(active["equity"].fillna(0.0).sum()) or 1.0
         for _label, _grp in active.groupby("archetype"):
             _eq = float(_grp["equity"].fillna(0.0).sum())
-            _arch_rows.append({
-                "Archetype": str(_label or "—"),
-                "Positions": len(_grp),
-                "Sleeve value": f"${_eq:,.2f}",
-                "Sleeve weight": f"{_eq / _total_eq:.1%}",
-            })
+            _arch_rows.append(
+                {
+                    "Archetype": str(_label or "—"),
+                    "Positions": len(_grp),
+                    "Sleeve value": f"${_eq:,.2f}",
+                    "Sleeve weight": f"{_eq / _total_eq:.1%}",
+                }
+            )
         # Surface configured caps if present
         try:
             from portfolio.position_archetypes import get_archetype_policy
             from util import ARCHETYPE_PARAMS as _AP
+
             for _r in _arch_rows:
                 _pol = get_archetype_policy(_r["Archetype"], _AP)
                 _r["Cap"] = (
-                    f"{_pol.max_active_weight:.0%}"
-                    if _pol.max_active_weight is not None else "—"
+                    f"{_pol.max_active_weight:.0%}" if _pol.max_active_weight is not None else "—"
                 )
                 _r["Enabled"] = "Yes" if _pol.enabled else "No"
         except Exception:
@@ -840,22 +945,25 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
     agg = _load_agg()
 
     for _, row in active.iterrows():
-        sym    = str(row["symbol"])
-        state  = str(row.get("state", "HOLD"))
-        icon   = _STATE_ICON.get(state, "")
+        sym = str(row["symbol"])
+        state = str(row.get("state", "HOLD"))
+        icon = _STATE_ICON.get(state, "")
         equity = row.get("equity")
-        pct    = row.get("percent_change")
+        pct = row.get("percent_change")
         eq_str = f"${equity:,.2f}" if pd.notna(equity) else "—"
         pc_str = f"{pct:+.2f}%" if pd.notna(pct) else "—"
 
-        ea  = row.get("exit_analysis")
-        do  = row.get("decision_output")
+        ea = row.get("exit_analysis")
+        do = row.get("decision_output")
 
         # Expander header suffix: surface REVIEW and premature exit badges
         badges = list(getattr(do, "badges", [])) if do is not None else []
         _badge_map = {
-            "REVIEW NEEDED": "🟣 REVIEW", "RISKY EXIT": "⚠️ RISKY EXIT",
-            "SAFE EXIT": "✓ EXIT", "TRIM": "🔶 TRIM", "HARVEST": "💰 HARVEST",
+            "REVIEW NEEDED": "🟣 REVIEW",
+            "RISKY EXIT": "⚠️ RISKY EXIT",
+            "SAFE EXIT": "✓ EXIT",
+            "TRIM": "🔶 TRIM",
+            "HARVEST": "💰 HARVEST",
         }
         badge_str = "  " + "  ".join(_badge_map.get(b, b) for b in badges) if badges else ""
         with st.expander(
@@ -886,13 +994,12 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
                 st.markdown(f"Momentum: **{ms:.3f}**" if pd.notna(ms) else "Momentum: —")
                 st.markdown(f"Holding: **{hd}d**" if hd is not None else "Holding: —")
                 sat = row.get("score_at_buy")
-                sn  = row.get("value_metric")
+                sn = row.get("value_metric")
                 if pd.notna(sat) and pd.notna(sn):
                     delta = sn - sat
                     color = "#2ecc71" if delta >= 0 else "#e74c3c"
                     st.markdown(
-                        f"Score Δ since buy: "
-                        f'<span style="color:{color}">{delta:+.3f}</span>',
+                        f'Score Δ since buy: <span style="color:{color}">{delta:+.3f}</span>',
                         unsafe_allow_html=True,
                     )
 
@@ -900,24 +1007,24 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
                 arch = row.get("archetype")
                 arch_conf = row.get("arch_confidence")
                 arch_drivers = row.get("arch_drivers") or []
-                arch_policy  = row.get("arch_policy")
+                arch_policy = row.get("arch_policy")
                 if arch and arch not in ("etf_core", "core_default"):
                     _ARCH_COLORS = {
-                        "quality_compounder":   "#2ecc71",
-                        "legacy_turnaround":    "#e67e22",
+                        "quality_compounder": "#2ecc71",
+                        "legacy_turnaround": "#e67e22",
                         "speculative_momentum": "#e74c3c",
-                        "value_recovery":       "#3498db",
-                        "defensive_income":     "#1abc9c",
+                        "value_recovery": "#3498db",
+                        "defensive_income": "#1abc9c",
                     }
                     _ARCH_ICONS = {
-                        "quality_compounder":   "🏆",
-                        "legacy_turnaround":    "⚡",
+                        "quality_compounder": "🏆",
+                        "legacy_turnaround": "⚡",
                         "speculative_momentum": "🎰",
-                        "value_recovery":       "📈",
-                        "defensive_income":     "🛡️",
+                        "value_recovery": "📈",
+                        "defensive_income": "🛡️",
                     }
                     _color = _ARCH_COLORS.get(arch, "#95a5a6")
-                    _icon  = _ARCH_ICONS.get(arch, "")
+                    _icon = _ARCH_ICONS.get(arch, "")
                     _label = arch.replace("_", " ").title()
                     _conf_str = f"{arch_conf:.0%}" if arch_conf is not None else "?"
                     st.markdown(
@@ -934,18 +1041,22 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
                                 st.divider()
                                 st.markdown("**Management policy:**")
                                 from util import SELL_RULES as _sr_ui
+
                                 _arm = float(_sr_ui.get("trailing_stop_arm_gain", 0.0))
                                 _arm_str = f" (arms at +{_arm:.0%})" if _arm > 0 else ""
-                                st.markdown(f"Trim at **{arch_policy.trim_profit_threshold:.0%}** · "
-                                            f"Harvest at **{arch_policy.harvest_profit_threshold:.0%}** · "
-                                            f"Trail **{arch_policy.trailing_stop_pct:.0%}**{_arm_str} · "
-                                            f"Min hold **{arch_policy.minimum_hold_days}d**")
+                                st.markdown(
+                                    f"Trim at **{arch_policy.trim_profit_threshold:.0%}** · "
+                                    f"Harvest at **{arch_policy.harvest_profit_threshold:.0%}** · "
+                                    f"Trail **{arch_policy.trailing_stop_pct:.0%}**{_arm_str} · "
+                                    f"Min hold **{arch_policy.minimum_hold_days}d**"
+                                )
 
             # Decision diagnostics (all non-HOLD/BUY states)
             if state in ("EXIT", "WATCH", "REVIEW", "TRIM", "HARVEST"):
                 st.divider()
                 if do is not None:
                     from ui.components.decision_diagnostics import render_decision_diagnostics
+
                     render_decision_diagnostics(do, key_prefix=sym)
                 if ea is not None and state in ("EXIT", "WATCH", "REVIEW"):
                     _render_exit_analysis(ea, key_prefix=sym)
@@ -977,7 +1088,8 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
                     st.caption("Recent journal events")
                     st.dataframe(
                         sym_journal[["timestamp", "event_type", "status", "rationale"]],
-                        width="stretch", hide_index=True,
+                        width="stretch",
+                        hide_index=True,
                     )
 
 
@@ -985,17 +1097,20 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
 # Tab: ETF Sleeve
 # ---------------------------------------------------------------------------
 
+
 def _tab_etf_sleeve(df: pd.DataFrame) -> None:
     from portfolio.position_rationale import etf_role
 
-    etf_df = df[df["sleeve"] == "ETF/core"].sort_values("equity", ascending=False, na_position="last")
+    etf_df = df[df["sleeve"] == "ETF/core"].sort_values(
+        "equity", ascending=False, na_position="last"
+    )
 
     if etf_df.empty:
         st.info("No ETF / core positions found.")
         return
 
     total_etf_equity = pd.to_numeric(etf_df["equity"], errors="coerce").sum()
-    total_etf_pnl    = pd.to_numeric(etf_df.get("equity_change", pd.Series()), errors="coerce").sum()
+    total_etf_pnl = pd.to_numeric(etf_df.get("equity_change", pd.Series()), errors="coerce").sum()
 
     e1, e2 = st.columns(2)
     e1.metric("ETF Sleeve Value", f"${total_etf_equity:,.2f}")
@@ -1004,12 +1119,12 @@ def _tab_etf_sleeve(df: pd.DataFrame) -> None:
     st.divider()
 
     for _, row in etf_df.iterrows():
-        sym    = str(row["symbol"])
+        sym = str(row["symbol"])
         equity = row.get("equity")
-        pct    = row.get("percent_change")
+        pct = row.get("percent_change")
         eq_str = f"${equity:,.2f}" if pd.notna(equity) else "—"
         pc_str = f"{pct:+.2f}%" if pd.notna(pct) else "—"
-        role   = etf_role(sym)
+        role = etf_role(sym)
 
         with st.container(border=True):
             c1, c2, c3 = st.columns([1, 2, 2])
@@ -1022,6 +1137,7 @@ def _tab_etf_sleeve(df: pd.DataFrame) -> None:
 # Tab: Attribution (factor tilt + sleeve P/L)
 # ---------------------------------------------------------------------------
 
+
 def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
     import plotly.graph_objects as go
 
@@ -1031,17 +1147,19 @@ def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
     # ── Sleeve attribution ────────────────────────────────────────────────────
     st.markdown("#### Sleeve P&L Attribution")
     active_pnl = pd.to_numeric(active.get("equity_change", pd.Series()), errors="coerce").sum()
-    etf_pnl    = pd.to_numeric(etf_df.get("equity_change", pd.Series()), errors="coerce").sum()
-    total_pnl  = active_pnl + etf_pnl
+    etf_pnl = pd.to_numeric(etf_df.get("equity_change", pd.Series()), errors="coerce").sum()
+    total_pnl = active_pnl + etf_pnl
 
     a1, a2, a3 = st.columns(3)
     a1.metric("Active contribution", f"${active_pnl:+,.2f}")
-    a2.metric("ETF contribution",    f"${etf_pnl:+,.2f}")
-    a3.metric("Total P&L",           f"${total_pnl:+,.2f}")
+    a2.metric("ETF contribution", f"${etf_pnl:+,.2f}")
+    a3.metric("Total P&L", f"${total_pnl:+,.2f}")
 
     if not active.empty:
         winners = (pd.to_numeric(active["percent_change"], errors="coerce") > 0).sum()
-        st.caption(f"Active hit rate: {winners}/{len(active)} positions positive ({winners/max(len(active),1):.0%})")
+        st.caption(
+            f"Active hit rate: {winners}/{len(active)} positions positive ({winners / max(len(active), 1):.0%})"
+        )
 
     st.divider()
 
@@ -1053,7 +1171,7 @@ def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
         if col not in frame.columns or weight_col not in frame.columns:
             return None
         vals = pd.to_numeric(frame[col], errors="coerce")
-        wts  = pd.to_numeric(frame[weight_col], errors="coerce")
+        wts = pd.to_numeric(frame[weight_col], errors="coerce")
         valid = vals.notna() & wts.notna() & (wts > 0)
         if valid.sum() == 0:
             return None
@@ -1065,44 +1183,57 @@ def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
         return float(pd.to_numeric(agg[col], errors="coerce").mean())
 
     labels = {
-        "value_score": "Value", "quality_score": "Quality",
-        "income_score": "Income", "momentum_score": "Momentum", "value_metric": "Composite",
+        "value_score": "Value",
+        "quality_score": "Quality",
+        "income_score": "Income",
+        "momentum_score": "Momentum",
+        "value_metric": "Composite",
     }
 
     tilt_rows: list[dict] = []
     for col in score_cols:
-        port_wa  = _weighted_avg(active, col)
+        port_wa = _weighted_avg(active, col)
         univ_avg = _univ_avg(col)
-        tilt_rows.append({
-            "Factor":    labels.get(col, col),
-            "Portfolio": round(port_wa, 3) if port_wa is not None else None,
-            "Universe":  round(univ_avg, 3) if univ_avg is not None else None,
-            "Δ vs Univ": round(port_wa - univ_avg, 3) if port_wa is not None and univ_avg is not None else None,
-        })
+        tilt_rows.append(
+            {
+                "Factor": labels.get(col, col),
+                "Portfolio": round(port_wa, 3) if port_wa is not None else None,
+                "Universe": round(univ_avg, 3) if univ_avg is not None else None,
+                "Δ vs Univ": round(port_wa - univ_avg, 3)
+                if port_wa is not None and univ_avg is not None
+                else None,
+            }
+        )
 
     tilt_df = pd.DataFrame(tilt_rows)
     if not tilt_df.empty:
         st.dataframe(
-            tilt_df.style.format({
-                "Portfolio": "{:.3f}", "Universe": "{:.3f}", "Δ vs Univ": "{:+.3f}"
-            }, na_rep="—"),
-            width="stretch", hide_index=True,
+            tilt_df.style.format(
+                {"Portfolio": "{:.3f}", "Universe": "{:.3f}", "Δ vs Univ": "{:+.3f}"}, na_rep="—"
+            ),
+            width="stretch",
+            hide_index=True,
         )
 
         # Bar chart of Δ
         delta_df = tilt_df.dropna(subset=["Δ vs Univ"])
         if not delta_df.empty:
-            fig = go.Figure(go.Bar(
-                x=delta_df["Factor"],
-                y=delta_df["Δ vs Univ"],
-                marker_color=["#2ecc71" if v >= 0 else "#e74c3c" for v in delta_df["Δ vs Univ"]],
-            ))
+            fig = go.Figure(
+                go.Bar(
+                    x=delta_df["Factor"],
+                    y=delta_df["Δ vs Univ"],
+                    marker_color=[
+                        "#2ecc71" if v >= 0 else "#e74c3c" for v in delta_df["Δ vs Univ"]
+                    ],
+                )
+            )
             fig.add_hline(y=0, line_dash="dot", line_color="#555")
             fig.update_layout(
                 title="Active sleeve tilt vs universe average",
                 height=280,
                 margin=dict(l=20, r=10, t=40, b=20),
-                plot_bgcolor="#0e1117", paper_bgcolor="#0e1117",
+                plot_bgcolor="#0e1117",
+                paper_bgcolor="#0e1117",
                 font=dict(color="#cdd6f4"),
                 xaxis=dict(gridcolor="#2d3436"),
                 yaxis=dict(gridcolor="#2d3436", zeroline=False),
@@ -1114,27 +1245,36 @@ def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
     # ── Best / worst contributors ─────────────────────────────────────────────
     if "equity_change" in active.columns:
         st.markdown("#### Top & Bottom Active Contributors")
-        contrib_df = active[["symbol", "equity_change", "percent_change", "quality_score", "momentum_score"]].copy()
+        contrib_df = active[
+            ["symbol", "equity_change", "percent_change", "quality_score", "momentum_score"]
+        ].copy()
         contrib_df["equity_change"] = pd.to_numeric(contrib_df["equity_change"], errors="coerce")
         contrib_df = contrib_df.sort_values("equity_change", ascending=False)
         bc1, bc2 = st.columns(2)
         with bc1:
             st.caption("Best contributors")
             st.dataframe(
-                contrib_df.head(5).style.format({"equity_change": "${:+,.2f}", "percent_change": "{:+.2f}%"}, na_rep="—"),
-                width="stretch", hide_index=True,
+                contrib_df.head(5).style.format(
+                    {"equity_change": "${:+,.2f}", "percent_change": "{:+.2f}%"}, na_rep="—"
+                ),
+                width="stretch",
+                hide_index=True,
             )
         with bc2:
             st.caption("Worst contributors")
             st.dataframe(
-                contrib_df.tail(5).style.format({"equity_change": "${:+,.2f}", "percent_change": "{:+.2f}%"}, na_rep="—"),
-                width="stretch", hide_index=True,
+                contrib_df.tail(5).style.format(
+                    {"equity_change": "${:+,.2f}", "percent_change": "{:+.2f}%"}, na_rep="—"
+                ),
+                width="stretch",
+                hide_index=True,
             )
 
 
 # ---------------------------------------------------------------------------
 # Tab: Journal
 # ---------------------------------------------------------------------------
+
 
 def _tab_journal(df: pd.DataFrame) -> None:
     import datetime
@@ -1144,27 +1284,35 @@ def _tab_journal(df: pd.DataFrame) -> None:
     journal = load_journal()
 
     if journal.empty:
-        st.info("No journal entries yet. The journal logs position state transitions automatically.")
+        st.info(
+            "No journal entries yet. The journal logs position state transitions automatically."
+        )
     else:
         st.caption(f"{len(journal)} total entries")
-        st.dataframe(journal.sort_values("timestamp", ascending=False).head(50), width="stretch", hide_index=True)
+        st.dataframe(
+            journal.sort_values("timestamp", ascending=False).head(50),
+            width="stretch",
+            hide_index=True,
+        )
 
     st.divider()
     if st.button("📝 Log today's portfolio review", key="pi_log_review"):
         now = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         entries = []
         for _, row in df[df["sleeve"] == "active"].iterrows():
-            entries.append({
-                "timestamp":       now,
-                "symbol":          row.get("symbol", ""),
-                "event_type":      "HOLD_REVIEW",
-                "sleeve":          row.get("sleeve", "active"),
-                "status":          row.get("state", ""),
-                "price":           row.get("current_price"),
-                "composite_score": row.get("value_metric"),
-                "rank_pct":        row.get("rank_pct_now"),
-                "rationale":       row.get("state_reason", ""),
-            })
+            entries.append(
+                {
+                    "timestamp": now,
+                    "symbol": row.get("symbol", ""),
+                    "event_type": "HOLD_REVIEW",
+                    "sleeve": row.get("sleeve", "active"),
+                    "status": row.get("state", ""),
+                    "price": row.get("current_price"),
+                    "composite_score": row.get("value_metric"),
+                    "rank_pct": row.get("rank_pct_now"),
+                    "rationale": row.get("state_reason", ""),
+                }
+            )
         log_portfolio_review(entries)
         st.success(f"Logged review for {len(entries)} active positions.")
         st.cache_data.clear()
@@ -1175,6 +1323,7 @@ def _tab_journal(df: pd.DataFrame) -> None:
 # Dividend section (preserved from original)
 # ---------------------------------------------------------------------------
 
+
 def _dividend_section() -> None:
     div_df = load_latest_csv("dividend_history")
     if div_df is None:
@@ -1182,8 +1331,12 @@ def _dividend_section() -> None:
 
     st.divider()
     st.subheader("Dividend income")
-    div_df["amount"] = pd.to_numeric(div_df.get("amount", pd.Series(dtype=float)), errors="coerce").fillna(0.0)
-    paid = div_df[div_df.get("state", pd.Series()).eq("paid")] if "state" in div_df.columns else div_df
+    div_df["amount"] = pd.to_numeric(
+        div_df.get("amount", pd.Series(dtype=float)), errors="coerce"
+    ).fillna(0.0)
+    paid = (
+        div_df[div_df.get("state", pd.Series()).eq("paid")] if "state" in div_df.columns else div_df
+    )
     total_paid = paid["amount"].sum()
 
     d1, d2, d3 = st.columns(3)
@@ -1202,25 +1355,29 @@ def _dividend_section() -> None:
 # Live broker section (preserved from original)
 # ---------------------------------------------------------------------------
 
+
 def _live_section(etfs: list[str]) -> None:
     st.divider()
     st.subheader("Live broker data")
     live = st.session_state.get("live_enabled", False)
     if not live:
-        st.info("🔒 Live execution is OFF. Enable it in the sidebar to fetch live holdings from Robinhood.")
+        st.info(
+            "🔒 Live execution is OFF. Enable it in the sidebar to fetch live holdings from Robinhood."
+        )
         return
 
     if st.button("Fetch live holdings from Robinhood"):
         with st.spinner("Connecting to Robinhood…"):
             try:
                 from main import _broker, login, save_holdings_csv
+
                 login()
                 holdings = _broker.get_holdings()
                 save_holdings_csv(holdings)
-                cash     = _broker.get_cash()
+                cash = _broker.get_cash()
                 port_val = _broker.get_portfolio_value()
                 st.session_state["live_holdings"] = holdings
-                st.session_state["live_cash"]     = cash
+                st.session_state["live_cash"] = cash
                 st.session_state["live_port_val"] = port_val
                 st.success("✅ Live data fetched and saved to holdings CSV.")
                 st.rerun()
@@ -1232,6 +1389,7 @@ def _live_section(etfs: list[str]) -> None:
 # Main render entry point
 # ---------------------------------------------------------------------------
 
+
 def render() -> None:
     st.title("💼 Portfolio Intelligence")
     st.caption(
@@ -1239,7 +1397,7 @@ def render() -> None:
         f"Data: holdings {data_date('holdings')} | universe {data_date('agg_data')}"
     )
 
-    cfg  = load_config_raw()
+    cfg = load_config_raw()
     etfs = cfg.get("etfs", [])
 
     holdings = _load_holdings()
@@ -1251,22 +1409,24 @@ def render() -> None:
         _live_section(etfs)
         return
 
-    agg         = _load_agg()
-    buy_ctx     = _load_buy_context()
+    agg = _load_agg()
+    buy_ctx = _load_buy_context()
     peak_prices = _load_peak_prices()
 
     with st.spinner("Building portfolio intelligence…"):
         df = _enrich_holdings(holdings, agg, buy_ctx, peak_prices, etfs)
 
-    tabs = st.tabs([
-        "📊 Overview",
-        "🧠 Holdings Intel",
-        "📈 Active Sleeve",
-        "🏦 ETF Sleeve",
-        "📐 Attribution",
-        "📔 Journal",
-        "🗺️ Factor Lens",
-    ])
+    tabs = st.tabs(
+        [
+            "📊 Overview",
+            "🧠 Holdings Intel",
+            "📈 Active Sleeve",
+            "🏦 ETF Sleeve",
+            "📐 Attribution",
+            "📔 Journal",
+            "🗺️ Factor Lens",
+        ]
+    )
 
     with tabs[0]:
         _tab_overview(df, etfs)
@@ -1289,6 +1449,7 @@ def render() -> None:
 
     with tabs[6]:
         from ui.components.factor_map import render_portfolio_lens
+
         render_portfolio_lens()
 
     _live_section(etfs)

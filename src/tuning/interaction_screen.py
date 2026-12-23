@@ -19,6 +19,7 @@ Reuses the robust objective (robust_scan.run_robust_scan), preset composition
 This is a research diagnostic (like stability-scan) — the full 5-cluster screen is an
 overnight job; use the `quick` profile for a smoke run.
 """
+
 from __future__ import annotations
 
 import logging
@@ -71,6 +72,7 @@ class InteractionResult:
 
     def pairs_df(self):
         import pandas as pd
+
         rows = [
             {
                 "pair": f"{p.a} × {p.b}",
@@ -89,6 +91,7 @@ class InteractionResult:
     def matrix_df(self):
         """Symmetric cluster×cluster interaction-score matrix (diagonal = marginal)."""
         import pandas as pd
+
         names = list(self.marginals)
         mat = pd.DataFrame(np.nan, index=names, columns=names, dtype=float)
         for n in names:
@@ -109,8 +112,20 @@ def _verdict(interaction: float, displacement: float) -> str:
     return "⚪ ~independent"
 
 
-def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, baseline=None,
-                 regime_scope: str = "all", checkpoint_cb=None, x0=None, max_seconds=None):
+def _tune_subset(
+    precomp,
+    preset,
+    run_matrix,
+    scope,
+    maxiter,
+    popsize,
+    seed=42,
+    baseline=None,
+    regime_scope: str = "all",
+    checkpoint_cb=None,
+    x0=None,
+    max_seconds=None,
+):
     """
     Optimize a preset's active subset over the robust_scan objective, holding all
     other slots at `baseline` (defaults to current config). Returns a MarginalResult,
@@ -148,7 +163,8 @@ def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, 
         logger.warning(
             "preset %r has NO tunable slots under scope %r — every slot it unfreezes is "
             "frozen (check tuning.frozen_parameters). This stage is a no-op.",
-            preset, scope,
+            preset,
+            scope,
         )
         return None
     frozen = _current_params() if baseline is None else np.asarray(baseline, dtype=float).copy()
@@ -158,8 +174,9 @@ def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, 
     def _obj(reduced: np.ndarray) -> float:
         full = _expand_params(reduced, active, frozen)
         try:
-            scan = run_robust_scan(precomp, params=full, run_matrix=run_matrix, scope=scope,
-                                   regime_scope=regime_scope)
+            scan = run_robust_scan(
+                precomp, params=full, run_matrix=run_matrix, scope=scope, regime_scope=regime_scope
+            )
             return -float(scan.overall_robust_score)
         except Exception:
             # differential_evolution MINIMIZES this objective and robust scores are
@@ -178,7 +195,9 @@ def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, 
         else:
             logger.warning(
                 "%s: ignoring warm-start x0 of length %d (expected %d active slots)",
-                preset, x0_arr.size, len(active_bounds),
+                preset,
+                x0_arr.size,
+                len(active_bounds),
             )
 
     if checkpoint_cb is not None or max_seconds is not None:
@@ -193,10 +212,10 @@ def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, 
             gen["n"] += 1
             best_x, best_fun = None, None
             if intermediate_result is not None:
-                if hasattr(intermediate_result, "x"):          # modern OptimizeResult
+                if hasattr(intermediate_result, "x"):  # modern OptimizeResult
                     best_x = np.asarray(intermediate_result.x, dtype=float)
                     best_fun = float(getattr(intermediate_result, "fun", np.nan))
-                else:                                          # legacy positional xk
+                else:  # legacy positional xk
                     best_x = np.asarray(intermediate_result, dtype=float)
             if checkpoint_cb is not None and best_x is not None:
                 try:
@@ -206,27 +225,60 @@ def _tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize, seed=42, 
             if max_seconds is not None and (time.time() - started) >= float(max_seconds):
                 logger.warning(
                     "%s: wall-clock budget %.0fs reached after %d generations — "
-                    "stopping DE cleanly with best-so-far.", preset, float(max_seconds), gen["n"],
+                    "stopping DE cleanly with best-so-far.",
+                    preset,
+                    float(max_seconds),
+                    gen["n"],
                 )
-                return True   # scipy stops the run and returns the incumbent best
+                return True  # scipy stops the run and returns the incumbent best
             return False
 
         de_kwargs["callback"] = _de_callback
 
-    res = differential_evolution(
-        _obj, active_bounds, maxiter=maxiter, popsize=popsize,
-        tol=0.01, seed=seed, workers=1, polish=True, **de_kwargs,
-    )
+    # One bar per optimizer run, one tick per generation. It chains to the
+    # checkpoint / wall-clock callback above and returns that callback's verdict,
+    # so it never changes when the search stops.
+    from core.progress import open_track
+
+    _inner_cb = de_kwargs.get("callback")
+    _gen_bar = open_track(maxiter, f"Optimizer · {preset}", "generations")
+
+    def _tracked_cb(intermediate_result=None, convergence=None):
+        fun = getattr(intermediate_result, "fun", None)
+        _gen_bar.advance(note=f"best {-float(fun):.4f}" if fun is not None else None)
+        if _inner_cb is not None:
+            return _inner_cb(intermediate_result=intermediate_result, convergence=convergence)
+        return False
+
+    de_kwargs["callback"] = _tracked_cb
+    try:
+        res = differential_evolution(
+            _obj,
+            active_bounds,
+            maxiter=maxiter,
+            popsize=popsize,
+            tol=0.01,
+            seed=seed,
+            workers=1,
+            polish=True,
+            **de_kwargs,
+        )
+    finally:
+        _gen_bar.close()
     return MarginalResult(
-        name=preset, score=-float(res.fun),
-        params=_expand_params(res.x, active, frozen), active=active,
+        name=preset,
+        score=-float(res.fun),
+        params=_expand_params(res.x, active, frozen),
+        active=active,
     )
 
 
-def _displacement(joint: MarginalResult, marg_a: MarginalResult, marg_b: MarginalResult,
-                  scope: str) -> float:
+def _displacement(
+    joint: MarginalResult, marg_a: MarginalResult, marg_b: MarginalResult, scope: str
+) -> float:
     """Mean normalized move of each group's joint optimum from its solo optimum."""
     from .constants import _effective_bounds
+
     bounds = _effective_bounds(scope)
     moves: list[float] = []
     for marg in (marg_a, marg_b):
@@ -255,8 +307,7 @@ def screen_interactions(
 
     out = InteractionResult(scope=scope)
     for n in names:
-        m = _tune_subset(precomp, n, run_matrix, scope, maxiter, popsize,
-                         regime_scope=regime_scope)
+        m = _tune_subset(precomp, n, run_matrix, scope, maxiter, popsize, regime_scope=regime_scope)
         if m is not None:
             out.marginals[n] = m
         done += 1
@@ -270,16 +321,24 @@ def screen_interactions(
             if progress_callback:
                 progress_callback(done, total)
             continue
-        joint = _tune_subset(precomp, f"{a}+{b}", run_matrix, scope, maxiter, popsize,
-                             regime_scope=regime_scope)
+        joint = _tune_subset(
+            precomp, f"{a}+{b}", run_matrix, scope, maxiter, popsize, regime_scope=regime_scope
+        )
         if joint is not None:
             interaction = joint.score - max(ma.score, mb.score)
             disp = _displacement(joint, ma, mb, scope)
-            out.pairs.append(PairResult(
-                a=a, b=b, score_a=ma.score, score_b=mb.score, score_joint=joint.score,
-                interaction=interaction, displacement=disp,
-                verdict=_verdict(interaction, disp),
-            ))
+            out.pairs.append(
+                PairResult(
+                    a=a,
+                    b=b,
+                    score_a=ma.score,
+                    score_b=mb.score,
+                    score_joint=joint.score,
+                    interaction=interaction,
+                    displacement=disp,
+                    verdict=_verdict(interaction, disp),
+                )
+            )
         done += 1
         if progress_callback:
             progress_callback(done, total)

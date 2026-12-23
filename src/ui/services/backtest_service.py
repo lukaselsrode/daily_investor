@@ -13,6 +13,7 @@ re-downloading on every button click within the same Streamlit session as long a
 the parameters haven't changed.  The cache is intentionally per-session (not
 cross-session) because the underlying data files change daily.
 """
+
 from __future__ import annotations
 
 
@@ -30,17 +31,20 @@ def load_precomp(n_days: int, mode: str | None = None):
         import streamlit as st
 
         from util import BACKTEST_PARAMS
+
         cache = st.session_state.setdefault("_precomp_cache", {})
         # Include the survivorship-free flag in the cache key so the UI toggle actually takes effect —
         # otherwise flipping it would return the stale precomp loaded under the previous setting.
         key = (n_days, mode, bool(BACKTEST_PARAMS.get("survivorship_free", False)))
         if key not in cache:
             from backtesting.data_loader import load_and_precompute
+
             cache[key] = load_and_precompute(n_days, mode=mode)
         return cache[key]
     except Exception:
         # Outside Streamlit context (tests, CLI): fall through to direct load.
         from backtesting.data_loader import load_and_precompute
+
         return load_and_precompute(n_days, mode=mode)
 
 
@@ -55,6 +59,7 @@ def run_single_backtest(
 ):
     """Run one historical backtest window. Returns BacktestResult."""
     from backtesting.engine import BacktestEngine
+
     return BacktestEngine().run(
         n_days=n_days,
         mode=mode,
@@ -79,6 +84,7 @@ def run_random_windows(
 ):
     """Sample N random windows and aggregate results. Returns RandomWindowSummary."""
     from backtesting.random_walk import random_window_backtest
+
     precomp = load_precomp(n_days, mode=mode)
     return random_window_backtest(
         precomp,
@@ -103,12 +109,20 @@ def run_robust_scan(
 ):
     """Load precomp for n_days then run the multi-cell robust scan. Returns RobustScanResult."""
     from tuning.robust_scan import run_robust_scan as _run
+
     precomp = load_precomp(n_days, mode=mode)
-    return _run(precomp, params=params, run_matrix=run_matrix, scope=scope,
-                regime_scope=regime_scope, progress_callback=progress_callback)
+    return _run(
+        precomp,
+        params=params,
+        run_matrix=run_matrix,
+        scope=scope,
+        regime_scope=regime_scope,
+        progress_callback=progress_callback,
+    )
 
 
 def list_saved_runs():
     """Return metadata list of saved backtest artifact runs."""
     from backtesting.artifacts import list_saved_runs as _list
+
     return _list()

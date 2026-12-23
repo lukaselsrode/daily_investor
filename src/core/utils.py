@@ -1,4 +1,5 @@
 """core/utils.py — Pure utility functions with no project dependencies."""
+
 import asyncio
 import concurrent.futures
 
@@ -28,6 +29,7 @@ def load_config_raw() -> dict:
     import yaml
 
     from core.paths import CONFIG_FILE
+
     try:
         with open(CONFIG_FILE) as f:
             return yaml.safe_load(f) or {}

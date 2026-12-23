@@ -1,4 +1,5 @@
 """reporting — Attribution, diagnostics, plots, and HTML reports."""
+
 from .attribution import AttributionReporter, classify_stability, compute_parameter_stability
 from .diagnostics import (
     DiagnosticsReporter,

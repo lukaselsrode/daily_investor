@@ -23,6 +23,7 @@ robust_score formula
   Rewards:  excess return vs SPY (the dominant term), risk-adjusted performance,
   consistency. Penalizes: deep drawdowns, high turnover, return volatility.
 """
+
 from __future__ import annotations
 
 import logging
@@ -31,6 +32,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+
+from util import BACKTEST_PARAMS
 
 from .regime_scope import eligible_window_starts, regime_labels, slice_precomp
 from .simulator import run_simulation
@@ -43,9 +46,11 @@ logger = logging.getLogger(__name__)
 # Data types
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class WindowResult:
     """Metrics for a single random backtest window."""
+
     window_id: int
     start_day: int
     end_day: int
@@ -74,6 +79,7 @@ class WindowResult:
 @dataclass
 class RandomWindowSummary:
     """Aggregated results across all random windows."""
+
     n_windows: int
     window_days: int
     params_used: np.ndarray
@@ -104,19 +110,19 @@ class RandomWindowSummary:
             return pd.DataFrame()
         rows = [
             {
-                "window_id":        w.window_id,
-                "start_day":        w.start_day,
-                "end_day":          w.end_day,
-                "strategy_return":  w.strategy_return,
+                "window_id": w.window_id,
+                "start_day": w.start_day,
+                "end_day": w.end_day,
+                "strategy_return": w.strategy_return,
                 "benchmark_return": w.benchmark_return,
-                "excess_return":    w.excess_return,
-                "sharpe":           w.sharpe,
-                "calmar":           w.calmar,
-                "max_drawdown":     w.max_drawdown,
-                "turnover":         w.turnover,
-                "trades":           w.trades,
-                "avg_positions":    w.avg_positions,
-                "beats_benchmark":  w.wins_benchmark,
+                "excess_return": w.excess_return,
+                "sharpe": w.sharpe,
+                "calmar": w.calmar,
+                "max_drawdown": w.max_drawdown,
+                "turnover": w.turnover,
+                "trades": w.trades,
+                "avg_positions": w.avg_positions,
+                "beats_benchmark": w.wins_benchmark,
             }
             for w in self.window_results
         ]
@@ -124,18 +130,18 @@ class RandomWindowSummary:
 
     def summary_dict(self) -> dict:
         return {
-            "n_windows":           self.n_windows,
-            "window_days":         self.window_days,
-            "median_return":       f"{self.median_strategy_return:+.1%}",
-            "median_benchmark":    f"{self.median_benchmark_return:+.1%}",
-            "median_excess":       f"{self.median_excess_return:+.1%}",
-            "median_sharpe":       f"{self.median_sharpe:.3f}",
-            "median_drawdown":     f"{self.median_drawdown:.1%}",
-            "pct_beating":         f"{self.pct_beating_benchmark:.0%}",
+            "n_windows": self.n_windows,
+            "window_days": self.window_days,
+            "median_return": f"{self.median_strategy_return:+.1%}",
+            "median_benchmark": f"{self.median_benchmark_return:+.1%}",
+            "median_excess": f"{self.median_excess_return:+.1%}",
+            "median_sharpe": f"{self.median_sharpe:.3f}",
+            "median_drawdown": f"{self.median_drawdown:.1%}",
+            "pct_beating": f"{self.pct_beating_benchmark:.0%}",
             "worst_decile_return": f"{self.worst_decile_return:+.1%}",
-            "worst_decile_dd":     f"{self.worst_decile_drawdown:.1%}",
-            "std_excess":          f"{self.std_excess_return:.3f}",
-            "robust_score":        f"{self.robust_score:.4f}",
+            "worst_decile_dd": f"{self.worst_decile_drawdown:.1%}",
+            "std_excess": f"{self.std_excess_return:.3f}",
+            "robust_score": f"{self.robust_score:.4f}",
         }
 
 
@@ -149,11 +155,11 @@ class RandomWindowSummary:
 # while annualized short-window sharpe is ~±2: the old 0.50 sharpe weight made the
 # score ~95% Sharpe. 0.05 * sharpe (~±0.10) and 0.10 * pct_beating (~0-0.10) keep
 # both as tie-breakers of the same magnitude as the excess term, not its master.
-ROBUST_W_SHARPE      = 0.05
+ROBUST_W_SHARPE = 0.05
 ROBUST_W_PCT_BEATING = 0.10
-ROBUST_W_DRAWDOWN    = 0.50
-ROBUST_W_TURNOVER    = 0.25
-ROBUST_W_STD_EXCESS  = 0.25
+ROBUST_W_DRAWDOWN = 0.50
+ROBUST_W_TURNOVER = 0.25
+ROBUST_W_STD_EXCESS = 0.25
 
 
 def compute_robust_score(
@@ -174,11 +180,11 @@ def compute_robust_score(
     """
     return (
         median_excess
-        + ROBUST_W_SHARPE      * median_sharpe
+        + ROBUST_W_SHARPE * median_sharpe
         + ROBUST_W_PCT_BEATING * pct_beating
-        - ROBUST_W_DRAWDOWN    * abs(worst_decile_dd)
-        - ROBUST_W_TURNOVER    * median_turnover
-        - ROBUST_W_STD_EXCESS  * std_excess
+        - ROBUST_W_DRAWDOWN * abs(worst_decile_dd)
+        - ROBUST_W_TURNOVER * median_turnover
+        - ROBUST_W_STD_EXCESS * std_excess
     )
 
 
@@ -194,14 +200,15 @@ _slice_precomp = slice_precomp
 # Core engine
 # ---------------------------------------------------------------------------
 
+
 def random_window_backtest(
     precomp: PrecomputedData,
     params: np.ndarray,
     n_windows: int = 20,
     window_days: int = 60,
     seed: int = 42,
-    starting_capital: float = 10_000.0,
-    weekly_contribution: float = 0.0,
+    starting_capital: float | None = None,
+    weekly_contribution: float | None = None,
     slippage_bps: float = 10.0,
     commission_per_trade: float = 0.0,
     rebalance_frequency_days: int = 5,
@@ -216,12 +223,15 @@ def random_window_backtest(
 
     Args:
         precomp:                  Precomputed data (must have >= window_days + 1 rows).
-        params:                   15-element strategy parameter vector.
+        params:                   Strategy parameter vector. None → the FULL live-config
+                                  vector (tuning.constants._current_params).
         n_windows:                Number of random windows to evaluate.
         window_days:              Length of each window in trading days.
         seed:                     Random seed for reproducibility.
         starting_capital:         Capital deployed at the start of each window.
+                                  None → backtest.starting_capital from config.
         weekly_contribution:      Cash added each rebalance cycle.
+                                  None → backtest.weekly_contribution from config.
         slippage_bps:             Slippage in basis points per trade.
         commission_per_trade:     Fixed commission per trade.
         rebalance_frequency_days: Days between rebalance cycles.
@@ -233,8 +243,21 @@ def random_window_backtest(
     n_total = precomp.prices.shape[0]
 
     if params is None:
-        from backtesting.simulator import get_default_params
-        params = get_default_params()
+        # The FULL live vector, as run_backtest_report does. The 16-slot
+        # get_default_params() silently dropped every slot past 15 — the regime tilt,
+        # candidate filters and sizing/exit overrides — so the "default" run was not
+        # the configured strategy.
+        from tuning.constants import _current_params
+
+        params = _current_params()
+
+    # Robust scores must be measured under the same capital/contribution schedule as
+    # gate_simulation (tuning/objective.py). The old $10k / $0-per-week defaults scored
+    # a lump-sum strategy that the live account — which deploys weekly — never runs.
+    if starting_capital is None:
+        starting_capital = float(BACKTEST_PARAMS.get("starting_capital", 10_000.0))
+    if weekly_contribution is None:
+        weekly_contribution = float(BACKTEST_PARAMS.get("weekly_contribution", 0.0))
 
     if n_total < window_days + 1:
         raise ValueError(
@@ -262,13 +285,17 @@ def random_window_backtest(
     if actual_n < n_windows:
         logger.warning(
             "Only %d unique start positions available (requested %d windows). Using %d.",
-            n_possible, n_windows, actual_n,
+            n_possible,
+            n_windows,
+            actual_n,
         )
 
     # Sample without replacement from eligible starts; then wrap if more requested.
     replace = actual_n > n_possible
     raw_positions = rng.choice(n_possible, size=actual_n, replace=replace)
-    start_indices = sorted(int(eligible_starts[pos]) for pos in set(int(p) for p in raw_positions))[:actual_n]
+    start_indices = sorted(int(eligible_starts[pos]) for pos in set(int(p) for p in raw_positions))[
+        :actual_n
+    ]
 
     results: list[WindowResult] = []
 
@@ -277,14 +304,15 @@ def random_window_backtest(
             progress_callback(wid, len(start_indices))
 
         end = start + window_days
-        s   = slice(start, end)
+        s = slice(start, end)
 
         try:
             win_precomp = _slice_precomp(precomp, s)
             # archetype_aware is left at its config-following default on purpose: the
             # robust scan must simulate the same per-archetype exit ladder live runs.
             sim = run_simulation(
-                win_precomp, params,
+                win_precomp,
+                params,
                 starting_capital=starting_capital,
                 slippage_bps=slippage_bps,
                 commission_per_trade=commission_per_trade,
@@ -305,82 +333,92 @@ def random_window_backtest(
             bench_win = precomp.benchmark_prices[s]
             bench_eq = (bench_win / max(bench_win[0], 1e-9)) if len(bench_win) > 0 else None
 
-            results.append(WindowResult(
-                window_id=wid,
-                start_day=start,
-                end_day=end,
-                strategy_return=sim.total_return,
-                benchmark_return=bench_ret,
-                excess_return=excess,
-                sharpe=sim.sharpe,
-                max_drawdown=sim.max_drawdown,
-                calmar=sim.calmar,
-                turnover=sim.turnover_estimate,
-                trades=sim.trades_made,
-                avg_positions=sim.average_positions,
-                wins_benchmark=excess > 0,
-                equity_curve=sim.equity_curve.copy() if len(sim.equity_curve) > 0 else None,
-                benchmark_equity=bench_eq,
-                active_return=sim.active_total_return,
-                active_excess_return=sim.active_excess_return,
-                active_sharpe=sim.active_sharpe,
-                active_drawdown=sim.active_max_drawdown,
-                active_equity_curve=(
-                    sim.active_equity_curve.copy()
-                    if sim.active_equity_curve is not None and len(sim.active_equity_curve) > 0
-                    else None
-                ),
-                wins_benchmark_active=(
-                    sim.active_excess_return > 0 if sim.active_excess_return is not None else None
-                ),
-            ))
+            results.append(
+                WindowResult(
+                    window_id=wid,
+                    start_day=start,
+                    end_day=end,
+                    strategy_return=sim.total_return,
+                    benchmark_return=bench_ret,
+                    excess_return=excess,
+                    sharpe=sim.sharpe,
+                    max_drawdown=sim.max_drawdown,
+                    calmar=sim.calmar,
+                    turnover=sim.turnover_estimate,
+                    trades=sim.trades_made,
+                    avg_positions=sim.average_positions,
+                    wins_benchmark=excess > 0,
+                    equity_curve=sim.equity_curve.copy() if len(sim.equity_curve) > 0 else None,
+                    benchmark_equity=bench_eq,
+                    active_return=sim.active_total_return,
+                    active_excess_return=sim.active_excess_return,
+                    active_sharpe=sim.active_sharpe,
+                    active_drawdown=sim.active_max_drawdown,
+                    active_equity_curve=(
+                        sim.active_equity_curve.copy()
+                        if sim.active_equity_curve is not None and len(sim.active_equity_curve) > 0
+                        else None
+                    ),
+                    wins_benchmark_active=(
+                        sim.active_excess_return > 0
+                        if sim.active_excess_return is not None
+                        else None
+                    ),
+                )
+            )
         except Exception as exc:
             logger.warning("Window %d (days %d–%d) failed: %s", wid, start, end, exc)
             continue
 
     if not results:
-        raise RuntimeError("All random windows failed. Check data quality and window_days vs n_total.")
+        raise RuntimeError(
+            "All random windows failed. Check data quality and window_days vs n_total."
+        )
 
-    returns    = np.array([r.strategy_return for r in results])
-    excess_arr = np.array([r.excess_return   for r in results])
-    sharpes    = np.array([r.sharpe          for r in results])
-    dds        = np.array([r.max_drawdown    for r in results])
-    calmars    = np.array([r.calmar          for r in results])
-    turns      = np.array([r.turnover        for r in results])
-    benches    = np.array([r.benchmark_return for r in results])
+    returns = np.array([r.strategy_return for r in results])
+    excess_arr = np.array([r.excess_return for r in results])
+    sharpes = np.array([r.sharpe for r in results])
+    dds = np.array([r.max_drawdown for r in results])
+    calmars = np.array([r.calmar for r in results])
+    turns = np.array([r.turnover for r in results])
+    benches = np.array([r.benchmark_return for r in results])
 
-    worst_decile_ret = float(np.percentile(returns,    10))
-    worst_decile_dd  = float(np.percentile(dds,        10))
-    pct_beating      = float(np.mean([r.wins_benchmark for r in results]))
-    std_excess       = float(np.std(excess_arr)) if len(excess_arr) > 1 else 0.0
+    worst_decile_ret = float(np.percentile(returns, 10))
+    worst_decile_dd = float(np.percentile(dds, 10))
+    pct_beating = float(np.mean([r.wins_benchmark for r in results]))
+    std_excess = float(np.std(excess_arr)) if len(excess_arr) > 1 else 0.0
 
-    med_excess   = float(np.median(excess_arr))
-    med_sharpe   = float(np.median(sharpes))
-    med_calmar   = float(np.median(calmars))
-    med_dd       = float(np.median(dds))
+    med_excess = float(np.median(excess_arr))
+    med_sharpe = float(np.median(sharpes))
+    med_calmar = float(np.median(calmars))
+    med_dd = float(np.median(dds))
     med_turnover = float(np.median(turns))
 
     robust = compute_robust_score(
-        med_excess, med_sharpe, pct_beating,
-        worst_decile_dd, med_turnover, std_excess,
+        med_excess,
+        med_sharpe,
+        pct_beating,
+        worst_decile_dd,
+        med_turnover,
+        std_excess,
     )
 
     _active_median_excess: float | None = None
     _active_median_sharpe: float | None = None
-    _active_pct_beating:   float | None = None
-    _active_worst_dd:      float | None = None
-    _active_robust:        float | None = None
+    _active_pct_beating: float | None = None
+    _active_worst_dd: float | None = None
+    _active_robust: float | None = None
 
     if scope == "active_sleeve_compounding":
-        a_exc  = [r.active_excess_return for r in results if r.active_excess_return is not None]
-        a_sh   = [r.active_sharpe        for r in results if r.active_sharpe        is not None]
-        a_dd   = [r.active_drawdown      for r in results if r.active_drawdown      is not None]
+        a_exc = [r.active_excess_return for r in results if r.active_excess_return is not None]
+        a_sh = [r.active_sharpe for r in results if r.active_sharpe is not None]
+        a_dd = [r.active_drawdown for r in results if r.active_drawdown is not None]
         a_beat = [r.wins_benchmark_active for r in results if r.wins_benchmark_active is not None]
         if a_exc:
             _active_median_excess = float(np.median(a_exc))
             _active_median_sharpe = float(np.median(a_sh)) if a_sh else 0.0
-            _active_pct_beating   = float(np.mean(a_beat)) if a_beat else 0.0
-            _active_worst_dd      = float(np.percentile(a_dd, 10)) if a_dd else 0.0
+            _active_pct_beating = float(np.mean(a_beat)) if a_beat else 0.0
+            _active_worst_dd = float(np.percentile(a_dd, 10)) if a_dd else 0.0
             # Same excess-dominant weighting as the overall robust score.
             _active_robust = compute_robust_score(
                 _active_median_excess,

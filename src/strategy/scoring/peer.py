@@ -245,8 +245,8 @@ def blend_relative(
         weights = {"industry_relative": 0.60, "sector_relative": 0.25, "market_relative": 0.15}
 
     w_ind = float(weights.get("industry_relative", 0.60))
-    w_sec = float(weights.get("sector_relative",   0.25))
-    w_mkt = float(weights.get("market_relative",   0.15))
+    w_sec = float(weights.get("sector_relative", 0.25))
+    w_mkt = float(weights.get("market_relative", 0.15))
 
     idx = market_rank_series.index
     if industry_has is None:
@@ -258,7 +258,7 @@ def blend_relative(
     reason = pd.Series(_FALLBACK_MISSING, index=idx, dtype="object")
 
     ind_vals = pd.to_numeric(industry_rank, errors="coerce").reindex(idx)
-    sec_vals = pd.to_numeric(sector_rank,   errors="coerce").reindex(idx)
+    sec_vals = pd.to_numeric(sector_rank, errors="coerce").reindex(idx)
     mkt_vals = pd.to_numeric(market_rank_series, errors="coerce").reindex(idx)
 
     if group_by == "industry":
@@ -300,7 +300,11 @@ def blend_relative(
             + w_sec * sec_present.astype(float)
             + w_mkt * mkt_present.astype(float)
         )
-        numer = w_ind * ind_part + w_sec * sec_part * sec_present.astype(float) + w_mkt * mkt_part * mkt_present.astype(float)
+        numer = (
+            w_ind * ind_part
+            + w_sec * sec_part * sec_present.astype(float)
+            + w_mkt * mkt_part * mkt_present.astype(float)
+        )
         blended.loc[primary_has] = (numer[primary_has] / denom[primary_has]).values
         reason.loc[primary_has] = primary_label
 
@@ -345,7 +349,9 @@ def compute_peer_relative(
     min_n = int(ps.get("min_group_size", 8))
     wz = float(ps.get("winsorize_pct", 0.05))
     clamp = (float(ps.get("clamp_low", -1.0)), float(ps.get("clamp_high", 1.5)))
-    weights = ps.get("blend", {"industry_relative": 0.60, "sector_relative": 0.25, "market_relative": 0.15})
+    weights = ps.get(
+        "blend", {"industry_relative": 0.60, "sector_relative": 0.25, "market_relative": 0.15}
+    )
     method = str(ps.get("method", "percentile"))
 
     industry = df.get("industry")
@@ -355,8 +361,12 @@ def compute_peer_relative(
 
     if industry is not None:
         ind_rank, ind_has = rank_fn(
-            values, industry, higher_is_better=higher_is_better,
-            min_group_size=min_n, winsorize_pct=wz, clamp=clamp,
+            values,
+            industry,
+            higher_is_better=higher_is_better,
+            min_group_size=min_n,
+            winsorize_pct=wz,
+            clamp=clamp,
         )
     else:
         ind_rank = pd.Series(np.nan, index=values.index)
@@ -364,8 +374,12 @@ def compute_peer_relative(
 
     if sector is not None:
         sec_rank, sec_has = rank_fn(
-            values, sector, higher_is_better=higher_is_better,
-            min_group_size=min_n, winsorize_pct=wz, clamp=clamp,
+            values,
+            sector,
+            higher_is_better=higher_is_better,
+            min_group_size=min_n,
+            winsorize_pct=wz,
+            clamp=clamp,
         )
     else:
         sec_rank = pd.Series(np.nan, index=values.index)
@@ -374,8 +388,11 @@ def compute_peer_relative(
     mkt_rank = market_rank(values, higher_is_better=higher_is_better, winsorize_pct=wz, clamp=clamp)
 
     blended, reason = blend_relative(
-        ind_rank, sec_rank, mkt_rank,
-        industry_has=ind_has, sector_has=sec_has,
+        ind_rank,
+        sec_rank,
+        mkt_rank,
+        industry_has=ind_has,
+        sector_has=sec_has,
         weights=weights,
         group_by=str(ps.get("group_by", "industry")),
         fallback_group_by=str(ps.get("fallback_group_by", "sector")),

@@ -44,8 +44,8 @@ _SECTOR_NORMALIZATION = {
     "Finance": "Financial",
     "Energy Minerals": "Energy",
     "Non-Energy Minerals": "Basic Materials",
-    "Non Energy Minerals": "Basic Materials",   # spelling variant in source data
-    "Consumer Non Durables": "Consumer Non-Durables",   # spelling variant in source data
+    "Non Energy Minerals": "Basic Materials",  # spelling variant in source data
+    "Consumer Non Durables": "Consumer Non-Durables",  # spelling variant in source data
     "Process Industries": "Basic Materials",
     "Producer Manufacturing": "Industrials",
     "Industrial Services": "Industrials",
@@ -88,7 +88,7 @@ _FMP_SECTOR_TO_BENCHMARK = {
 # GICS-industry keyword → benchmark key, to disambiguate broad GICS sectors. Checked
 # (case-insensitive substring) before the sector-level map.
 _FMP_INDUSTRY_HINTS = {
-    "reit": "Real Estate",            # before 'retail' — 'REIT - Retail' is real estate, not a retailer
+    "reit": "Real Estate",  # before 'retail' — 'REIT - Retail' is real estate, not a retailer
     "real estate": "Real Estate",
     "semiconductor": "Electronic Technology",
     "hardware": "Electronic Technology",
@@ -145,7 +145,10 @@ def get_investment_ratios(sector: str, industry: str | None = None) -> list[floa
         if sector:
             logger.warning(
                 "No benchmark for sector %r (industry %r) → DEFAULT %s; "
-                "add it to _SECTOR_NORMALIZATION / ratios.yaml", sector, industry, DEFAULT,
+                "add it to _SECTOR_NORMALIZATION / ratios.yaml",
+                sector,
+                industry,
+                DEFAULT,
             )
         return DEFAULT
 
@@ -166,15 +169,25 @@ def get_investment_ratios(sector: str, industry: str | None = None) -> list[floa
 
     try:
         query = _split_to_set(industry)
-        best, best_diff = None, float("inf")
+        best, best_diff, best_extra = None, float("inf"), float("inf")
         for key in sector_cfg:
             if key == "default":
                 continue
-            diff = len(query.difference(_split_to_set(key)))
-            if diff == 0 and len(_split_to_set(key)) == len(query):
+            key_tokens = _split_to_set(key)
+            diff = len(query.difference(key_tokens))
+            if diff == 0 and len(key_tokens) == len(query):
                 return _coerce(sector_cfg[key])
-            if diff < best_diff:
-                best_diff, best = diff, key
+            # A candidate must share at least one word with the industry. Without
+            # this, any industry of <= 2 tokens "matched" the first sub-industry
+            # of its sector with nothing in common ("Industrial Machinery" →
+            # "Aerospace Defense", "Financial Conglomerates" → "Banks").
+            if diff >= len(query):
+                continue
+            # Equal diff means equal overlap, so break ties on the tighter key
+            # (fewest key words the industry does not mention).
+            extra = len(key_tokens.difference(query))
+            if (diff, extra) < (best_diff, best_extra):
+                best_diff, best_extra, best = diff, extra, key
         if best and best_diff < 3:
             return _coerce(sector_cfg[best])
     except Exception as e:
@@ -293,11 +306,14 @@ def update_industry_valuations(verbose: bool = True) -> None:
                 updated_pb = new_pb if new_pb is not None else old_pb
                 if updated_pe != old_pe or updated_pb != old_pb:
                     industries["default"] = [updated_pe, updated_pb]
-                    changes.append({
-                        "type": "sector", "name": sector_yaml,
-                        "old": f"PE={old_pe}, PB={old_pb}",
-                        "new": f"PE={updated_pe}, PB={updated_pb}",
-                    })
+                    changes.append(
+                        {
+                            "type": "sector",
+                            "name": sector_yaml,
+                            "old": f"PE={old_pe}, PB={old_pb}",
+                            "new": f"PE={updated_pe}, PB={updated_pb}",
+                        }
+                    )
 
         for ind_yaml, metrics in industries.items():
             if ind_yaml == "default" or not isinstance(metrics, list) or len(metrics) < 2:
@@ -316,20 +332,31 @@ def update_industry_valuations(verbose: bool = True) -> None:
                 metrics[1] = new_pb
                 changed = True
             if changed:
-                changes.append({
-                    "type": "industry", "sector": sector_yaml, "name": ind_yaml,
-                    "old": f"PE={old_pe}, PB={old_pb}",
-                    "new": f"PE={metrics[0]}, PB={metrics[1]}",
-                })
+                changes.append(
+                    {
+                        "type": "industry",
+                        "sector": sector_yaml,
+                        "name": ind_yaml,
+                        "old": f"PE={old_pe}, PB={old_pb}",
+                        "new": f"PE={metrics[0]}, PB={metrics[1]}",
+                    }
+                )
 
     if changes:
         with open(RATIOS_FILE, "w") as f:
             yaml.dump(ratios, f, default_flow_style=False, sort_keys=False)
         if verbose:
-            logger.info("Updated %d valuations in ratios.yaml", len(changes))
+            _n_sec = sum(1 for c in changes if c["type"] == "sector")
+            logger.info(
+                "Updated %d valuations in ratios.yaml (%d sector, %d industry)",
+                len(changes),
+                _n_sec,
+                len(changes) - _n_sec,
+            )
+            # One line per changed benchmark is DEBUG detail, not run progress.
             for c in changes:
                 loc = c["name"] if c["type"] == "sector" else f"{c['sector']} / {c['name']}"
-                logger.info("  %s %s: %s → %s", c["type"].upper(), loc, c["old"], c["new"])
+                logger.debug("  %s %s: %s → %s", c["type"].upper(), loc, c["old"], c["new"])
     else:
         if verbose:
             logger.info("No valuation changes detected")

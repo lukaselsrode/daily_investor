@@ -21,10 +21,12 @@ import streamlit as st
 # Data loading
 # ---------------------------------------------------------------------------
 
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _load_universe() -> tuple[pd.DataFrame, str]:
     try:
         from portfolio.visualization.factor_map import load_universe_with_holdings
+
         df = load_universe_with_holdings()
         n_owned = int(df["owned"].astype(bool).sum()) if "owned" in df.columns else 0
         return df, f"{len(df):,} symbols  ·  {n_owned} owned"
@@ -72,7 +74,7 @@ def _add_diversification_scores(df: pd.DataFrame, factors: list[str]) -> pd.Data
     if "symbol" in df.columns and len(owned_feat) > 0:
         owned_syms = df.loc[df["_role"] == "owned", "symbol"].values
         diff = feat_std[:, np.newaxis, :] - owned_feat[np.newaxis, :, :]
-        dists_to_owned = np.linalg.norm(diff, axis=2)      # (n_total, n_owned)
+        dists_to_owned = np.linalg.norm(diff, axis=2)  # (n_total, n_owned)
         nearest_idx = dists_to_owned.argmin(axis=1)
         nearest_syms = owned_syms[nearest_idx].astype(str)
         nearest_syms[owned_mask] = "—"
@@ -96,11 +98,14 @@ def _classify(df: pd.DataFrame, metric_threshold: float) -> pd.DataFrame:
     and the live buy ladder use.
     """
     df = df.copy()
-    owned_mask = df["owned"].astype(bool) if "owned" in df.columns else pd.Series(False, index=df.index)
+    owned_mask = (
+        df["owned"].astype(bool) if "owned" in df.columns else pd.Series(False, index=df.index)
+    )
 
     cand_mask = pd.Series(False, index=df.index)
     if "value_metric" in df.columns:
         from util import CANDIDATE_SELECTION_PARAMS as _cs
+
         vm = pd.to_numeric(df["value_metric"], errors="coerce")
         unowned_vm = vm[~owned_mask].dropna()
         if not unowned_vm.empty:
@@ -108,10 +113,16 @@ def _classify(df: pd.DataFrame, metric_threshold: float) -> pd.DataFrame:
             cutoff = float(unowned_vm.quantile(max(0.0, min(1.0, 1.0 - top_pct))))
             min_q = float(_cs.get("min_quality_score", 0.30))
             min_m = float(_cs.get("min_momentum_score", -0.10))
-            qual = (pd.to_numeric(df["quality_score"], errors="coerce")
-                    if "quality_score" in df.columns else pd.Series(min_q, index=df.index))
-            mom = (pd.to_numeric(df["momentum_score"], errors="coerce")
-                   if "momentum_score" in df.columns else pd.Series(min_m, index=df.index))
+            qual = (
+                pd.to_numeric(df["quality_score"], errors="coerce")
+                if "quality_score" in df.columns
+                else pd.Series(min_q, index=df.index)
+            )
+            mom = (
+                pd.to_numeric(df["momentum_score"], errors="coerce")
+                if "momentum_score" in df.columns
+                else pd.Series(min_m, index=df.index)
+            )
             cand_mask = (
                 (vm >= cutoff)
                 & (qual.fillna(min_q - 1.0) >= min_q)
@@ -121,10 +132,10 @@ def _classify(df: pd.DataFrame, metric_threshold: float) -> pd.DataFrame:
             # Exclude contrarian/downtrend names — the core candidate set is the
             # momentum-confirmed buys, not the whole top-percentile cheap cohort.
             if "strategy_bucket" in df.columns:
-                cand_mask &= (df["strategy_bucket"] == "core_candidate")
+                cand_mask &= df["strategy_bucket"] == "core_candidate"
 
     df["_role"] = "universe"
-    df.loc[cand_mask,  "_role"] = "candidate"
+    df.loc[cand_mask, "_role"] = "candidate"
     df.loc[owned_mask, "_role"] = "owned"
     return df
 
@@ -198,35 +209,39 @@ def apply_scope(
 # ---------------------------------------------------------------------------
 
 _FACTOR_COLS = [
-    "value_score", "quality_score", "momentum_score",
-    "income_score", "value_metric", "reliability_score",
+    "value_score",
+    "quality_score",
+    "momentum_score",
+    "income_score",
+    "value_metric",
+    "reliability_score",
 ]
 _FACTOR_LABELS = {
-    "value_score":       "Value",
-    "quality_score":     "Quality",
-    "momentum_score":    "Momentum",
-    "income_score":      "Income",
-    "value_metric":      "Composite",
+    "value_score": "Value",
+    "quality_score": "Quality",
+    "momentum_score": "Momentum",
+    "income_score": "Income",
+    "value_metric": "Composite",
     "reliability_score": "Reliability",
-    "relative_pe":       "Rel PE",
-    "relative_pb":       "Rel PB",
-    "rs_3m":             "RS 3m",
-    "rs_6m":             "RS 6m",
-    "realized_vol_3m":   "Vol 3m",
-    "return_1m":         "Return 1m",
-    "return_3m":         "Return 3m",
-    "position_52w":      "52w Position",
+    "relative_pe": "Rel PE",
+    "relative_pb": "Rel PB",
+    "rs_3m": "RS 3m",
+    "rs_6m": "RS 6m",
+    "realized_vol_3m": "Vol 3m",
+    "return_1m": "Return 1m",
+    "return_3m": "Return 3m",
+    "position_52w": "52w Position",
 }
 
 _ROLE_COLOR = {
-    "universe":  "rgba(110,120,130,0.18)",
+    "universe": "rgba(110,120,130,0.18)",
     "candidate": "#2ecc71",
-    "owned":     "#3498db",
+    "owned": "#3498db",
 }
 _ROLE_SYMBOL = {
-    "universe":  "circle",
+    "universe": "circle",
     "candidate": "triangle-up",
-    "owned":     "diamond",
+    "owned": "diamond",
 }
 _ROLE_SIZE = {"universe": 4, "candidate": 11, "owned": 11}
 
@@ -234,6 +249,7 @@ _ROLE_SIZE = {"universe": 4, "candidate": 11, "owned": 11}
 # ---------------------------------------------------------------------------
 # Fast vectorised hover text
 # ---------------------------------------------------------------------------
+
 
 def _hover_col(df: pd.DataFrame, fields: list[str]) -> list[str]:
     """Build hover strings without iterrows — vectorised concat."""
@@ -245,9 +261,7 @@ def _hover_col(df: pd.DataFrame, fields: list[str]) -> list[str]:
             continue
         num = pd.to_numeric(df[f], errors="coerce")
         lbl = _FACTOR_LABELS.get(f, f)
-        parts.append(
-            lbl + ": " + num.map(lambda v: f"{v:.3f}" if pd.notna(v) else "—")
-        )
+        parts.append(lbl + ": " + num.map(lambda v: f"{v:.3f}" if pd.notna(v) else "—"))
     if "equity" in df.columns:
         eq = pd.to_numeric(df["equity"], errors="coerce")
         parts.append("Equity: $" + eq.map(lambda v: f"{v:,.0f}" if pd.notna(v) else "—"))
@@ -258,13 +272,14 @@ def _hover_col(df: pd.DataFrame, fields: list[str]) -> list[str]:
 # 1. Factor profile — the primary "how do I compare?" chart
 # ---------------------------------------------------------------------------
 
+
 def _factor_profile(df: pd.DataFrame, factors: list[str]):
     import plotly.graph_objects as go
 
     groups = [
-        ("universe",  "Universe avg",   "rgba(110,120,130,0.55)"),
+        ("universe", "Universe avg", "rgba(110,120,130,0.55)"),
         ("candidate", "Candidates avg", "#2ecc71"),
-        ("owned",     "Owned avg",      "#3498db"),
+        ("owned", "Owned avg", "#3498db"),
     ]
 
     fig = go.Figure()
@@ -276,16 +291,21 @@ def _factor_profile(df: pd.DataFrame, factors: list[str]):
             continue
         vals = [
             round(float(pd.to_numeric(sub[f], errors="coerce").mean()), 4)
-            if f in sub.columns else 0.0
+            if f in sub.columns
+            else 0.0
             for f in factors
         ]
-        fig.add_trace(go.Bar(
-            name=gname, x=labels, y=vals,
-            marker_color=color,
-            text=[f"{v:.3f}" for v in vals],
-            textposition="outside",
-            textfont=dict(size=9),
-        ))
+        fig.add_trace(
+            go.Bar(
+                name=gname,
+                x=labels,
+                y=vals,
+                marker_color=color,
+                text=[f"{v:.3f}" for v in vals],
+                textposition="outside",
+                textfont=dict(size=9),
+            )
+        )
 
     fig.update_layout(
         barmode="group",
@@ -297,8 +317,12 @@ def _factor_profile(df: pd.DataFrame, factors: list[str]):
         plot_bgcolor="#0e1117",
         font=dict(color="#cdd6f4", size=10),
         legend=dict(
-            bgcolor="rgba(0,0,0,0.4)", orientation="h",
-            yanchor="bottom", y=1.02, xanchor="right", x=1,
+            bgcolor="rgba(0,0,0,0.4)",
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
         ),
     )
     return fig
@@ -307,6 +331,7 @@ def _factor_profile(df: pd.DataFrame, factors: list[str]):
 # ---------------------------------------------------------------------------
 # 2. Percentile rank cards
 # ---------------------------------------------------------------------------
+
 
 def _percentile_rank(series: pd.Series, value: float) -> float:
     s = pd.to_numeric(series, errors="coerce").dropna()
@@ -318,7 +343,7 @@ def _percentile_rank(series: pd.Series, value: float) -> float:
 def _render_percentile_cards(df: pd.DataFrame, factors: list[str]) -> None:
     owned = df[df["_role"] == "owned"]
     cands = df[df["_role"] == "candidate"]
-    univ  = df[df["_role"].isin(["universe", "owned", "candidate"])]
+    univ = df[df["_role"].isin(["universe", "owned", "candidate"])]
 
     for label, sub, color in [("Owned", owned, "#3498db"), ("Candidates", cands, "#2ecc71")]:
         if sub.empty:
@@ -344,20 +369,31 @@ def _render_percentile_cards(df: pd.DataFrame, factors: list[str]) -> None:
 # 3. 2D scatter — universe as sampled backdrop, owned+candidates labelled
 # ---------------------------------------------------------------------------
 
+
 def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
     import plotly.graph_objects as go
 
     fig = go.Figure()
-    hover_fields = [x_col, y_col, "value_metric", "quality_score", "momentum_score",
-                    "dist_from_centroid", "diversification_score", "nearest_owned"]
+    hover_fields = [
+        x_col,
+        y_col,
+        "value_metric",
+        "quality_score",
+        "momentum_score",
+        "dist_from_centroid",
+        "diversification_score",
+        "nearest_owned",
+    ]
 
     univ = df[df["_role"] == "universe"].copy()
     n_sample = min(500, len(univ))
     univ_sample = univ.sample(n=n_sample, random_state=42) if len(univ) > n_sample else univ
 
-    for frame, role in [(univ_sample, "universe"),
-                        (df[df["_role"] == "candidate"], "candidate"),
-                        (df[df["_role"] == "owned"], "owned")]:
+    for frame, role in [
+        (univ_sample, "universe"),
+        (df[df["_role"] == "candidate"], "candidate"),
+        (df[df["_role"] == "owned"], "owned"),
+    ]:
         if frame.empty:
             continue
         xs = pd.to_numeric(frame[x_col], errors="coerce")
@@ -365,22 +401,25 @@ def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
         hover = _hover_col(frame, hover_fields)
         show_labels = role != "universe"
 
-        fig.add_trace(go.Scatter(
-            x=xs, y=ys,
-            mode="markers+text" if show_labels else "markers",
-            marker=dict(
-                color=_ROLE_COLOR[role],
-                size=_ROLE_SIZE[role],
-                symbol=_ROLE_SYMBOL[role],
-                line=dict(width=0.8 if role != "universe" else 0, color="#111"),
-            ),
-            text=frame["symbol"].tolist() if show_labels else None,
-            textposition="top center",
-            textfont=dict(size=8, color="#cdd6f4"),
-            name=role.title(),
-            customdata=hover,
-            hovertemplate="%{customdata}<extra></extra>",
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=xs,
+                y=ys,
+                mode="markers+text" if show_labels else "markers",
+                marker=dict(
+                    color=_ROLE_COLOR[role],
+                    size=_ROLE_SIZE[role],
+                    symbol=_ROLE_SYMBOL[role],
+                    line=dict(width=0.8 if role != "universe" else 0, color="#111"),
+                ),
+                text=frame["symbol"].tolist() if show_labels else None,
+                textposition="top center",
+                textfont=dict(size=8, color="#cdd6f4"),
+                name=role.title(),
+                customdata=hover,
+                hovertemplate="%{customdata}<extra></extra>",
+            )
+        )
 
     # Owned centroid cross-hair
     owned = df[df["_role"] == "owned"]
@@ -388,17 +427,25 @@ def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
         cx = pd.to_numeric(owned[x_col], errors="coerce").mean()
         cy = pd.to_numeric(owned[y_col], errors="coerce").mean()
         if pd.notna(cx) and pd.notna(cy):
-            fig.add_trace(go.Scatter(
-                x=[cx], y=[cy],
-                mode="markers+text",
-                marker=dict(size=18, color="#3498db", symbol="star",
-                            line=dict(width=2, color="#fff"), opacity=1.0),
-                text=["Owned centroid"],
-                textposition="bottom right",
-                textfont=dict(size=9, color="#3498db"),
-                name="Owned centroid",
-                hovertemplate=f"Owned centroid<br>{x_col}: {cx:.3f}<br>{y_col}: {cy:.3f}<extra></extra>",
-            ))
+            fig.add_trace(
+                go.Scatter(
+                    x=[cx],
+                    y=[cy],
+                    mode="markers+text",
+                    marker=dict(
+                        size=18,
+                        color="#3498db",
+                        symbol="star",
+                        line=dict(width=2, color="#fff"),
+                        opacity=1.0,
+                    ),
+                    text=["Owned centroid"],
+                    textposition="bottom right",
+                    textfont=dict(size=9, color="#3498db"),
+                    name="Owned centroid",
+                    hovertemplate=f"Owned centroid<br>{x_col}: {cx:.3f}<br>{y_col}: {cy:.3f}<extra></extra>",
+                )
+            )
 
     # Candidate centroid
     cands = df[df["_role"] == "candidate"]
@@ -406,17 +453,25 @@ def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
         cx = pd.to_numeric(cands[x_col], errors="coerce").mean()
         cy = pd.to_numeric(cands[y_col], errors="coerce").mean()
         if pd.notna(cx) and pd.notna(cy):
-            fig.add_trace(go.Scatter(
-                x=[cx], y=[cy],
-                mode="markers+text",
-                marker=dict(size=18, color="#2ecc71", symbol="star",
-                            line=dict(width=2, color="#fff"), opacity=1.0),
-                text=["Candidate centroid"],
-                textposition="bottom right",
-                textfont=dict(size=9, color="#2ecc71"),
-                name="Candidate centroid",
-                hovertemplate=f"Candidate centroid<br>{x_col}: {cx:.3f}<br>{y_col}: {cy:.3f}<extra></extra>",
-            ))
+            fig.add_trace(
+                go.Scatter(
+                    x=[cx],
+                    y=[cy],
+                    mode="markers+text",
+                    marker=dict(
+                        size=18,
+                        color="#2ecc71",
+                        symbol="star",
+                        line=dict(width=2, color="#fff"),
+                        opacity=1.0,
+                    ),
+                    text=["Candidate centroid"],
+                    textposition="bottom right",
+                    textfont=dict(size=9, color="#2ecc71"),
+                    name="Candidate centroid",
+                    hovertemplate=f"Candidate centroid<br>{x_col}: {cx:.3f}<br>{y_col}: {cy:.3f}<extra></extra>",
+                )
+            )
 
     xl = _FACTOR_LABELS.get(x_col, x_col)
     yl = _FACTOR_LABELS.get(y_col, y_col)
@@ -432,8 +487,14 @@ def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
         plot_bgcolor="#0e1117",
         font=dict(color="#cdd6f4", size=10),
         legend=dict(
-            bgcolor="rgba(0,0,0,0.4)", bordercolor="#444", borderwidth=1,
-            orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+            bgcolor="rgba(0,0,0,0.4)",
+            bordercolor="#444",
+            borderwidth=1,
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
         ),
     )
     return fig
@@ -442,6 +503,7 @@ def _scatter_2d(df: pd.DataFrame, x_col: str, y_col: str):
 # ---------------------------------------------------------------------------
 # Tab 1: Portfolio Lens
 # ---------------------------------------------------------------------------
+
 
 def _render_portfolio_lens(df: pd.DataFrame, metric_threshold: float) -> None:
     df = _classify(df, metric_threshold)
@@ -454,8 +516,8 @@ def _render_portfolio_lens(df: pd.DataFrame, metric_threshold: float) -> None:
     df = _add_diversification_scores(df, factors)
 
     n_owned = int((df["_role"] == "owned").sum())
-    n_cand  = int((df["_role"] == "candidate").sum())
-    n_univ  = int((df["_role"] == "universe").sum())
+    n_cand = int((df["_role"] == "candidate").sum())
+    n_univ = int((df["_role"] == "universe").sum())
 
     st.caption(
         f"**Universe** {n_univ:,}  ·  "
@@ -475,7 +537,9 @@ def _render_portfolio_lens(df: pd.DataFrame, metric_threshold: float) -> None:
     # ── 2. Percentile rank cards ──────────────────────────────────────────────
     st.divider()
     st.markdown("#### Percentile rank vs universe")
-    st.caption("Where does the average owned / candidate position sit in the universe distribution?")
+    st.caption(
+        "Where does the average owned / candidate position sit in the universe distribution?"
+    )
     _render_percentile_cards(df, factors[:5])
 
     # ── 3. 2D scatter ─────────────────────────────────────────────────────────
@@ -486,24 +550,40 @@ def _render_portfolio_lens(df: pd.DataFrame, metric_threshold: float) -> None:
         "Universe reference lines at 0.  Hover any point for details."
     )
 
-    avail = [f for f in [
-        "quality_score", "momentum_score", "value_score", "income_score",
-        "value_metric", "rs_3m", "rs_6m", "realized_vol_3m",
-        "return_1m", "return_3m", "relative_pe", "relative_pb",
-        "reliability_score", "position_52w",
-    ] if f in df.columns]
+    avail = [
+        f
+        for f in [
+            "quality_score",
+            "momentum_score",
+            "value_score",
+            "income_score",
+            "value_metric",
+            "rs_3m",
+            "rs_6m",
+            "realized_vol_3m",
+            "return_1m",
+            "return_3m",
+            "relative_pe",
+            "relative_pb",
+            "reliability_score",
+            "position_52w",
+        ]
+        if f in df.columns
+    ]
 
     c1, c2 = st.columns(2)
     with c1:
         x_col = st.selectbox(
-            "X axis", avail,
+            "X axis",
+            avail,
             index=avail.index("momentum_score") if "momentum_score" in avail else 0,
             format_func=lambda f: _FACTOR_LABELS.get(f, f),
             key="lens_x",
         )
     with c2:
         y_col = st.selectbox(
-            "Y axis", avail,
+            "Y axis",
+            avail,
             index=avail.index("quality_score") if "quality_score" in avail else 1,
             format_func=lambda f: _FACTOR_LABELS.get(f, f),
             key="lens_y",
@@ -518,50 +598,80 @@ def _render_portfolio_lens(df: pd.DataFrame, metric_threshold: float) -> None:
     with t1:
         cands = df[df["_role"] == "candidate"].copy()
         if cands.empty:
-            st.info("No unowned candidates clear the live buy gate (top-percentile value + momentum/quality floors, non-contrarian).")
+            st.info(
+                "No unowned candidates clear the live buy gate (top-percentile value + momentum/quality floors, non-contrarian)."
+            )
         else:
-            show = [c for c in [
-                "symbol", "sector",
-                "diversification_score", "value_metric",
-                "dist_from_centroid", "nearest_owned",
-                "quality_score", "momentum_score",
-                "income_score", "value_score", "reliability_score",
-            ] if c in cands.columns]
-            fmt = {c: "{:.3f}" for c in show
-                   if c not in ("symbol", "sector", "nearest_owned")}
-            sort_col = "diversification_score" if "diversification_score" in cands.columns else "value_metric"
+            show = [
+                c
+                for c in [
+                    "symbol",
+                    "sector",
+                    "diversification_score",
+                    "value_metric",
+                    "dist_from_centroid",
+                    "nearest_owned",
+                    "quality_score",
+                    "momentum_score",
+                    "income_score",
+                    "value_score",
+                    "reliability_score",
+                ]
+                if c in cands.columns
+            ]
+            fmt = {c: "{:.3f}" for c in show if c not in ("symbol", "sector", "nearest_owned")}
+            sort_col = (
+                "diversification_score"
+                if "diversification_score" in cands.columns
+                else "value_metric"
+            )
             st.caption(
                 "**diversification_score** = model score × distance from owned centroid.  "
                 "Rewards candidates that expand factor coverage, not just highest raw score."
             )
             st.dataframe(
-                cands[show].sort_values(sort_col, ascending=False)
-                    .style.format(fmt, na_rep="—"),
-                width="stretch", hide_index=True,
+                cands[show].sort_values(sort_col, ascending=False).style.format(fmt, na_rep="—"),
+                width="stretch",
+                hide_index=True,
             )
 
     with t2:
         owned = df[df["_role"] == "owned"].copy()
         if not owned.empty:
-            show = [c for c in ["symbol", "sector", "equity",
-                                  "value_metric", "quality_score", "momentum_score",
-                                  "income_score", "value_score", "reliability_score"]
-                    if c in owned.columns]
+            show = [
+                c
+                for c in [
+                    "symbol",
+                    "sector",
+                    "equity",
+                    "value_metric",
+                    "quality_score",
+                    "momentum_score",
+                    "income_score",
+                    "value_score",
+                    "reliability_score",
+                ]
+                if c in owned.columns
+            ]
             fmt = {c: "{:.3f}" for c in show if c not in ("symbol", "sector", "equity")}
             if "equity" in fmt:
                 del fmt["equity"]
             st.dataframe(
-                owned[show].sort_values(
+                owned[show]
+                .sort_values(
                     "value_metric" if "value_metric" in owned.columns else "symbol",
                     ascending=False,
-                ).style.format({**fmt, "equity": "${:,.0f}"}, na_rep="—"),
-                width="stretch", hide_index=True,
+                )
+                .style.format({**fmt, "equity": "${:,.0f}"}, na_rep="—"),
+                width="stretch",
+                hide_index=True,
             )
 
 
 # ---------------------------------------------------------------------------
 # Component interpretation rendering
 # ---------------------------------------------------------------------------
+
 
 def _render_loadings_heatmap(df: pd.DataFrame, title: str, key_suffix: str) -> None:
     import plotly.graph_objects as go
@@ -570,18 +680,21 @@ def _render_loadings_heatmap(df: pd.DataFrame, title: str, key_suffix: str) -> N
     df_sorted = df.loc[max_abs.sort_values(ascending=True).index]
     y_labels = [_FACTOR_LABELS.get(f, f) for f in df_sorted.index]
 
-    fig = go.Figure(go.Heatmap(
-        z=df_sorted.values,
-        x=list(df_sorted.columns),
-        y=y_labels,
-        colorscale="RdBu",
-        zmid=0,
-        zmin=-1, zmax=1,
-        text=[[f"{v:.2f}" for v in row] for row in df_sorted.values],
-        texttemplate="%{text}",
-        textfont=dict(size=9),
-        hovertemplate="Feature: %{y}<br>%{x}: %{z:.3f}<extra></extra>",
-    ))
+    fig = go.Figure(
+        go.Heatmap(
+            z=df_sorted.values,
+            x=list(df_sorted.columns),
+            y=y_labels,
+            colorscale="RdBu",
+            zmid=0,
+            zmin=-1,
+            zmax=1,
+            text=[[f"{v:.2f}" for v in row] for row in df_sorted.values],
+            texttemplate="%{text}",
+            textfont=dict(size=9),
+            hovertemplate="Feature: %{y}<br>%{x}: %{z:.3f}<extra></extra>",
+        )
+    )
     height = max(220, len(df_sorted) * 24 + 70)
     fig.update_layout(
         title=dict(text=title, font=dict(size=11, color="#cdd6f4")),
@@ -601,17 +714,17 @@ def _render_component_report(diags: dict) -> None:
         return
 
     method = report["method"]
-    comp_names   = report.get("component_names", [])
-    labels       = report.get("component_labels", [])
-    themes       = report.get("component_themes", [])
-    interps      = report.get("component_interpretations", [])
+    comp_names = report.get("component_names", [])
+    labels = report.get("component_labels", [])
+    themes = report.get("component_themes", [])
+    interps = report.get("component_interpretations", [])
 
     st.divider()
     st.markdown("#### How to read this map")
 
     if method == "pca":
-        exp_var  = report.get("explained_variance_ratio", [])
-        cum_var  = report.get("explained_variance_cumulative", [])
+        exp_var = report.get("explained_variance_ratio", [])
+        cum_var = report.get("explained_variance_cumulative", [])
         loadings = report.get("loadings")
 
         cum_pct = f"{cum_var[-1]:.0%}" if cum_var else "—"
@@ -623,7 +736,7 @@ def _render_component_report(diags: dict) -> None:
 
         cols = st.columns(len(comp_names))
         for i, name in enumerate(comp_names):
-            pct  = exp_var[i] if i < len(exp_var) else 0.0
+            pct = exp_var[i] if i < len(exp_var) else 0.0
             with cols[i]:
                 st.markdown(f"**{name}** &nbsp; `{pct:.0%} variance`")
                 st.markdown(f"_{themes[i] if i < len(themes) else ''}_")
@@ -668,12 +781,12 @@ _MIN_EMBED_ROWS = 5
 
 # Stable archetype colours (mirrors ui/components/archetype_diagnostics.py).
 _ARCHETYPE_COLORS = {
-    "quality_compounder":   "#4c8ef5",
-    "value_recovery":       "#f5a623",
-    "defensive_income":     "#7ed321",
+    "quality_compounder": "#4c8ef5",
+    "value_recovery": "#f5a623",
+    "defensive_income": "#7ed321",
     "speculative_momentum": "#d0021b",
-    "legacy_turnaround":    "#9b59b6",
-    "core_default":         "#aaaaaa",
+    "legacy_turnaround": "#9b59b6",
+    "core_default": "#aaaaaa",
 }
 _GROUP_SHELL_COLORS = {"owned": "#3498db", "candidate": "#2ecc71", "universe": "#8895a7"}
 
@@ -734,16 +847,25 @@ def _ellipsoid_mesh(points: np.ndarray, color: str, name: str, nsig: float = 2.0
     radii = nsig * np.sqrt(vals)
     u = np.linspace(0.0, 2.0 * np.pi, 18)
     v = np.linspace(0.0, np.pi, 18)
-    sphere = np.stack([
-        np.outer(np.cos(u), np.sin(v)).ravel(),
-        np.outer(np.sin(u), np.sin(v)).ravel(),
-        np.outer(np.ones_like(u), np.cos(v)).ravel(),
-    ], axis=1)
+    sphere = np.stack(
+        [
+            np.outer(np.cos(u), np.sin(v)).ravel(),
+            np.outer(np.sin(u), np.sin(v)).ravel(),
+            np.outer(np.ones_like(u), np.cos(v)).ravel(),
+        ],
+        axis=1,
+    )
     ell = (sphere * radii) @ vecs.T + mu
     return go.Mesh3d(
-        x=ell[:, 0], y=ell[:, 1], z=ell[:, 2],
-        alphahull=0, opacity=0.12, color=color,
-        name=name, showlegend=True, hoverinfo="name",
+        x=ell[:, 0],
+        y=ell[:, 1],
+        z=ell[:, 2],
+        alphahull=0,
+        opacity=0.12,
+        color=color,
+        name=name,
+        showlegend=True,
+        hoverinfo="name",
     )
 
 
@@ -764,13 +886,25 @@ def _add_group_ellipsoids(fig, df_out: pd.DataFrame, coord_cols: list[str]) -> N
             fig.add_trace(mesh)
 
 
-def _nearest_table(df_out: pd.DataFrame, centroid: np.ndarray, coord_cols: list[str], n: int = 10) -> pd.DataFrame:
+def _nearest_table(
+    df_out: pd.DataFrame, centroid: np.ndarray, coord_cols: list[str], n: int = 10
+) -> pd.DataFrame:
     coords = df_out[coord_cols].to_numpy(dtype=float)
     dist = np.linalg.norm(coords - np.asarray(centroid, dtype=float), axis=1)
     out = df_out.assign(distance=dist).nsmallest(n, "distance")
-    cols = [c for c in ["symbol", "sector", "_role", "distance",
-                        "value_metric", "quality_score", "momentum_score"]
-            if c in out.columns]
+    cols = [
+        c
+        for c in [
+            "symbol",
+            "sector",
+            "_role",
+            "distance",
+            "value_metric",
+            "quality_score",
+            "momentum_score",
+        ]
+        if c in out.columns
+    ]
     return out[cols]
 
 
@@ -806,9 +940,13 @@ def _render_nearest_tables(fig, df_out, centroids, coord_cols, event) -> None:
 
     st.markdown("**Nearest stocks to centroids**")
     if focused:
-        st.caption(f"Focused on the **{focused}** centroid (clicked). Click a centroid marker to switch.")
+        st.caption(
+            f"Focused on the **{focused}** centroid (clicked). Click a centroid marker to switch."
+        )
     else:
-        st.caption("Closest names in embedding space to each centroid. Click a centroid marker to focus.")
+        st.caption(
+            "Closest names in embedding space to each centroid. Click a centroid marker to focus."
+        )
     fmt = {c: "{:.3f}" for c in ("distance", "value_metric", "quality_score", "momentum_score")}
     cols = st.columns(len(specs))
     for col, (key, label, centroid) in zip(cols, specs):
@@ -817,7 +955,8 @@ def _render_nearest_tables(fig, df_out, centroids, coord_cols, event) -> None:
             tbl = _nearest_table(df_out, centroid, coord_cols)
             st.dataframe(
                 tbl.style.format({k: v for k, v in fmt.items() if k in tbl.columns}, na_rep="—"),
-                hide_index=True, width="stretch",
+                hide_index=True,
+                width="stretch",
             )
 
 
@@ -833,18 +972,28 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
             method = st.selectbox("Method", ["pca", "umap"], key="fm3d_method")
         with c2:
             scope = st.selectbox(
-                "Scope", SCOPE_OPTIONS, index=0, key="fm3d_scope",
+                "Scope",
+                SCOPE_OPTIONS,
+                index=0,
+                key="fm3d_scope",
             )
         with c3:
             # Color options: only columns actually present. (Legacy *_v3 column
             # fallbacks removed — all on-disk snapshots are converged to peer-1
             # canonical names via `snapshots rescore`.)
             color_candidates = [
-                "_role", "cluster", "archetype", "sector", "industry",
+                "_role",
+                "cluster",
+                "archetype",
+                "sector",
+                "industry",
                 "strategy_bucket",
-                "value_score", "quality_score",
-                "momentum_score", "income_score",
-                "value_metric", "final_score",
+                "value_score",
+                "quality_score",
+                "momentum_score",
+                "income_score",
+                "value_metric",
+                "final_score",
             ]
             seen: set[str] = set()
             color_opts = ["(auto)"]
@@ -865,13 +1014,17 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
         oc1, oc2 = st.columns(2)
         with oc1:
             exclude_outliers = st.checkbox(
-                "Exclude outliers", value=False, key="fm3d_outliers",
+                "Exclude outliers",
+                value=False,
+                key="fm3d_outliers",
                 help="Drop feature-space oddballs (robust MAD z > 5) BEFORE embedding "
-                     "so they don't warp the UMAP/PCA geometry.",
+                "so they don't warp the UMAP/PCA geometry.",
             )
         with oc2:
             show_shells = st.checkbox(
-                "Group shells (2σ)", value=False, key="fm3d_shells",
+                "Group shells (2σ)",
+                value=False,
+                key="fm3d_shells",
                 help="Overlay 2σ confidence ellipsoids for owned / candidate / universe groups.",
             )
 
@@ -907,9 +1060,7 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
 
     # Guard KMeans against asking for more clusters than points.
     if kmeans_clusters is not None and kmeans_clusters >= len(df_scope):
-        st.info(
-            f"Reduced KMeans clusters to fit {len(df_scope)} points in scope."
-        )
+        st.info(f"Reduced KMeans clusters to fit {len(df_scope)} points in scope.")
         kmeans_clusters = max(2, len(df_scope) - 1)
 
     # Archetype is computed on demand (score-only) since it's not in agg_data.
@@ -923,17 +1074,27 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
     with st.spinner(f"Building {method.upper()} ({len(df_scope)} pts)…"):
         try:
             from portfolio.visualization.factor_map import build_factor_map
+
             fig, df_out, diags = build_factor_map(
-                df_scope, method=method, color_by=color_by,
-                kmeans_clusters=kmeans_clusters, output_html=None, show=False,
-                color_map=color_map, exclude_outliers=exclude_outliers,
+                df_scope,
+                method=method,
+                color_by=color_by,
+                kmeans_clusters=kmeans_clusters,
+                output_html=None,
+                show=False,
+                color_map=color_map,
+                exclude_outliers=exclude_outliers,
             )
         except ImportError as exc:
-            st.error(str(exc)); return
+            st.error(str(exc))
+            return
         except ValueError as exc:
-            st.warning(str(exc)); return
+            st.warning(str(exc))
+            return
         except Exception as exc:
-            st.error(f"Factor map failed: {exc}"); st.exception(exc); return
+            st.error(f"Factor map failed: {exc}")
+            st.exception(exc)
+            return
 
     coord_cols = _coord_cols_for(method)
     if show_shells:
@@ -941,7 +1102,10 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
 
     try:
         event = st.plotly_chart(
-            fig, width="stretch", key="fm3d_chart", on_select="rerun",
+            fig,
+            width="stretch",
+            key="fm3d_chart",
+            on_select="rerun",
         )
     except TypeError:
         # Older Streamlit without on_select — fall back to a static chart.
@@ -969,30 +1133,48 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
         # Equity bar chart when equity data is present
         if "equity_$" in cs.columns and cs["equity_$"].notna().any():
             import plotly.graph_objects as _go
+
             _cs_eq = cs.dropna(subset=["equity_$"]).sort_values("equity_$", ascending=True)
-            _fig_eq = _go.Figure(_go.Bar(
-                x=_cs_eq["equity_$"],
-                y=_cs_eq["cluster"].astype(str).radd("Cluster "),
-                orientation="h",
-                marker_color="#3498db",
-                text=_cs_eq["equity_$"].map(lambda v: f"${v:,.0f}"),
-                textposition="outside",
-            ))
+            _fig_eq = _go.Figure(
+                _go.Bar(
+                    x=_cs_eq["equity_$"],
+                    y=_cs_eq["cluster"].astype(str).radd("Cluster "),
+                    orientation="h",
+                    marker_color="#3498db",
+                    text=_cs_eq["equity_$"].map(lambda v: f"${v:,.0f}"),
+                    textposition="outside",
+                )
+            )
             _fig_eq.update_layout(
                 height=max(180, len(_cs_eq) * 40 + 50),
                 margin=dict(l=80, r=60, t=10, b=30),
-                paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+                paper_bgcolor="#0e1117",
+                plot_bgcolor="#0e1117",
                 font=dict(color="#cdd6f4", size=10),
                 xaxis=dict(title="Active equity ($)", gridcolor="#2d3436"),
                 yaxis=dict(gridcolor="#2d3436"),
             )
             st.plotly_chart(_fig_eq, width="stretch", key="cluster_equity_bar")
 
-        show_cols = [c for c in [
-            "cluster", "owned_count", "equity_$", "equity_weight",
-            "avg_value_metric", "avg_quality_score", "avg_momentum_score", "top_symbols",
-        ] if c in cs.columns]
-        fmt = {c: "{:.3f}" for c in ["avg_value_metric", "avg_quality_score", "avg_momentum_score"] if c in cs.columns}
+        show_cols = [
+            c
+            for c in [
+                "cluster",
+                "owned_count",
+                "equity_$",
+                "equity_weight",
+                "avg_value_metric",
+                "avg_quality_score",
+                "avg_momentum_score",
+                "top_symbols",
+            ]
+            if c in cs.columns
+        ]
+        fmt = {
+            c: "{:.3f}"
+            for c in ["avg_value_metric", "avg_quality_score", "avg_momentum_score"]
+            if c in cs.columns
+        }
         if "equity_weight" in cs.columns:
             fmt["equity_weight"] = "{:.1%}"
         if "equity_$" in cs.columns:
@@ -1003,6 +1185,7 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
 # ---------------------------------------------------------------------------
 # Portfolio-page entry point (no 3D tab, no settings overhead)
 # ---------------------------------------------------------------------------
+
 
 def render_portfolio_lens() -> None:
     """
@@ -1019,6 +1202,7 @@ def render_portfolio_lens() -> None:
     st.caption(status_msg)
 
     from ui.utils import load_config_raw
+
     cfg = load_config_raw()
     metric_threshold = float(cfg.get("metric_threshold", 0.75))
     _render_portfolio_lens(df, metric_threshold)
@@ -1027,6 +1211,7 @@ def render_portfolio_lens() -> None:
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     st.subheader("Factor Map — Portfolio vs Universe")
@@ -1040,6 +1225,7 @@ def render() -> None:
     st.caption(status_msg)
 
     from ui.utils import load_config_raw
+
     cfg = load_config_raw()
     metric_threshold = float(cfg.get("metric_threshold", 0.75))
 

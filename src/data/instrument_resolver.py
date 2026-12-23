@@ -9,6 +9,7 @@ symbols without ad-hoc live calls in business logic.
 
 Cache: data/instrument_ids.csv  (columns: instrument_id, symbol)
 """
+
 from __future__ import annotations
 
 import logging
@@ -27,6 +28,7 @@ _LOADED = False
 
 def _data_dir() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR
 
 
@@ -84,6 +86,7 @@ def resolve_symbols(instrument_refs: list[str], auto_fetch: bool = True) -> dict
     if unknown and auto_fetch:
         try:
             import robin_stocks.robinhood as rb
+
             for iid in unknown:
                 sym = None
                 try:

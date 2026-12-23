@@ -87,19 +87,35 @@ _CANDIDATE_FEATURE_COLS: list[str] = [
 ]
 
 _PLOTLY_PALETTE: list[str] = [
-    "#3498db", "#e74c3c", "#2ecc71", "#f39c12", "#9b59b6",
-    "#1abc9c", "#e67e22", "#34495e", "#e91e63", "#00bcd4",
-    "#ff5722", "#8bc34a", "#607d8b", "#ffc107", "#673ab7",
-    "#795548", "#009688", "#ff9800", "#4caf50", "#2196f3",
+    "#3498db",
+    "#e74c3c",
+    "#2ecc71",
+    "#f39c12",
+    "#9b59b6",
+    "#1abc9c",
+    "#e67e22",
+    "#34495e",
+    "#e91e63",
+    "#00bcd4",
+    "#ff5722",
+    "#8bc34a",
+    "#607d8b",
+    "#ffc107",
+    "#673ab7",
+    "#795548",
+    "#009688",
+    "#ff9800",
+    "#4caf50",
+    "#2196f3",
 ]
 
 _AXIS_NAMES = {
-    "pca":  ["PC 1", "PC 2", "PC 3"],
+    "pca": ["PC 1", "PC 2", "PC 3"],
     "umap": ["UMAP 1", "UMAP 2", "UMAP 3"],
 }
 
 _COORD_COLS = {
-    "pca":  ["pca_1", "pca_2", "pca_3"],
+    "pca": ["pca_1", "pca_2", "pca_3"],
     "umap": ["umap_1", "umap_2", "umap_3"],
 }
 
@@ -107,6 +123,7 @@ _COORD_COLS = {
 # ---------------------------------------------------------------------------
 # Feature selection & preprocessing
 # ---------------------------------------------------------------------------
+
 
 def _select_features(
     df: pd.DataFrame,
@@ -137,8 +154,12 @@ def _select_features(
     nan_pct = feat_df.isna().mean()
     too_sparse = nan_pct[nan_pct > max_nan_pct].index.tolist()
     if too_sparse:
-        logger.warning("Dropping %d feature cols with >%.0f%% NaN: %s",
-                       len(too_sparse), max_nan_pct * 100, too_sparse)
+        logger.warning(
+            "Dropping %d feature cols with >%.0f%% NaN: %s",
+            len(too_sparse),
+            max_nan_pct * 100,
+            too_sparse,
+        )
         feat_df = feat_df.drop(columns=too_sparse)
 
     if feat_df.shape[1] < 2:
@@ -158,6 +179,7 @@ def _select_features(
 
 def _standardize(feat_df: pd.DataFrame) -> np.ndarray:
     from sklearn.preprocessing import StandardScaler
+
     return StandardScaler().fit_transform(feat_df.values)
 
 
@@ -165,9 +187,11 @@ def _standardize(feat_df: pd.DataFrame) -> np.ndarray:
 # Dimensionality reduction
 # ---------------------------------------------------------------------------
 
+
 def _reduce_pca(X: np.ndarray) -> tuple[np.ndarray, Any]:
     """Return ((n,3) coords, fitted PCA model)."""
     from sklearn.decomposition import PCA
+
     n_components = min(3, X.shape[0], X.shape[1])
     pca = PCA(n_components=n_components, random_state=42)
     coords = pca.fit_transform(X)
@@ -177,7 +201,9 @@ def _reduce_pca(X: np.ndarray) -> tuple[np.ndarray, Any]:
     return coords, pca
 
 
-def _reduce_umap(X: np.ndarray, n_neighbors: int = 15, min_dist: float = 0.1) -> tuple[np.ndarray, Any]:
+def _reduce_umap(
+    X: np.ndarray, n_neighbors: int = 15, min_dist: float = 0.1
+) -> tuple[np.ndarray, Any]:
     """
     Return ((n,3) coords, fitted UMAP model).
 
@@ -209,9 +235,11 @@ def _reduce_umap(X: np.ndarray, n_neighbors: int = 15, min_dist: float = 0.1) ->
 # Clustering
 # ---------------------------------------------------------------------------
 
+
 def _apply_kmeans(X: np.ndarray, n_clusters: int) -> np.ndarray:
     """Return integer cluster labels (n,)."""
     from sklearn.cluster import KMeans
+
     km = KMeans(n_clusters=n_clusters, n_init=10, random_state=42)
     return km.fit_predict(X)
 
@@ -219,6 +247,7 @@ def _apply_kmeans(X: np.ndarray, n_clusters: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Filtering
 # ---------------------------------------------------------------------------
+
 
 def _apply_filters(
     df: pd.DataFrame,
@@ -267,6 +296,7 @@ def _apply_filters(
 # Color / size resolution helpers
 # ---------------------------------------------------------------------------
 
+
 def _resolve_color_by(df: pd.DataFrame, color_by: str | None) -> str:
     if color_by and color_by in df.columns:
         return color_by
@@ -282,8 +312,7 @@ def _resolve_color_by(df: pd.DataFrame, color_by: str | None) -> str:
 def _resolve_size_by(df: pd.DataFrame, size_by: str | None) -> str | None:
     if size_by and size_by in df.columns:
         return size_by
-    for candidate in ("equity", "current_value", "target_value",
-                      "active_score", "value_metric"):
+    for candidate in ("equity", "current_value", "target_value", "active_score", "value_metric"):
         if candidate in df.columns:
             return candidate
     return None
@@ -299,6 +328,7 @@ def _scale_sizes(series: pd.Series, lo: float = 4.0, hi: float = 20.0) -> pd.Ser
 # ---------------------------------------------------------------------------
 # Plotly figure construction
 # ---------------------------------------------------------------------------
+
 
 def _hover_text(row: pd.Series, hover_fields: list[str]) -> str:
     parts: list[str] = []
@@ -334,10 +364,7 @@ def _make_figure(
 
     # Marker symbols: diamond = owned, circle = unowned
     if "owned" in df.columns:
-        symbols = [
-            ("diamond" if bool(o) else "circle")
-            for o in df["owned"]
-        ]
+        symbols = [("diamond" if bool(o) else "circle") for o in df["owned"]]
     else:
         symbols = ["circle"] * len(df)
 
@@ -350,31 +377,32 @@ def _make_figure(
     if color_col and color_col in df.columns:
         col_series = df[color_col]
         # Treat booleans as categorical even though is_numeric_dtype returns True for them
-        _is_continuous = (
-            pd.api.types.is_numeric_dtype(col_series)
-            and not pd.api.types.is_bool_dtype(col_series)
-        )
+        _is_continuous = pd.api.types.is_numeric_dtype(
+            col_series
+        ) and not pd.api.types.is_bool_dtype(col_series)
         if _is_continuous:
             # Continuous colorscale
-            fig.add_trace(go.Scatter3d(
-                x=df[coord_cols[0]],
-                y=df[coord_cols[1]],
-                z=df[coord_cols[2]],
-                mode="markers",
-                marker=dict(
-                    size=sizes,
-                    symbol=symbols,
-                    color=pd.to_numeric(col_series, errors="coerce"),
-                    colorscale="RdYlGn",
-                    showscale=True,
-                    colorbar=dict(title=color_col, thickness=14, len=0.6),
-                    line=dict(width=0.3, color="#333"),
-                    opacity=0.85,
-                ),
-                text=hover,
-                hovertemplate="%{text}<extra></extra>",
-                name=color_col,
-            ))
+            fig.add_trace(
+                go.Scatter3d(
+                    x=df[coord_cols[0]],
+                    y=df[coord_cols[1]],
+                    z=df[coord_cols[2]],
+                    mode="markers",
+                    marker=dict(
+                        size=sizes,
+                        symbol=symbols,
+                        color=pd.to_numeric(col_series, errors="coerce"),
+                        colorscale="RdYlGn",
+                        showscale=True,
+                        colorbar=dict(title=color_col, thickness=14, len=0.6),
+                        line=dict(width=0.3, color="#333"),
+                        opacity=0.85,
+                    ),
+                    text=hover,
+                    hovertemplate="%{text}<extra></extra>",
+                    name=color_col,
+                )
+            )
         else:
             # Categorical traces — one per unique value (also handles booleans)
             categories = col_series.map(str).fillna("—").unique()
@@ -382,40 +410,51 @@ def _make_figure(
                 mask = col_series.map(str).fillna("—") == cat
                 sub = df[mask]
                 sub_sizes = [s for s, m in zip(sizes, mask) if m]
-                sub_syms  = [s for s, m in zip(symbols, mask) if m]
+                sub_syms = [s for s, m in zip(symbols, mask) if m]
                 sub_hover = [h for h, m in zip(hover, mask) if m]
-                fig.add_trace(go.Scatter3d(
-                    x=sub[coord_cols[0]],
-                    y=sub[coord_cols[1]],
-                    z=sub[coord_cols[2]],
-                    mode="markers",
-                    marker=dict(
-                        size=sub_sizes,
-                        symbol=sub_syms,
-                        color=(color_map or {}).get(str(cat), _PLOTLY_PALETTE[i % len(_PLOTLY_PALETTE)]),
-                        line=dict(width=0.3, color="#111"),
-                        opacity=0.85,
-                    ),
-                    name=str(cat),
-                    text=sub_hover,
-                    hovertemplate="%{text}<extra></extra>",
-                ))
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=sub[coord_cols[0]],
+                        y=sub[coord_cols[1]],
+                        z=sub[coord_cols[2]],
+                        mode="markers",
+                        marker=dict(
+                            size=sub_sizes,
+                            symbol=sub_syms,
+                            color=(color_map or {}).get(
+                                str(cat), _PLOTLY_PALETTE[i % len(_PLOTLY_PALETTE)]
+                            ),
+                            line=dict(width=0.3, color="#111"),
+                            opacity=0.85,
+                        ),
+                        name=str(cat),
+                        text=sub_hover,
+                        hovertemplate="%{text}<extra></extra>",
+                    )
+                )
     else:
-        fig.add_trace(go.Scatter3d(
-            x=df[coord_cols[0]],
-            y=df[coord_cols[1]],
-            z=df[coord_cols[2]],
-            mode="markers",
-            marker=dict(size=sizes, symbol=symbols, color="#3498db",
-                        opacity=0.85, line=dict(width=0.3, color="#111")),
-            text=hover,
-            hovertemplate="%{text}<extra></extra>",
-            name="universe",
-        ))
+        fig.add_trace(
+            go.Scatter3d(
+                x=df[coord_cols[0]],
+                y=df[coord_cols[1]],
+                z=df[coord_cols[2]],
+                mode="markers",
+                marker=dict(
+                    size=sizes,
+                    symbol=symbols,
+                    color="#3498db",
+                    opacity=0.85,
+                    line=dict(width=0.3, color="#111"),
+                ),
+                text=hover,
+                hovertemplate="%{text}<extra></extra>",
+                name="universe",
+            )
+        )
 
     method_label = method.upper()
-    color_label  = f"  |  color: {color_col}" if color_col else ""
-    size_label   = f"  |  size: {size_col}" if size_col else ""
+    color_label = f"  |  color: {color_col}" if color_col else ""
+    size_label = f"  |  size: {size_col}" if size_col else ""
 
     fig.update_layout(
         title=dict(
@@ -423,18 +462,34 @@ def _make_figure(
             font=dict(size=14, color="#cdd6f4"),
         ),
         scene=dict(
-            xaxis=dict(title=axis_names[0], gridcolor="#2d3436", backgroundcolor="#0e1117",
-                       showbackground=True, color="#cdd6f4"),
-            yaxis=dict(title=axis_names[1], gridcolor="#2d3436", backgroundcolor="#0e1117",
-                       showbackground=True, color="#cdd6f4"),
-            zaxis=dict(title=axis_names[2], gridcolor="#2d3436", backgroundcolor="#0e1117",
-                       showbackground=True, color="#cdd6f4"),
+            xaxis=dict(
+                title=axis_names[0],
+                gridcolor="#2d3436",
+                backgroundcolor="#0e1117",
+                showbackground=True,
+                color="#cdd6f4",
+            ),
+            yaxis=dict(
+                title=axis_names[1],
+                gridcolor="#2d3436",
+                backgroundcolor="#0e1117",
+                showbackground=True,
+                color="#cdd6f4",
+            ),
+            zaxis=dict(
+                title=axis_names[2],
+                gridcolor="#2d3436",
+                backgroundcolor="#0e1117",
+                showbackground=True,
+                color="#cdd6f4",
+            ),
             bgcolor="#0e1117",
         ),
         paper_bgcolor="#0e1117",
         font=dict(color="#cdd6f4", size=11),
-        legend=dict(bgcolor="rgba(0,0,0,0.5)", bordercolor="#444", borderwidth=1,
-                    font=dict(size=10)),
+        legend=dict(
+            bgcolor="rgba(0,0,0,0.5)", bordercolor="#444", borderwidth=1, font=dict(size=10)
+        ),
         margin=dict(l=0, r=0, t=40, b=0),
         height=650,
     )
@@ -447,29 +502,36 @@ def _make_figure(
 # ---------------------------------------------------------------------------
 
 _SHORT_LABELS: dict[str, str] = {
-    "value_score":            "Value",
-    "quality_score":          "Quality",
-    "momentum_score":         "Momentum",
-    "income_score":           "Income",
-    "value_metric":           "Composite",
-    "reliability_score":      "Reliability",
-    "relative_pe":            "Rel PE",
-    "relative_pb":            "Rel PB",
-    "rs_3m":                  "RS 3m",
-    "rs_6m":                  "RS 6m",
-    "realized_vol_3m":        "Volatility",
-    "return_1m":              "Ret 1m",
-    "return_3m":              "Ret 3m",
-    "return_6m":              "Ret 6m",
-    "risk_adj_momentum_3m":   "Risk-adj Mom",
-    "position_52w":           "52w Pos",
+    "value_score": "Value",
+    "quality_score": "Quality",
+    "momentum_score": "Momentum",
+    "income_score": "Income",
+    "value_metric": "Composite",
+    "reliability_score": "Reliability",
+    "relative_pe": "Rel PE",
+    "relative_pb": "Rel PB",
+    "rs_3m": "RS 3m",
+    "rs_6m": "RS 6m",
+    "realized_vol_3m": "Volatility",
+    "return_1m": "Ret 1m",
+    "return_3m": "Ret 3m",
+    "return_6m": "Ret 6m",
+    "risk_adj_momentum_3m": "Risk-adj Mom",
+    "position_52w": "52w Pos",
 }
 
 _FEATURE_THEME: dict[str, str] = {
-    "value_score": "value",      "relative_pe": "value",    "relative_pb": "value",
-    "quality_score": "quality",  "reliability_score": "quality",
-    "momentum_score": "momentum", "rs_3m": "momentum",      "rs_6m": "momentum",
-    "return_1m": "momentum",     "return_3m": "momentum",   "return_6m": "momentum",
+    "value_score": "value",
+    "relative_pe": "value",
+    "relative_pb": "value",
+    "quality_score": "quality",
+    "reliability_score": "quality",
+    "momentum_score": "momentum",
+    "rs_3m": "momentum",
+    "rs_6m": "momentum",
+    "return_1m": "momentum",
+    "return_3m": "momentum",
+    "return_6m": "momentum",
     "risk_adj_momentum_3m": "momentum",
     "income_score": "income",
     "realized_vol_3m": "risk",
@@ -478,31 +540,31 @@ _FEATURE_THEME: dict[str, str] = {
 }
 
 _THEME_LABEL: dict[str, str] = {
-    "momentum":    "Momentum / Relative Strength",
-    "quality":     "Quality / Reliability",
-    "value":       "Value / Valuation",
-    "income":      "Income / Yield",
-    "risk":        "Volatility / Risk",
-    "composite":   "Composite Score",
+    "momentum": "Momentum / Relative Strength",
+    "quality": "Quality / Reliability",
+    "value": "Value / Valuation",
+    "income": "Income / Yield",
+    "risk": "Volatility / Risk",
+    "composite": "Composite Score",
     "positioning": "52-week Positioning",
-    "other":       "Mixed factors",
+    "other": "Mixed factors",
 }
 
 _THEME_INTERPRETATION: dict[str, str] = {
-    "momentum":    "Separates high-momentum, rising-RS stocks from low-momentum laggards. "
-                   "Positive = strong recent price performance.",
-    "quality":     "Separates high-quality, reliable businesses from weaker balance-sheet names. "
-                   "Positive = strong fundamentals.",
-    "value":       "Separates cheap stocks (low PE/PB relative to peers) from expensive ones. "
-                   "Positive = attractive valuation.",
-    "income":      "Separates high-yield / dividend-payers from low-yield growth names. "
-                   "Positive = higher income characteristics.",
-    "risk":        "Separates high-volatility names from low-volatility, stable stocks. "
-                   "Positive = higher realised volatility.",
-    "composite":   "Overall candidate quality — higher is a better composite buy candidate.",
+    "momentum": "Separates high-momentum, rising-RS stocks from low-momentum laggards. "
+    "Positive = strong recent price performance.",
+    "quality": "Separates high-quality, reliable businesses from weaker balance-sheet names. "
+    "Positive = strong fundamentals.",
+    "value": "Separates cheap stocks (low PE/PB relative to peers) from expensive ones. "
+    "Positive = attractive valuation.",
+    "income": "Separates high-yield / dividend-payers from low-yield growth names. "
+    "Positive = higher income characteristics.",
+    "risk": "Separates high-volatility names from low-volatility, stable stocks. "
+    "Positive = higher realised volatility.",
+    "composite": "Overall candidate quality — higher is a better composite buy candidate.",
     "positioning": "Separates stocks trading near 52-week highs from those near lows. "
-                   "Positive = near 52-week high.",
-    "other":       "Mixed-factor axis — consult the loading chart below for details.",
+    "Positive = near 52-week high.",
+    "other": "Mixed-factor axis — consult the loading chart below for details.",
 }
 
 
@@ -526,7 +588,11 @@ def _auto_label_component(
 
     short_label = "  ".join(parts)
     dominant = max(set(themes), key=themes.count) if themes else "other"
-    return short_label, _THEME_LABEL.get(dominant, dominant), _THEME_INTERPRETATION.get(dominant, "")
+    return (
+        short_label,
+        _THEME_LABEL.get(dominant, dominant),
+        _THEME_INTERPRETATION.get(dominant, ""),
+    )
 
 
 def _build_component_report(
@@ -553,7 +619,7 @@ def _build_component_report(
         comp_names = [f"PC{i + 1}" for i in range(n_real)]
 
         loadings_df = pd.DataFrame(
-            pca.components_.T,          # (n_features, n_components)
+            pca.components_.T,  # (n_features, n_components)
             index=selected_cols,
             columns=comp_names,
         )
@@ -565,15 +631,19 @@ def _build_component_report(
             theme_labels.append(tl)
             interpretations.append(interp)
 
-        report.update({
-            "explained_variance_ratio": exp_var,
-            "explained_variance_cumulative": [sum(exp_var[: i + 1]) for i in range(len(exp_var))],
-            "loadings": loadings_df,
-            "component_names": comp_names,
-            "component_labels": labels,
-            "component_themes": theme_labels,
-            "component_interpretations": interpretations,
-        })
+        report.update(
+            {
+                "explained_variance_ratio": exp_var,
+                "explained_variance_cumulative": [
+                    sum(exp_var[: i + 1]) for i in range(len(exp_var))
+                ],
+                "loadings": loadings_df,
+                "component_names": comp_names,
+                "component_labels": labels,
+                "component_themes": theme_labels,
+                "component_interpretations": interpretations,
+            }
+        )
 
     elif method == "umap":
         from scipy.stats import spearmanr
@@ -595,13 +665,15 @@ def _build_component_report(
             theme_labels.append(tl)
             interpretations.append(interp)
 
-        report.update({
-            "correlations": corr_df,
-            "component_names": comp_names,
-            "component_labels": labels,
-            "component_themes": theme_labels,
-            "component_interpretations": interpretations,
-        })
+        report.update(
+            {
+                "correlations": corr_df,
+                "component_names": comp_names,
+                "component_labels": labels,
+                "component_themes": theme_labels,
+                "component_interpretations": interpretations,
+            }
+        )
 
     return report
 
@@ -609,6 +681,7 @@ def _build_component_report(
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
+
 
 def _cluster_summary(df: pd.DataFrame) -> pd.DataFrame:
     """Per-cluster statistics including equity weight."""
@@ -628,7 +701,7 @@ def _cluster_summary(df: pd.DataFrame) -> pd.DataFrame:
     for cl in sorted(df["cluster"].unique()):
         sub = df[df["cluster"] == cl]
         owned_count = int(sub["owned"].astype(bool).sum()) if "owned" in sub.columns else None
-        buy_count   = None
+        buy_count = None
         for col in ("action", "strategy_bucket", "state"):
             if col in sub.columns:
                 buy_count = int(sub[col].str.upper().eq("BUY").sum())
@@ -660,21 +733,24 @@ def _cluster_summary(df: pd.DataFrame) -> pd.DataFrame:
         if "symbol" in sub.columns:
             top_syms = (
                 sub.nlargest(5, "value_metric", keep="all")["symbol"].tolist()
-                if "value_metric" in sub.columns else sub["symbol"].head(5).tolist()
+                if "value_metric" in sub.columns
+                else sub["symbol"].head(5).tolist()
             )
 
-        rows.append({
-            "cluster":            int(cl),
-            "count":              len(sub),
-            "owned_count":        owned_count,
-            "buy_count":          buy_count,
-            "equity_$":           total_val,
-            "equity_weight":      equity_wt,
-            "avg_value_metric":   avg_vm,
-            "avg_quality_score":  avg_qs,
-            "avg_momentum_score": avg_ms,
-            "top_symbols":        ", ".join(str(s) for s in top_syms),
-        })
+        rows.append(
+            {
+                "cluster": int(cl),
+                "count": len(sub),
+                "owned_count": owned_count,
+                "buy_count": buy_count,
+                "equity_$": total_val,
+                "equity_weight": equity_wt,
+                "avg_value_metric": avg_vm,
+                "avg_quality_score": avg_qs,
+                "avg_momentum_score": avg_ms,
+                "top_symbols": ", ".join(str(s) for s in top_syms),
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -682,6 +758,7 @@ def _cluster_summary(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Diversification metrics
 # ---------------------------------------------------------------------------
+
 
 def _enrich_with_diversification_metrics(
     df: pd.DataFrame,
@@ -765,30 +842,35 @@ def _add_centroid_traces(
     import plotly.graph_objects as go
 
     specs = [
-        ("owned",     "#3498db", "◆ Owned centroid"),
+        ("owned", "#3498db", "◆ Owned centroid"),
         ("candidate", "#2ecc71", "▲ Candidate centroid"),
     ]
     for key, color, label in specs:
         center = centroids.get(key)
         if center is None or len(center) < 3:
             continue
-        fig.add_trace(go.Scatter3d(
-            x=[float(center[0])], y=[float(center[1])], z=[float(center[2])],
-            mode="markers+text",
-            marker=dict(
-                size=16, color=color, symbol="diamond",
-                line=dict(width=2, color="#ffffff"), opacity=1.0,
-            ),
-            text=[label],
-            textposition="top center",
-            textfont=dict(size=11, color=color),
-            name=label,
-            hovertemplate=(
-                f"{label}<br>"
-                f"({center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f})"
-                "<extra></extra>"
-            ),
-        ))
+        fig.add_trace(
+            go.Scatter3d(
+                x=[float(center[0])],
+                y=[float(center[1])],
+                z=[float(center[2])],
+                mode="markers+text",
+                marker=dict(
+                    size=16,
+                    color=color,
+                    symbol="diamond",
+                    line=dict(width=2, color="#ffffff"),
+                    opacity=1.0,
+                ),
+                text=[label],
+                textposition="top center",
+                textfont=dict(size=11, color=color),
+                name=label,
+                hovertemplate=(
+                    f"{label}<br>({center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f})<extra></extra>"
+                ),
+            )
+        )
 
 
 def _add_top_equity_labels(
@@ -810,15 +892,19 @@ def _add_top_equity_labels(
     if not all(c in top.columns for c in coord_cols[:3]):
         return
 
-    fig.add_trace(go.Scatter3d(
-        x=top[coord_cols[0]], y=top[coord_cols[1]], z=top[coord_cols[2]],
-        mode="text",
-        text=top["symbol"].tolist(),
-        textfont=dict(size=10, color="#f1c40f"),
-        name="Top equity labels",
-        hovertemplate="<b>%{text}</b><extra></extra>",
-        showlegend=True,
-    ))
+    fig.add_trace(
+        go.Scatter3d(
+            x=top[coord_cols[0]],
+            y=top[coord_cols[1]],
+            z=top[coord_cols[2]],
+            mode="text",
+            text=top["symbol"].tolist(),
+            textfont=dict(size=10, color="#f1c40f"),
+            name="Top equity labels",
+            hovertemplate="<b>%{text}</b><extra></extra>",
+            showlegend=True,
+        )
+    )
 
 
 def _sector_exposure(df: pd.DataFrame) -> pd.DataFrame:
@@ -841,25 +927,23 @@ def _sector_exposure(df: pd.DataFrame) -> pd.DataFrame:
             break
 
     rows: list[dict] = []
-    total_equity = (
-        pd.to_numeric(owned[equity_col], errors="coerce").sum()
-        if equity_col else None
-    )
+    total_equity = pd.to_numeric(owned[equity_col], errors="coerce").sum() if equity_col else None
 
     for sec, sub in owned.groupby("sector"):
         eq = (
             round(float(pd.to_numeric(sub[equity_col], errors="coerce").sum()), 2)
-            if equity_col else None
+            if equity_col
+            else None
         )
-        rows.append({
-            "sector":       sec,
-            "n_owned":      len(sub),
-            "equity":       eq,
-            "pct_active":   (
-                round(eq / total_equity, 4) if eq and total_equity else None
-            ),
-            "symbols":      ", ".join(str(s) for s in sub.get("symbol", pd.Series()).tolist()),
-        })
+        rows.append(
+            {
+                "sector": sec,
+                "n_owned": len(sub),
+                "equity": eq,
+                "pct_active": (round(eq / total_equity, 4) if eq and total_equity else None),
+                "symbols": ", ".join(str(s) for s in sub.get("symbol", pd.Series()).tolist()),
+            }
+        )
 
     return pd.DataFrame(rows).sort_values("equity", ascending=False, na_position="last")
 
@@ -879,12 +963,13 @@ def _compute_diagnostics(df: pd.DataFrame) -> dict[str, Any]:
 # Main API
 # ---------------------------------------------------------------------------
 
+
 def build_factor_map(
     df: pd.DataFrame,
     method: str = "pca",
     feature_cols: list[str] | None = None,
     color_by: str | None = None,
-    _symbol_by: str | None = None,   # unused — "owned" is auto-detected
+    _symbol_by: str | None = None,  # unused — "owned" is auto-detected
     size_by: str | None = None,
     score_col: str = "value_metric",
     owned_only: bool = False,
@@ -973,7 +1058,9 @@ def build_factor_map(
 
     # ── Dimensionality reduction ──────────────────────────────────────────────
     if method == "umap":
-        coords, reduction_model = _reduce_umap(X, n_neighbors=umap_n_neighbors, min_dist=umap_min_dist)
+        coords, reduction_model = _reduce_umap(
+            X, n_neighbors=umap_n_neighbors, min_dist=umap_min_dist
+        )
     else:
         coords, reduction_model = _reduce_pca(X)
 
@@ -984,7 +1071,7 @@ def build_factor_map(
     # ── Clustering ────────────────────────────────────────────────────────────
     if kmeans_clusters is not None and kmeans_clusters >= 2:
         labels = _apply_kmeans(X, kmeans_clusters)
-        df["cluster"] = labels.astype(str)   # string so Plotly treats it as categorical
+        df["cluster"] = labels.astype(str)  # string so Plotly treats it as categorical
         logger.info("KMeans: %d clusters assigned", kmeans_clusters)
 
     # ── Filters ───────────────────────────────────────────────────────────────
@@ -1010,17 +1097,34 @@ def build_factor_map(
 
     # ── Resolve display columns ────────────────────────────────────────────────
     resolved_color = _resolve_color_by(df_filtered, color_by)
-    resolved_size  = _resolve_size_by(df_filtered, size_by)
+    resolved_size = _resolve_size_by(df_filtered, size_by)
 
     if hover_fields is None:
         hover_fields = [
-            "symbol", "name", "sector", "industry", "sleeve",
-            "action", "strategy_bucket", "owned",
-            "equity", "current_value", "target_value", "delta_value",
-            "active_score", "final_score", "value_metric", "quality_score",
-            "momentum_score", "value_score", "income_score",
-            "reliability_score", "cluster",
-            "dist_from_owned_centroid", "diversification_score", "nearest_owned",
+            "symbol",
+            "name",
+            "sector",
+            "industry",
+            "sleeve",
+            "action",
+            "strategy_bucket",
+            "owned",
+            "equity",
+            "current_value",
+            "target_value",
+            "delta_value",
+            "active_score",
+            "final_score",
+            "value_metric",
+            "quality_score",
+            "momentum_score",
+            "value_score",
+            "income_score",
+            "reliability_score",
+            "cluster",
+            "dist_from_owned_centroid",
+            "diversification_score",
+            "nearest_owned",
         ]
 
     # ── Build figure ──────────────────────────────────────────────────────────
@@ -1059,7 +1163,10 @@ def build_factor_map(
     n_pts = len(df_filtered)
     logger.info(
         "Factor map built: %d points, method=%s, color=%s, size=%s, features=%d",
-        n_pts, method, resolved_color or "—", resolved_size or "fixed",
+        n_pts,
+        method,
+        resolved_color or "—",
+        resolved_size or "fixed",
         len(selected_cols),
     )
 
@@ -1069,6 +1176,7 @@ def build_factor_map(
 # ---------------------------------------------------------------------------
 # Data loading helpers (used by CLI and Streamlit component)
 # ---------------------------------------------------------------------------
+
 
 def load_universe_with_holdings(agg_path: str | None = None) -> pd.DataFrame:
     """
@@ -1086,9 +1194,7 @@ def load_universe_with_holdings(agg_path: str | None = None) -> pd.DataFrame:
     else:
         df = read_data_as_pd("agg_data")
         if df is None or df.empty:
-            raise FileNotFoundError(
-                "No agg_data found. Run 'daily-investor fetch-data' first."
-            )
+            raise FileNotFoundError("No agg_data found. Run 'daily-investor fetch-data' first.")
 
     # Merge holdings
     try:
@@ -1099,8 +1205,11 @@ def load_universe_with_holdings(agg_path: str | None = None) -> pd.DataFrame:
 
             # Bring in equity and name from holdings
             hold_slim = holdings[
-                [c for c in ["symbol", "equity", "name", "percent_change", "equity_change"]
-                 if c in holdings.columns]
+                [
+                    c
+                    for c in ["symbol", "equity", "name", "percent_change", "equity_change"]
+                    if c in holdings.columns
+                ]
             ].copy()
             hold_slim["symbol"] = hold_slim["symbol"].astype(str)
             df["symbol"] = df["symbol"].astype(str)
@@ -1165,6 +1274,7 @@ def etf_symbols_from_config(config: dict | None = None) -> set[str]:
     if not syms:
         try:
             from util import ETFS
+
             _add(list(ETFS))
         except Exception:
             pass
@@ -1223,8 +1333,10 @@ def tag_etf(df: pd.DataFrame, config: dict | None = None) -> pd.DataFrame:
 # CLI __main__ entrypoint
 # ---------------------------------------------------------------------------
 
+
 def _cli_main() -> None:
     from core.logging import configure_logging
+
     configure_logging()
 
     parser = argparse.ArgumentParser(
@@ -1232,49 +1344,62 @@ def _cli_main() -> None:
         description="Build an interactive 3-D factor map of the scored universe.",
     )
     parser.add_argument(
-        "--input", default=None,
+        "--input",
+        default=None,
         help="Path to agg_data CSV (default: latest data/agg_data_*.csv)",
     )
     parser.add_argument(
-        "--method", choices=["pca", "umap"], default="pca",
+        "--method",
+        choices=["pca", "umap"],
+        default="pca",
         help="Dimensionality reduction method (default: pca)",
     )
     parser.add_argument(
-        "--color", default=None,
+        "--color",
+        default=None,
         help="Column to colour points by (e.g. sector, strategy_bucket, cluster)",
     )
     parser.add_argument(
-        "--clusters", type=int, default=None, metavar="N",
+        "--clusters",
+        type=int,
+        default=None,
+        metavar="N",
         help="Run KMeans with N clusters and colour by cluster",
     )
     parser.add_argument(
-        "--output", default=None,
+        "--output",
+        default=None,
         help="Save figure to this HTML file (e.g. reports/factor_map.html)",
     )
+    parser.add_argument("--owned-only", action="store_true", help="Show only owned positions")
+    parser.add_argument("--unowned-only", action="store_true", help="Show only un-owned positions")
     parser.add_argument(
-        "--owned-only", action="store_true", help="Show only owned positions"
-    )
-    parser.add_argument(
-        "--unowned-only", action="store_true", help="Show only un-owned positions"
-    )
-    parser.add_argument(
-        "--actions", nargs="*", default=None,
+        "--actions",
+        nargs="*",
+        default=None,
         help="Filter by action/strategy_bucket values, e.g. --actions BUY HOLD",
     )
     parser.add_argument(
-        "--sectors", nargs="*", default=None,
+        "--sectors",
+        nargs="*",
+        default=None,
         help="Filter by sector name, e.g. --sectors Technology Energy",
     )
     parser.add_argument(
-        "--min-score", type=float, default=None,
+        "--min-score",
+        type=float,
+        default=None,
         help="Minimum value_metric to include",
     )
     parser.add_argument(
-        "--max-score", type=float, default=None,
+        "--max-score",
+        type=float,
+        default=None,
         help="Maximum value_metric to include",
     )
     parser.add_argument(
-        "--show", action="store_true",
+        "--show",
+        action="store_true",
         help="Open the figure in a browser window",
     )
 
@@ -1282,7 +1407,7 @@ def _cli_main() -> None:
 
     # Default output if neither --output nor --show given
     output = args.output
-    show   = args.show
+    show = args.show
     if not output and not show:
         output = "reports/factor_map.html"
         logger.info("No --output or --show specified; defaulting to %s", output)

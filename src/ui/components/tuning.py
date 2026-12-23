@@ -12,21 +12,26 @@ from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, ui_config
 
 def render() -> None:
     st.title("⚙️ Auto-Tune")
-    st.caption("Optimize parameters via scipy differential evolution. Validation-gated before any config write.")
+    st.caption(
+        "Optimize parameters via scipy differential evolution. Validation-gated before any config write."
+    )
 
     ui_cfg = ui_config()
     allow_write = ui_cfg.get("allow_config_writes", False)
     allow_force = ui_cfg.get("allow_force_apply", False)
 
     # ---- Mode selector ----------------------------------------------------
-    tune_type = st.radio("Tune type", ["Auto-Tune (Sharpe+Calmar)", "Single-Objective Tune"],
-                          horizontal=True)
+    tune_type = st.radio(
+        "Tune type", ["Auto-Tune (Sharpe+Calmar)", "Single-Objective Tune"], horizontal=True
+    )
 
     # ---- Settings ---------------------------------------------------------
     st.subheader("Settings")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        n_days = st.number_input("Look-back days", min_value=30, max_value=5000, value=90, step=30, key="tune_n_days")
+        n_days = st.number_input(
+            "Look-back days", min_value=30, max_value=5000, value=90, step=30, key="tune_n_days"
+        )
     with c2:
         mode = st.selectbox("Backtest mode", BACKTEST_MODES, key="tune_mode")
         st.caption(LOOKAHEAD_LABELS[mode])
@@ -54,15 +59,17 @@ def render() -> None:
             apply_cfg = st.checkbox(
                 "Apply if validation passes",
                 disabled=not allow_write,
-                help="Writes config.yaml only when all validation gates pass." if allow_write
-                     else "Disabled: set ui.allow_config_writes: true in config.yaml",
+                help="Writes config.yaml only when all validation gates pass."
+                if allow_write
+                else "Disabled: set ui.allow_config_writes: true in config.yaml",
             )
         with c2:
             force_apply = st.checkbox(
                 "Force apply (skip validation) ⚠️",
                 disabled=not allow_force,
-                help="Bypasses validation gates. Debugging only." if allow_force
-                     else "Disabled: set ui.allow_force_apply: true",
+                help="Bypasses validation gates. Debugging only."
+                if allow_force
+                else "Disabled: set ui.allow_force_apply: true",
             )
         with c3:
             llm_review = st.checkbox("LLM second-opinion review")
@@ -78,7 +85,10 @@ def render() -> None:
             flags += " --llm-review"
         st.code(f"daily-investor auto-tune {n_days}{flags}", language="bash")
     else:
-        st.code(f"daily-investor tune {n_days} --objective {objective} --mode {mode} --regime-scope {regime_scope}", language="bash")
+        st.code(
+            f"daily-investor tune {n_days} --objective {objective} --mode {mode} --regime-scope {regime_scope}",
+            language="bash",
+        )
 
     if not allow_write:
         st.info("🔒 Config writes disabled. Results will be shown but not written to config.yaml.")
@@ -86,13 +96,15 @@ def render() -> None:
     # ---- Run --------------------------------------------------------------
     if st.button("▶ Run", type="primary"):
         from tuning.tuner import ParameterTuner
+
         tuner = ParameterTuner()
 
         if tune_type == "Single-Objective Tune":
             with st.spinner(f"Running {n_days}-day {objective} tune…"):
                 try:
-                    result = tuner.tune(n_days=n_days, objective=objective, mode=mode,
-                                         regime_scope=regime_scope)
+                    result = tuner.tune(
+                        n_days=n_days, objective=objective, mode=mode, regime_scope=regime_scope
+                    )
                     st.session_state["tune_result"] = result
                     st.session_state["tune_type"] = "single"
                     st.success("✅ Tune complete.")
@@ -104,8 +116,10 @@ def render() -> None:
             with st.spinner(f"Running {n_days}-day auto-tune…"):
                 try:
                     result = tuner.auto_tune(
-                        n_days=n_days, mode=mode,
-                        apply=apply_cfg, force_apply=force_apply,
+                        n_days=n_days,
+                        mode=mode,
+                        apply=apply_cfg,
+                        force_apply=force_apply,
                         llm_review=llm_review,
                         regime_scope=regime_scope,
                     )
@@ -142,7 +156,9 @@ def render() -> None:
     else:  # auto
         # Validation status
         if result.validation_passed:
-            st.success("✅ Validation PASSED" + (" — config written" if result.config_written else ""))
+            st.success(
+                "✅ Validation PASSED" + (" — config written" if result.config_written else "")
+            )
         else:
             st.error(f"❌ Validation FAILED: {'; '.join(result.validation_reasons)}")
 
@@ -164,7 +180,10 @@ def render() -> None:
         with st.expander("Parameter stability (Sharpe vs Calmar spread)"):
             spread = result.param_spread
             import pandas as pd
-            sp_df = pd.DataFrame({"parameter": list(spread.keys()), "spread": list(spread.values())})
+
+            sp_df = pd.DataFrame(
+                {"parameter": list(spread.keys()), "spread": list(spread.values())}
+            )
             sp_df = sp_df.sort_values("spread", ascending=False)
             sp_df["flag"] = sp_df["spread"].apply(lambda x: "⚠️ unstable" if x > 0.05 else "✅")
             st.dataframe(sp_df, width="stretch")

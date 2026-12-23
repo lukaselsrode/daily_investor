@@ -14,9 +14,17 @@ import streamlit as st
 from ui.utils import _SRC_DIR, DATA_DIR, MODES
 
 _INTENT_COLS = [
-    "symbol", "side", "sleeve", "amount", "quantity",
-    "order_type", "reason", "exit_type", "confidence",
-    "sentiment_override", "reliability_score",
+    "symbol",
+    "side",
+    "sleeve",
+    "amount",
+    "quantity",
+    "order_type",
+    "reason",
+    "exit_type",
+    "confidence",
+    "sentiment_override",
+    "reliability_score",
 ]
 
 
@@ -50,6 +58,7 @@ def render() -> None:
         import subprocess
         import threading
         import time
+
         cmd = [sys.executable, "-m", "cli", "run"]
         if op_mode:
             cmd += ["--op-mode", op_mode]
@@ -63,13 +72,18 @@ def render() -> None:
         with st.spinner("Running dry-run…"):
             try:
                 proc = subprocess.Popen(
-                    cmd, cwd=str(_SRC_DIR),
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1,
+                    cmd,
+                    cwd=str(_SRC_DIR),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
                 )
+
                 def _r():
                     for line in proc.stdout:
                         lines.append(line.rstrip())
+
                 t = threading.Thread(target=_r, daemon=True)
                 t.start()
                 while proc.poll() is None or t.is_alive():
@@ -109,8 +123,11 @@ def render() -> None:
 
     # Group by side
     for side_label, side_val in [
-        ("🔴 Hard sells", "hard_sell"), ("🟠 Soft sells", "soft_sell"),
-        ("🟢 Buys", "buy"), ("🌾 Harvests", "harvest"), ("📊 ETF actions", "etf"),
+        ("🔴 Hard sells", "hard_sell"),
+        ("🟠 Soft sells", "soft_sell"),
+        ("🟢 Buys", "buy"),
+        ("🌾 Harvests", "harvest"),
+        ("📊 ETF actions", "etf"),
     ]:
         if "side" in intents_df.columns:
             subset = intents_df[intents_df["side"] == side_val]

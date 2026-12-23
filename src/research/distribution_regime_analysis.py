@@ -31,13 +31,13 @@ _RETURN_COLS = ["return_1m", "return_3m", "return_6m"]
 
 # Standard percentile buckets for tail analysis
 TAIL_BUCKETS: list[tuple[str, float, float]] = [
-    ("top_1pct",  0.99, 1.00),
-    ("top_5pct",  0.95, 1.00),
+    ("top_1pct", 0.99, 1.00),
+    ("top_5pct", 0.95, 1.00),
     ("top_10pct", 0.90, 1.00),
     ("mid_40_60", 0.40, 0.60),
     ("bot_10pct", 0.00, 0.10),
-    ("bot_5pct",  0.00, 0.05),
-    ("bot_1pct",  0.00, 0.01),
+    ("bot_5pct", 0.00, 0.05),
+    ("bot_1pct", 0.00, 0.01),
 ]
 
 
@@ -58,16 +58,16 @@ class BucketStats:
 
 @dataclass
 class BimodalityResult:
-    bimodality_coeff: float       # > 0.555 suggests bimodal (BC test)
+    bimodality_coeff: float  # > 0.555 suggests bimodal (BC test)
     is_bimodal: bool
     skewness: float
     excess_kurtosis: float
-    gmm_bic_k1: float             # GMM BIC with k=1 (unimodal)
-    gmm_bic_k2: float             # GMM BIC with k=2 (bimodal)
-    gmm_favors_bimodal: bool      # k=2 has lower BIC
-    gmm_means: list[float]        # cluster means (k=2)
-    gmm_weights: list[float]      # cluster mixing weights (k=2)
-    separation_score: float       # |mean1-mean2| / pooled_std
+    gmm_bic_k1: float  # GMM BIC with k=1 (unimodal)
+    gmm_bic_k2: float  # GMM BIC with k=2 (bimodal)
+    gmm_favors_bimodal: bool  # k=2 has lower BIC
+    gmm_means: list[float]  # cluster means (k=2)
+    gmm_weights: list[float]  # cluster mixing weights (k=2)
+    separation_score: float  # |mean1-mean2| / pooled_std
 
 
 class DistributionAnalyzer:
@@ -124,7 +124,7 @@ class DistributionAnalyzer:
         # Bimodality coefficient: BC = (skew^2 + 1) / (kurt + 3)
         # BC > 0.555 suggests bimodality
         bc_den = kurtosis + 3
-        bimodality_coeff = (skewness ** 2 + 1) / bc_den if abs(bc_den) > 1e-9 else 0.0
+        bimodality_coeff = (skewness**2 + 1) / bc_den if abs(bc_den) > 1e-9 else 0.0
 
         gmm_bic_k1 = float("inf")
         gmm_bic_k2 = float("inf")
@@ -134,6 +134,7 @@ class DistributionAnalyzer:
 
         try:
             from sklearn.mixture import GaussianMixture
+
             X = s.reshape(-1, 1)
             gm1 = GaussianMixture(n_components=1, random_state=42).fit(X)
             gm2 = GaussianMixture(n_components=2, random_state=42).fit(X)
@@ -201,39 +202,43 @@ class DistributionAnalyzer:
             rets = sub[return_col]
             vol = float(rets.std())
             mean_r = float(rets.mean())
-            result.append(BucketStats(
-                label=label,
-                lo_pct=lo_pct,
-                hi_pct=hi_pct,
-                count=len(sub),
-                mean_return=round(mean_r, 4),
-                median_return=round(float(rets.median()), 4),
-                hit_rate=round(float((rets > 0).mean()), 4),
-                volatility=round(vol, 4),
-                sharpe_proxy=round(mean_r / max(vol, 1e-9), 4),
-                score_lo=round(score_lo, 4),
-                score_hi=round(score_hi, 4),
-            ))
+            result.append(
+                BucketStats(
+                    label=label,
+                    lo_pct=lo_pct,
+                    hi_pct=hi_pct,
+                    count=len(sub),
+                    mean_return=round(mean_r, 4),
+                    median_return=round(float(rets.median()), 4),
+                    hit_rate=round(float((rets > 0).mean()), 4),
+                    volatility=round(vol, 4),
+                    sharpe_proxy=round(mean_r / max(vol, 1e-9), 4),
+                    score_lo=round(score_lo, 4),
+                    score_hi=round(score_hi, 4),
+                )
+            )
 
         return result
 
     def buckets_to_df(self, buckets: list[BucketStats]) -> pd.DataFrame:
         if not buckets:
             return pd.DataFrame()
-        return pd.DataFrame([
-            {
-                "bucket":        b.label,
-                "range_pct":     f"{b.lo_pct*100:.0f}%–{b.hi_pct*100:.0f}%",
-                "score_range":   f"[{b.score_lo}, {b.score_hi}]",
-                "n":             b.count,
-                "mean_return":   b.mean_return,
-                "median_return": b.median_return,
-                "hit_rate":      b.hit_rate,
-                "volatility":    b.volatility,
-                "sharpe_proxy":  b.sharpe_proxy,
-            }
-            for b in buckets
-        ])
+        return pd.DataFrame(
+            [
+                {
+                    "bucket": b.label,
+                    "range_pct": f"{b.lo_pct * 100:.0f}%–{b.hi_pct * 100:.0f}%",
+                    "score_range": f"[{b.score_lo}, {b.score_hi}]",
+                    "n": b.count,
+                    "mean_return": b.mean_return,
+                    "median_return": b.median_return,
+                    "hit_rate": b.hit_rate,
+                    "volatility": b.volatility,
+                    "sharpe_proxy": b.sharpe_proxy,
+                }
+                for b in buckets
+            ]
+        )
 
     # ── Monotonicity (decile spread) ─────────────────────────────────────────
 
@@ -259,8 +264,7 @@ class DistributionAnalyzer:
             return pd.DataFrame()
 
         agg = (
-            df.groupby("decile")[return_col]
-            .agg(
+            df.groupby("decile")[return_col].agg(
                 mean_return="mean",
                 median_return="median",
                 hit_rate=lambda x: float((x > 0).mean()),
@@ -304,20 +308,22 @@ class DistributionAnalyzer:
         rows: list[dict] = []
 
         for start in range(0, n - window_size + 1, step_size):
-            window = df.iloc[start: start + window_size]
+            window = df.iloc[start : start + window_size]
             try:
                 ic, pv = stats.spearmanr(window[score_col].values, window[return_col].values)
             except Exception:
                 continue
             if np.isnan(ic):
                 continue
-            rows.append({
-                "center_pct":   round((start + window_size / 2) / n, 3),
-                "center_score": round(float(window[score_col].median()), 4),
-                "local_ic":     round(float(ic), 4),
-                "p_value":      round(float(pv), 4),
-                "n":            len(window),
-            })
+            rows.append(
+                {
+                    "center_pct": round((start + window_size / 2) / n, 3),
+                    "center_score": round(float(window[score_col].median()), 4),
+                    "local_ic": round(float(ic), 4),
+                    "p_value": round(float(pv), 4),
+                    "n": len(window),
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -336,8 +342,11 @@ class DistributionAnalyzer:
         method: 'gmm' | 'kmeans'
         Returns cluster summary DataFrame with mean factor scores and return stats.
         """
-        use_features = [c for c in (features or ["value_score", "quality_score", "momentum_score"])
-                        if c in self.df.columns]
+        use_features = [
+            c
+            for c in (features or ["value_score", "quality_score", "momentum_score"])
+            if c in self.df.columns
+        ]
         if not use_features:
             return pd.DataFrame()
 
@@ -353,10 +362,16 @@ class DistributionAnalyzer:
         try:
             if method == "gmm":
                 from sklearn.mixture import GaussianMixture
-                labels = GaussianMixture(n_components=n_clusters, random_state=42).fit_predict(X_std)
+
+                labels = GaussianMixture(n_components=n_clusters, random_state=42).fit_predict(
+                    X_std
+                )
             else:
                 from sklearn.cluster import KMeans
-                labels = KMeans(n_clusters=n_clusters, random_state=42, n_init=10).fit_predict(X_std)
+
+                labels = KMeans(n_clusters=n_clusters, random_state=42, n_init=10).fit_predict(
+                    X_std
+                )
         except ImportError:
             # Median-split fallback for k=2
             if n_clusters == 2:
@@ -395,8 +410,11 @@ class DistributionAnalyzer:
         method: str = "gmm",
     ) -> pd.Series:
         """Return a Series of cluster labels indexed by the original DataFrame's index."""
-        use_features = [c for c in (features or ["value_score", "quality_score", "momentum_score"])
-                        if c in self.df.columns]
+        use_features = [
+            c
+            for c in (features or ["value_score", "quality_score", "momentum_score"])
+            if c in self.df.columns
+        ]
         if not use_features:
             return pd.Series(dtype=int)
 
@@ -407,10 +425,16 @@ class DistributionAnalyzer:
         try:
             if method == "gmm":
                 from sklearn.mixture import GaussianMixture
-                labels = GaussianMixture(n_components=n_clusters, random_state=42).fit_predict(X_std)
+
+                labels = GaussianMixture(n_components=n_clusters, random_state=42).fit_predict(
+                    X_std
+                )
             else:
                 from sklearn.cluster import KMeans
-                labels = KMeans(n_clusters=n_clusters, random_state=42, n_init=10).fit_predict(X_std)
+
+                labels = KMeans(n_clusters=n_clusters, random_state=42, n_init=10).fit_predict(
+                    X_std
+                )
         except ImportError:
             labels = (X_std[:, 0] >= np.median(X_std[:, 0])).astype(int)
         except Exception:
@@ -444,8 +468,9 @@ class DistributionAnalyzer:
 
         try:
             df = df.copy()
-            df["cond_q"] = pd.qcut(df[conditioning_factor], q=n_quartiles, labels=False,
-                                   duplicates="drop") + 1
+            df["cond_q"] = (
+                pd.qcut(df[conditioning_factor], q=n_quartiles, labels=False, duplicates="drop") + 1
+            )
         except ValueError:
             return pd.DataFrame()
 
@@ -462,14 +487,16 @@ class DistributionAnalyzer:
                 continue
             if np.isnan(ic):
                 continue
-            rows.append({
-                "quartile":    q,
-                "cond_label":  f"Q{q} [{lo:.3f}, {hi:.3f}]",
-                "n_stocks":    len(sub),
-                "ic":          round(float(ic), 4),
-                "p_value":     round(float(pv), 4),
-                "significant": bool(pv < 0.05),
-            })
+            rows.append(
+                {
+                    "quartile": q,
+                    "cond_label": f"Q{q} [{lo:.3f}, {hi:.3f}]",
+                    "n_stocks": len(sub),
+                    "ic": round(float(ic), 4),
+                    "p_value": round(float(pv), 4),
+                    "significant": bool(pv < 0.05),
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -483,9 +510,13 @@ class DistributionAnalyzer:
         Build a matrix of conditional ICs: rows = primary factor, columns = conditioning factor.
         Entry [row, col] = mean IC of row factor when col factor is in its top quartile.
         """
-        use_cols = [c for c in (score_cols or ["value_score", "quality_score",
-                                               "income_score", "momentum_score"])
-                    if c in self.df.columns]
+        use_cols = [
+            c
+            for c in (
+                score_cols or ["value_score", "quality_score", "income_score", "momentum_score"]
+            )
+            if c in self.df.columns
+        ]
         if len(use_cols) < 2:
             return pd.DataFrame()
 
@@ -501,7 +532,9 @@ class DistributionAnalyzer:
                     result[primary][cond] = float("nan")
                     continue
                 top_q = cic[cic["quartile"] == cic["quartile"].max()]
-                result[primary][cond] = round(float(top_q["ic"].mean()), 4) if not top_q.empty else float("nan")
+                result[primary][cond] = (
+                    round(float(top_q["ic"].mean()), 4) if not top_q.empty else float("nan")
+                )
 
         return pd.DataFrame(result).T
 
@@ -527,17 +560,19 @@ class DistributionAnalyzer:
 
         # Baseline: all names
         rets_all = df[return_col]
-        rows.append({
-            "mode":           "all (baseline)",
-            "threshold":      None,
-            "n_selected":     total,
-            "pct_universe":   1.0,
-            "mean_return":    round(float(rets_all.mean()), 4),
-            "median_return":  round(float(rets_all.median()), 4),
-            "hit_rate":       round(float((rets_all > 0).mean()), 4),
-            "volatility":     round(float(rets_all.std()), 4),
-            "sharpe_proxy":   round(float(rets_all.mean()) / max(float(rets_all.std()), 1e-9), 4),
-        })
+        rows.append(
+            {
+                "mode": "all (baseline)",
+                "threshold": None,
+                "n_selected": total,
+                "pct_universe": 1.0,
+                "mean_return": round(float(rets_all.mean()), 4),
+                "median_return": round(float(rets_all.median()), 4),
+                "hit_rate": round(float((rets_all > 0).mean()), 4),
+                "volatility": round(float(rets_all.std()), 4),
+                "sharpe_proxy": round(float(rets_all.mean()) / max(float(rets_all.std()), 1e-9), 4),
+            }
+        )
 
         for thresh in use_thresholds:
             above = df[df[score_col] >= thresh]
@@ -545,17 +580,19 @@ class DistributionAnalyzer:
                 continue
             rets = above[return_col]
             vol = float(rets.std())
-            rows.append({
-                "mode":           f"score ≥ {thresh}",
-                "threshold":      thresh,
-                "n_selected":     len(above),
-                "pct_universe":   round(len(above) / total, 3),
-                "mean_return":    round(float(rets.mean()), 4),
-                "median_return":  round(float(rets.median()), 4),
-                "hit_rate":       round(float((rets > 0).mean()), 4),
-                "volatility":     round(vol, 4),
-                "sharpe_proxy":   round(float(rets.mean()) / max(vol, 1e-9), 4),
-            })
+            rows.append(
+                {
+                    "mode": f"score ≥ {thresh}",
+                    "threshold": thresh,
+                    "n_selected": len(above),
+                    "pct_universe": round(len(above) / total, 3),
+                    "mean_return": round(float(rets.mean()), 4),
+                    "median_return": round(float(rets.median()), 4),
+                    "hit_rate": round(float((rets > 0).mean()), 4),
+                    "volatility": round(vol, 4),
+                    "sharpe_proxy": round(float(rets.mean()) / max(vol, 1e-9), 4),
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -596,15 +633,17 @@ class DistributionAnalyzer:
             # Suggested weight direction: +/- relative to equal weight
             weight_adj = round((confidence - 0.5) * 0.2, 3)  # up to ±10% adjustment
 
-            rows.append({
-                "factor":            factor,
-                "mean_ic":           round(mean_ic, 4),
-                "icir":              round(icir, 3),
-                "hit_rate":          round(hit_rate, 3),
-                "n_periods":         len(ics),
-                "confidence":        round(confidence, 3),
-                "weight_adj":        weight_adj,
-            })
+            rows.append(
+                {
+                    "factor": factor,
+                    "mean_ic": round(mean_ic, 4),
+                    "icir": round(icir, 3),
+                    "hit_rate": round(hit_rate, 3),
+                    "n_periods": len(ics),
+                    "confidence": round(confidence, 3),
+                    "weight_adj": weight_adj,
+                }
+            )
 
         return pd.DataFrame(rows).sort_values("confidence", ascending=False).reset_index(drop=True)
 
@@ -621,6 +660,7 @@ class DistributionAnalyzer:
         """
         try:
             from strategy.snapshots import list_snapshots
+
             snapshots = list_snapshots()
         except Exception:
             return pd.DataFrame()
@@ -637,20 +677,26 @@ class DistributionAnalyzer:
                 skew_val = float(s.skew())
                 kurt_val = float(s.kurtosis())
                 bc_den = kurt_val + 3
-                bc = (skew_val ** 2 + 1) / bc_den if abs(bc_den) > 1e-9 else 0.0
-                rows.append({
-                    "date":               snap_date,
-                    "n":                  len(s),
-                    "mean":               round(float(s.mean()), 4),
-                    "std":                round(float(s.std()), 4),
-                    "skew":               round(skew_val, 4),
-                    "excess_kurtosis":    round(kurt_val, 4),
-                    "bimodality_coeff":   round(bc, 4),
-                    "p10":                round(float(s.quantile(0.10)), 4),
-                    "p90":                round(float(s.quantile(0.90)), 4),
-                    "tail_spread":        round(float(s.quantile(0.90) - s.quantile(0.10)), 4),
-                })
+                bc = (skew_val**2 + 1) / bc_den if abs(bc_den) > 1e-9 else 0.0
+                rows.append(
+                    {
+                        "date": snap_date,
+                        "n": len(s),
+                        "mean": round(float(s.mean()), 4),
+                        "std": round(float(s.std()), 4),
+                        "skew": round(skew_val, 4),
+                        "excess_kurtosis": round(kurt_val, 4),
+                        "bimodality_coeff": round(bc, 4),
+                        "p10": round(float(s.quantile(0.10)), 4),
+                        "p90": round(float(s.quantile(0.90)), 4),
+                        "tail_spread": round(float(s.quantile(0.90) - s.quantile(0.10)), 4),
+                    }
+                )
             except Exception as exc:
                 logger.debug("Skipping snapshot %s: %s", snap_path, exc)
 
-        return pd.DataFrame(rows).sort_values("date").reset_index(drop=True) if rows else pd.DataFrame()
+        return (
+            pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
+            if rows
+            else pd.DataFrame()
+        )

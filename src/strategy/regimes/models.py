@@ -18,11 +18,11 @@ class RegimeState:
     """Point-in-time regime classification with supporting market signals."""
 
     regime: RegimeLabel
-    confidence: float                         # 0.0–1.0
+    confidence: float  # 0.0–1.0
     vix: float | None
     spy_price: float | None
     spy_ma200: float | None
-    spy_vs_200dma_pct: float | None        # (price/ma200) - 1
+    spy_vs_200dma_pct: float | None  # (price/ma200) - 1
     detected_at: datetime.datetime = field(default_factory=datetime.datetime.utcnow)
     previous_regime: RegimeLabel | None = None
     transition_count: int = 0
@@ -38,10 +38,7 @@ class RegimeState:
 
     @property
     def transitioned(self) -> bool:
-        return (
-            self.previous_regime is not None
-            and self.previous_regime != self.regime
-        )
+        return self.previous_regime is not None and self.previous_regime != self.regime
 
 
 @dataclass

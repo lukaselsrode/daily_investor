@@ -46,65 +46,116 @@ from core.instruments import is_fund_asset_value, is_fund_instrument_type
 # Constants
 # ---------------------------------------------------------------------------
 
-ARCHETYPE_LABELS: frozenset[str] = frozenset({
-    "quality_compounder",
-    "legacy_turnaround",
-    "speculative_momentum",
-    "value_recovery",
-    "defensive_income",
-    "core_default",
-    "fund",
-})
+ARCHETYPE_LABELS: frozenset[str] = frozenset(
+    {
+        "quality_compounder",
+        "legacy_turnaround",
+        "speculative_momentum",
+        "value_recovery",
+        "defensive_income",
+        "core_default",
+        "fund",
+    }
+)
 
-_COMPOUNDER_TERMS: frozenset[str] = frozenset({
-    "platform", "ecosystem", "cloud", "advertising", "marketplace",
-    "subscription", "operating leverage", "scale", "market share", "software",
-    "saas", "data center", "network effect", "recurring revenue", "ai",
-    "artificial intelligence", "machine learning", "digital transformation",
-})
+_COMPOUNDER_TERMS: frozenset[str] = frozenset(
+    {
+        "platform",
+        "ecosystem",
+        "cloud",
+        "advertising",
+        "marketplace",
+        "subscription",
+        "operating leverage",
+        "scale",
+        "market share",
+        "software",
+        "saas",
+        "data center",
+        "network effect",
+        "recurring revenue",
+        "ai",
+        "artificial intelligence",
+        "machine learning",
+        "digital transformation",
+    }
+)
 
-_LEGACY_TERMS: frozenset[str] = frozenset({
-    "licensing", "patent", "restructuring", "turnaround", "legacy",
-    "hardware", "declining", "handset", "telecom equipment", "royalty",
-    "divestiture", "spin-off", "formerly", "transition", "pivot",
-    "monetization of intellectual property", "patent portfolio",
-})
+_LEGACY_TERMS: frozenset[str] = frozenset(
+    {
+        "licensing",
+        "patent",
+        "restructuring",
+        "turnaround",
+        "legacy",
+        "hardware",
+        "declining",
+        "handset",
+        "telecom equipment",
+        "royalty",
+        "divestiture",
+        "spin-off",
+        "formerly",
+        "transition",
+        "pivot",
+        "monetization of intellectual property",
+        "patent portfolio",
+    }
+)
 
-_DEFENSIVE_TERMS: frozenset[str] = frozenset({
-    "utility", "regulated", "dividend", "reit", "pipeline",
-    "telecom services", "consumer staples", "real estate", "infrastructure",
-    "natural gas", "electric", "water", "transmission",
-})
+_DEFENSIVE_TERMS: frozenset[str] = frozenset(
+    {
+        "utility",
+        "regulated",
+        "dividend",
+        "reit",
+        "pipeline",
+        "telecom services",
+        "consumer staples",
+        "real estate",
+        "infrastructure",
+        "natural gas",
+        "electric",
+        "water",
+        "transmission",
+    }
+)
 
-_DEFENSIVE_SECTORS: frozenset[str] = frozenset({
-    "Utilities",
-    "Real Estate",
-    "Consumer Non-Durables",
-    "Consumer Staples",
-    "Finance",
-})
+_DEFENSIVE_SECTORS: frozenset[str] = frozenset(
+    {
+        "Utilities",
+        "Real Estate",
+        "Consumer Non-Durables",
+        "Consumer Staples",
+        "Finance",
+    }
+)
 
-_DEFENSIVE_INDUSTRIES: frozenset[str] = frozenset({
-    "Electric Utilities",
-    "Gas Utilities",
-    "Multi-Utilities",
-    "Water Utilities",
-    "Real Estate Investment Trusts",
-    "Real Estate (Operations & Services)",
-})
+_DEFENSIVE_INDUSTRIES: frozenset[str] = frozenset(
+    {
+        "Electric Utilities",
+        "Gas Utilities",
+        "Multi-Utilities",
+        "Water Utilities",
+        "Real Estate Investment Trusts",
+        "Real Estate (Operations & Services)",
+    }
+)
 
-_MEGA_CAP  = 100_000_000_000   # $100B
-_LARGE_CAP = 10_000_000_000    # $10B
-_MID_CAP   = 2_000_000_000     # $2B
-_SMALL_CAP = 500_000_000       # $500M
+_MEGA_CAP = 100_000_000_000  # $100B
+_LARGE_CAP = 10_000_000_000  # $10B
+_MID_CAP = 2_000_000_000  # $2B
+_SMALL_CAP = 500_000_000  # $500M
 
 # ---------------------------------------------------------------------------
 # Data types
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class ArchetypePolicy:
     """Management thresholds derived from archetype classification."""
+
     archetype: str
     trim_profit_threshold: float
     harvest_profit_threshold: float
@@ -123,13 +174,14 @@ class ArchetypePolicy:
 @dataclass
 class ArchetypeResult:
     """Full classification result with evidence trail."""
+
     archetype: str
-    confidence: float                           # 0.0–1.0
-    scores: dict[str, float]                    # raw score per archetype
-    drivers: list[str]                          # human-readable evidence (winner only)
+    confidence: float  # 0.0–1.0
+    scores: dict[str, float]  # raw score per archetype
+    drivers: list[str]  # human-readable evidence (winner only)
     policy: ArchetypePolicy
     # ── Extended diagnostics (populated by classify_archetype v2) ──────────
-    confidence_bucket: str = "medium"           # "high" | "medium" | "low"
+    confidence_bucket: str = "medium"  # "high" | "medium" | "low"
     runner_up: str | None = None
     runner_up_score: float = 0.0
     reason_codes: dict[str, list[str]] = field(default_factory=dict)
@@ -143,63 +195,63 @@ class ArchetypeResult:
 
 _DEFAULT_POLICIES: dict[str, dict] = {
     "quality_compounder": {
-        "trim_profit_threshold":            0.35,
-        "harvest_profit_threshold":         0.50,
-        "trailing_stop_pct":               -0.12,
-        "minimum_hold_days":                30,
-        "thesis_exit_requires_confirmation":True,
-        "allow_deeper_drawdown":            True,
+        "trim_profit_threshold": 0.35,
+        "harvest_profit_threshold": 0.50,
+        "trailing_stop_pct": -0.12,
+        "minimum_hold_days": 30,
+        "thesis_exit_requires_confirmation": True,
+        "allow_deeper_drawdown": True,
     },
     "legacy_turnaround": {
-        "trim_profit_threshold":            0.12,
-        "harvest_profit_threshold":         0.22,
-        "trailing_stop_pct":               -0.06,
-        "minimum_hold_days":                5,
-        "thesis_exit_requires_confirmation":False,
-        "allow_deeper_drawdown":            False,
+        "trim_profit_threshold": 0.12,
+        "harvest_profit_threshold": 0.22,
+        "trailing_stop_pct": -0.06,
+        "minimum_hold_days": 5,
+        "thesis_exit_requires_confirmation": False,
+        "allow_deeper_drawdown": False,
     },
     "speculative_momentum": {
-        "trim_profit_threshold":            0.10,
-        "harvest_profit_threshold":         0.20,
-        "trailing_stop_pct":               -0.06,
-        "minimum_hold_days":                5,
-        "thesis_exit_requires_confirmation":False,
-        "allow_deeper_drawdown":            False,
+        "trim_profit_threshold": 0.10,
+        "harvest_profit_threshold": 0.20,
+        "trailing_stop_pct": -0.06,
+        "minimum_hold_days": 5,
+        "thesis_exit_requires_confirmation": False,
+        "allow_deeper_drawdown": False,
     },
     "value_recovery": {
-        "trim_profit_threshold":            0.15,
-        "harvest_profit_threshold":         0.30,
-        "trailing_stop_pct":               -0.08,
-        "minimum_hold_days":                10,
-        "thesis_exit_requires_confirmation":False,
-        "allow_deeper_drawdown":            False,
+        "trim_profit_threshold": 0.15,
+        "harvest_profit_threshold": 0.30,
+        "trailing_stop_pct": -0.08,
+        "minimum_hold_days": 10,
+        "thesis_exit_requires_confirmation": False,
+        "allow_deeper_drawdown": False,
     },
     "defensive_income": {
-        "trim_profit_threshold":            0.12,
-        "harvest_profit_threshold":         0.25,
-        "trailing_stop_pct":               -0.08,
-        "minimum_hold_days":                15,
-        "thesis_exit_requires_confirmation":False,
-        "allow_deeper_drawdown":            False,
+        "trim_profit_threshold": 0.12,
+        "harvest_profit_threshold": 0.25,
+        "trailing_stop_pct": -0.08,
+        "minimum_hold_days": 15,
+        "thesis_exit_requires_confirmation": False,
+        "allow_deeper_drawdown": False,
     },
     "core_default": {
-        "trim_profit_threshold":            0.20,
-        "harvest_profit_threshold":         0.30,
-        "trailing_stop_pct":               -0.08,
-        "minimum_hold_days":                10,
-        "thesis_exit_requires_confirmation":False,
-        "allow_deeper_drawdown":            False,
+        "trim_profit_threshold": 0.20,
+        "harvest_profit_threshold": 0.30,
+        "trailing_stop_pct": -0.08,
+        "minimum_hold_days": 10,
+        "thesis_exit_requires_confirmation": False,
+        "allow_deeper_drawdown": False,
     },
     "fund": {
         # Pooled vehicle (ETF/CEF/MLP/ETN), not a single-company bet. Manage like a
         # diversified holding: wider stops, longer hold, no aggressive single-name
         # trim/harvest. Stock factor scorecards do not apply to funds.
-        "trim_profit_threshold":            0.30,
-        "harvest_profit_threshold":         0.45,
-        "trailing_stop_pct":               -0.15,
-        "minimum_hold_days":                30,
-        "thesis_exit_requires_confirmation":True,
-        "allow_deeper_drawdown":            True,
+        "trim_profit_threshold": 0.30,
+        "harvest_profit_threshold": 0.45,
+        "trailing_stop_pct": -0.15,
+        "minimum_hold_days": 30,
+        "thesis_exit_requires_confirmation": True,
+        "allow_deeper_drawdown": True,
     },
 }
 
@@ -251,6 +303,7 @@ def get_archetype_policy(archetype: str, cfg: dict | None = None) -> ArchetypePo
 # Description feature extraction
 # ---------------------------------------------------------------------------
 
+
 def _is_fund_signal(signals: dict) -> bool:
     """True when the signals indicate a pooled fund (ETF/CEF/MLP/ETN), not a stock.
 
@@ -274,9 +327,9 @@ def _desc_features(description: str | None) -> dict[str, bool]:
         return {"compounder": False, "legacy": False, "defensive": False}
     text = description.lower()
     return {
-        "compounder":  any(t in text for t in _COMPOUNDER_TERMS),
-        "legacy":      any(t in text for t in _LEGACY_TERMS),
-        "defensive":   any(t in text for t in _DEFENSIVE_TERMS),
+        "compounder": any(t in text for t in _COMPOUNDER_TERMS),
+        "legacy": any(t in text for t in _LEGACY_TERMS),
+        "defensive": any(t in text for t in _DEFENSIVE_TERMS),
     }
 
 
@@ -286,15 +339,16 @@ def _desc_matched_terms(description: str | None) -> dict[str, list[str]]:
         return {"compounder": [], "legacy": [], "defensive": []}
     text = description.lower()
     return {
-        "compounder":  [t for t in _COMPOUNDER_TERMS  if t in text][:4],
-        "legacy":      [t for t in _LEGACY_TERMS      if t in text][:4],
-        "defensive":   [t for t in _DEFENSIVE_TERMS   if t in text][:4],
+        "compounder": [t for t in _COMPOUNDER_TERMS if t in text][:4],
+        "legacy": [t for t in _LEGACY_TERMS if t in text][:4],
+        "defensive": [t for t in _DEFENSIVE_TERMS if t in text][:4],
     }
 
 
 # ---------------------------------------------------------------------------
 # Signal extraction helpers
 # ---------------------------------------------------------------------------
+
 
 def _sf(signals: dict, key: str, default=None):
     """Safe-float lookup from signals dict."""
@@ -351,6 +405,7 @@ def _company_age(signals: dict) -> float | None:
     if yf is None or yf < 1700 or yf > 2100:
         return None
     import datetime as _dt
+
     return float(_dt.date.today().year - int(yf))
 
 
@@ -387,27 +442,31 @@ def _valuation_character(signals: dict) -> dict:
 # Per-archetype scorecards
 # ---------------------------------------------------------------------------
 def _score_quality_compounder(
-    signals: dict, desc_feats: dict, desc_terms: dict, *, cfg: dict | None = None,
+    signals: dict,
+    desc_feats: dict,
+    desc_terms: dict,
+    *,
+    cfg: dict | None = None,
 ) -> tuple[float, list[str], list[str]]:
     score = 0.0
     drivers: list[str] = []
     reason_codes: list[str] = []
     thr = (cfg or {}).get("quality_compounder", {}) or {}
-    _mega = float(thr.get("market_cap_mega",  _MEGA_CAP))
+    _mega = float(thr.get("market_cap_mega", _MEGA_CAP))
     _large = float(thr.get("market_cap_large", _LARGE_CAP))
     _small = float(thr.get("market_cap_small", _SMALL_CAP))
-    _maint_low  = float(thr.get("maintenance_low",  0.25))
+    _maint_low = float(thr.get("maintenance_low", 0.25))
     _maint_high = float(thr.get("maintenance_high", 0.27))
     _maint_spec = float(thr.get("maintenance_speculative", 1.0))
-    _dt_normal  = float(thr.get("day_trade_normal_max", 0.25))
-    _ab_strong  = float(thr.get("analyst_buy_strong",   0.80))
-    _ab_mod     = float(thr.get("analyst_buy_moderate", 0.65))
-    _ab_weak    = float(thr.get("analyst_buy_weak",     0.40))
-    _q_high     = float(thr.get("quality_high",     0.60))
-    _q_mod      = float(thr.get("quality_moderate", 0.35))
-    _q_low      = float(thr.get("quality_low",      0.10))
+    _dt_normal = float(thr.get("day_trade_normal_max", 0.25))
+    _ab_strong = float(thr.get("analyst_buy_strong", 0.80))
+    _ab_mod = float(thr.get("analyst_buy_moderate", 0.65))
+    _ab_weak = float(thr.get("analyst_buy_weak", 0.40))
+    _q_high = float(thr.get("quality_high", 0.60))
+    _q_mod = float(thr.get("quality_moderate", 0.35))
+    _q_low = float(thr.get("quality_low", 0.10))
     _emp_scaled = float(thr.get("employees_scaled", 50_000))
-    _emp_small  = float(thr.get("employees_small",  2_000))
+    _emp_small = float(thr.get("employees_small", 2_000))
 
     maint = _sf(signals, "maintenance_ratio")
     day_trade = _sf(signals, "day_trade_ratio")
@@ -420,15 +479,15 @@ def _score_quality_compounder(
     if market_cap is not None:
         if market_cap >= _mega:
             score += 0.30
-            drivers.append(f"mega-cap (${market_cap/1e9:.0f}B)")
+            drivers.append(f"mega-cap (${market_cap / 1e9:.0f}B)")
             reason_codes.append("mega_cap")
         elif market_cap >= _large:
             score += 0.15
-            drivers.append(f"large-cap (${market_cap/1e9:.1f}B)")
+            drivers.append(f"large-cap (${market_cap / 1e9:.1f}B)")
             reason_codes.append("large_cap")
         elif market_cap < _small:
             score -= 0.10
-            drivers.append(f"small-cap (${market_cap/1e6:.0f}M) — weak compounder signal")
+            drivers.append(f"small-cap (${market_cap / 1e6:.0f}M) — weak compounder signal")
             reason_codes.append("small_cap_penalty")
 
     if maint is not None:
@@ -496,23 +555,27 @@ def _score_quality_compounder(
 
 
 def _score_legacy_turnaround(
-    signals: dict, desc_feats: dict, desc_terms: dict, *, cfg: dict | None = None,
+    signals: dict,
+    desc_feats: dict,
+    desc_terms: dict,
+    *,
+    cfg: dict | None = None,
 ) -> tuple[float, list[str], list[str]]:
     score = 0.0
     drivers: list[str] = []
     reason_codes: list[str] = []
     thr = (cfg or {}).get("legacy_turnaround", {}) or {}
-    _maint_spec  = float(thr.get("maintenance_speculative",   1.0))
-    _maint_elev  = float(thr.get("maintenance_elevated",      0.40))
+    _maint_spec = float(thr.get("maintenance_speculative", 1.0))
+    _maint_elev = float(thr.get("maintenance_elevated", 0.40))
     _maint_above = float(thr.get("maintenance_above_standard", 0.27))
-    _dt_elev     = float(thr.get("day_trade_elevated",        0.25))
-    _mc_mid      = float(thr.get("market_cap_mid",   _MID_CAP))
-    _mc_large    = float(thr.get("market_cap_large", _LARGE_CAP))
-    _mc_mega     = float(thr.get("market_cap_mega",  _MEGA_CAP))
-    _ab_weak     = float(thr.get("analyst_buy_weak",     0.35))
-    _ab_mod      = float(thr.get("analyst_buy_moderate", 0.55))
-    _ab_strong   = float(thr.get("analyst_buy_strong",   0.80))
-    _mom_strong  = float(thr.get("momentum_strong",      0.30))
+    _dt_elev = float(thr.get("day_trade_elevated", 0.25))
+    _mc_mid = float(thr.get("market_cap_mid", _MID_CAP))
+    _mc_large = float(thr.get("market_cap_large", _LARGE_CAP))
+    _mc_mega = float(thr.get("market_cap_mega", _MEGA_CAP))
+    _ab_weak = float(thr.get("analyst_buy_weak", 0.35))
+    _ab_mod = float(thr.get("analyst_buy_moderate", 0.55))
+    _ab_strong = float(thr.get("analyst_buy_strong", 0.80))
+    _mom_strong = float(thr.get("momentum_strong", 0.30))
 
     maint = _sf(signals, "maintenance_ratio")
     day_trade = _sf(signals, "day_trade_ratio")
@@ -545,7 +608,7 @@ def _score_legacy_turnaround(
     if market_cap is not None:
         if market_cap < _mc_mid:
             score += 0.15
-            drivers.append(f"small/mid cap (${market_cap/1e6:.0f}M)")
+            drivers.append(f"small/mid cap (${market_cap / 1e6:.0f}M)")
         elif market_cap < _mc_large:
             score += 0.08
         elif market_cap >= _mc_mega:
@@ -608,22 +671,26 @@ def _score_legacy_turnaround(
 
 
 def _score_speculative_momentum(
-    signals: dict, desc_feats: dict, desc_terms: dict, *, cfg: dict | None = None,
+    signals: dict,
+    desc_feats: dict,
+    desc_terms: dict,
+    *,
+    cfg: dict | None = None,
 ) -> tuple[float, list[str], list[str]]:
     score = 0.0
     reason_codes: list[str] = []
     thr = (cfg or {}).get("speculative_momentum", {}) or {}
     _mom_vstrong = float(thr.get("momentum_very_strong", 0.60))
-    _mom_strong  = float(thr.get("momentum_strong",      0.35))
-    _q_vlow      = float(thr.get("quality_very_low",     0.10))
-    _q_low       = float(thr.get("quality_low",          0.25))
-    _q_toohigh   = float(thr.get("quality_too_high",     0.60))
-    _maint_high  = float(thr.get("maintenance_high",     1.0))
-    _maint_elev  = float(thr.get("maintenance_elevated", 0.40))
-    _dt_high     = float(thr.get("day_trade_high",       0.40))
-    _mc_small    = float(thr.get("market_cap_small",     _SMALL_CAP))
-    _mc_mega     = float(thr.get("market_cap_mega",      _MEGA_CAP))
-    _income_min  = float(thr.get("income_minimal",       0.05))
+    _mom_strong = float(thr.get("momentum_strong", 0.35))
+    _q_vlow = float(thr.get("quality_very_low", 0.10))
+    _q_low = float(thr.get("quality_low", 0.25))
+    _q_toohigh = float(thr.get("quality_too_high", 0.60))
+    _maint_high = float(thr.get("maintenance_high", 1.0))
+    _maint_elev = float(thr.get("maintenance_elevated", 0.40))
+    _dt_high = float(thr.get("day_trade_high", 0.40))
+    _mc_small = float(thr.get("market_cap_small", _SMALL_CAP))
+    _mc_mega = float(thr.get("market_cap_mega", _MEGA_CAP))
+    _income_min = float(thr.get("income_minimal", 0.05))
     drivers: list[str] = []
 
     maint = _sf(signals, "maintenance_ratio")
@@ -673,7 +740,7 @@ def _score_speculative_momentum(
     if market_cap is not None:
         if market_cap < _mc_small:
             score += 0.15
-            drivers.append(f"small-cap (${market_cap/1e6:.0f}M) — high speculative risk")
+            drivers.append(f"small-cap (${market_cap / 1e6:.0f}M) — high speculative risk")
         elif market_cap >= _mc_mega:
             score -= 0.25
 
@@ -699,25 +766,31 @@ def _score_speculative_momentum(
         reason_codes.append("negative_pe")
     elif _val_char["expensive"]:
         score += 0.10
-        drivers.append(f"expensive multiples (PE={_sf(signals, 'pe_ratio')}) — growth/speculative pricing")
+        drivers.append(
+            f"expensive multiples (PE={_sf(signals, 'pe_ratio')}) — growth/speculative pricing"
+        )
         reason_codes.append("expensive_multiples")
 
     return max(score, 0.0), drivers, reason_codes
 
 
 def _score_value_recovery(
-    signals: dict, desc_feats: dict, desc_terms: dict, *, cfg: dict | None = None,
+    signals: dict,
+    desc_feats: dict,
+    desc_terms: dict,
+    *,
+    cfg: dict | None = None,
 ) -> tuple[float, list[str], list[str]]:
     score = 0.0
     drivers: list[str] = []
     reason_codes: list[str] = []
     thr = (cfg or {}).get("value_recovery", {}) or {}
-    _v_under  = float(thr.get("value_undervalued",     0.60))
-    _v_mod    = float(thr.get("value_moderate",        0.30))
-    _mom_imp  = float(thr.get("momentum_improving_max", 0.40))
-    _mom_fall = float(thr.get("momentum_falling_min",  -0.20))
-    _q_min    = float(thr.get("quality_min",           0.15))
-    _q_max    = float(thr.get("quality_max",           0.55))
+    _v_under = float(thr.get("value_undervalued", 0.60))
+    _v_mod = float(thr.get("value_moderate", 0.30))
+    _mom_imp = float(thr.get("momentum_improving_max", 0.40))
+    _mom_fall = float(thr.get("momentum_falling_min", -0.20))
+    _q_min = float(thr.get("quality_min", 0.15))
+    _q_max = float(thr.get("quality_max", 0.55))
     _maint_distress = float(thr.get("maintenance_distress", 1.0))
 
     value = _sf(signals, "value_score", 0.0)
@@ -751,7 +824,9 @@ def _score_value_recovery(
     # High maintenance ratio = distress, reduces recovery confidence
     if maint is not None and maint >= _maint_distress:
         score -= 0.15
-        drivers.append(f"maintenance_ratio={maint:.2f} — distress risk reduces recovery conviction (−)")
+        drivers.append(
+            f"maintenance_ratio={maint:.2f} — distress risk reduces recovery conviction (−)"
+        )
 
     if desc_feats["legacy"] and value is not None and value > _v_mod:
         score += 0.08
@@ -800,13 +875,13 @@ def _score_defensive_income(
 
     di_cfg = (cfg or {}).get("defensive_income", {}) or {}
     # Per-config thresholds (defaults preserve original behavior)
-    yield_high     = float(di_cfg.get("yield_high",     0.80))
+    yield_high = float(di_cfg.get("yield_high", 0.80))
     yield_moderate = float(di_cfg.get("yield_moderate", 0.50))
-    yield_minimal  = float(di_cfg.get("yield_minimal",  0.05))
-    quality_min    = float(di_cfg.get("quality_min_label", 0.25))
-    momentum_disq  = float(di_cfg.get("momentum_disqualify_above", 0.50))
-    sec_defensive  = di_cfg.get("sector_defensive") or list(_DEFENSIVE_SECTORS)
-    ind_defensive  = di_cfg.get("industry_defensive") or list(_DEFENSIVE_INDUSTRIES)
+    yield_minimal = float(di_cfg.get("yield_minimal", 0.05))
+    quality_min = float(di_cfg.get("quality_min_label", 0.25))
+    momentum_disq = float(di_cfg.get("momentum_disqualify_above", 0.50))
+    sec_defensive = di_cfg.get("sector_defensive") or list(_DEFENSIVE_SECTORS)
+    ind_defensive = di_cfg.get("industry_defensive") or list(_DEFENSIVE_INDUSTRIES)
 
     # ── Strict eligibility gate (config-gated; default-off) ──────────────
     if di_cfg.get("require_yield", False):
@@ -822,7 +897,11 @@ def _score_defensive_income(
             reason_codes.append("gate_disqualified:momentum_below_min")
             drivers.append(f"defensive_income disqualified: momentum_score={momentum} < min")
             return 0.0, drivers, reason_codes
-        if bool(di_cfg.get("reject_falling_knife", True)) and momentum is not None and momentum < -0.20:
+        if (
+            bool(di_cfg.get("reject_falling_knife", True))
+            and momentum is not None
+            and momentum < -0.20
+        ):
             reason_codes.append("gate_disqualified:falling_knife")
             drivers.append("defensive_income disqualified: falling knife (momentum < -0.20)")
             return 0.0, drivers, reason_codes
@@ -882,21 +961,35 @@ def _score_defensive_income(
 # ---------------------------------------------------------------------------
 
 _EXPECTED_SIGNALS: tuple[str, ...] = (
-    "quality_score", "momentum_score", "value_score", "income_score",
-    "market_cap", "maintenance_ratio", "day_trade_ratio",
-    "buy_to_sell_ratio", "analyst_buy_pct",
-    "sector", "industry", "description", "num_employees",
-    "yield_trap_flag", "instrument_type", "country",
-    "year_founded", "pe_ratio", "pb_ratio",
+    "quality_score",
+    "momentum_score",
+    "value_score",
+    "income_score",
+    "market_cap",
+    "maintenance_ratio",
+    "day_trade_ratio",
+    "buy_to_sell_ratio",
+    "analyst_buy_pct",
+    "sector",
+    "industry",
+    "description",
+    "num_employees",
+    "yield_trap_flag",
+    "instrument_type",
+    "country",
+    "year_founded",
+    "pe_ratio",
+    "pb_ratio",
 )
 
 
-def _bucket_confidence(confidence: float, winner_score: float, runner_up_score: float,
-                       cfg: dict | None) -> str:
+def _bucket_confidence(
+    confidence: float, winner_score: float, runner_up_score: float, cfg: dict | None
+) -> str:
     """Compute the confidence bucket: high / medium / low."""
     cb = (cfg or {}).get("confidence_buckets", {}) or {}
     high_min = float(cb.get("high_min", 0.65))
-    med_min  = float(cb.get("medium_min", 0.45))
+    med_min = float(cb.get("medium_min", 0.45))
     margin_ok = winner_score >= runner_up_score * 1.5
     if confidence >= high_min and margin_ok:
         return "high"
@@ -935,7 +1028,9 @@ def classify_archetype(signals: dict, archetype_cfg: dict | None = None) -> Arch
             archetype="fund",
             confidence=1.0,
             scores={"fund": 1.0},
-            drivers=[f"instrument_type={signals.get('instrument_type', 'fund')} — pooled fund (not a single stock)"],
+            drivers=[
+                f"instrument_type={signals.get('instrument_type', 'fund')} — pooled fund (not a single stock)"
+            ],
             policy=policy,
             confidence_bucket="high",
             runner_up=None,
@@ -951,47 +1046,57 @@ def classify_archetype(signals: dict, archetype_cfg: dict | None = None) -> Arch
     # Pull the archetype_classifier config (new); fall back to None if absent.
     try:
         from util import ARCHETYPE_CLASSIFIER_PARAMS as _ACP
+
         classifier_cfg: dict | None = _ACP if _ACP.get("enabled", False) else None
     except Exception:
         classifier_cfg = None
 
-    s_comp, d_comp, rc_comp = _score_quality_compounder  (signals, desc_feats, desc_terms, cfg=classifier_cfg)
-    s_leg,  d_leg,  rc_leg  = _score_legacy_turnaround   (signals, desc_feats, desc_terms, cfg=classifier_cfg)
-    s_spec, d_spec, rc_spec = _score_speculative_momentum(signals, desc_feats, desc_terms, cfg=classifier_cfg)
-    s_val,  d_val,  rc_val  = _score_value_recovery      (signals, desc_feats, desc_terms, cfg=classifier_cfg)
-    s_def,  d_def,  rc_def  = _score_defensive_income    (signals, desc_feats, desc_terms, cfg=classifier_cfg)
+    s_comp, d_comp, rc_comp = _score_quality_compounder(
+        signals, desc_feats, desc_terms, cfg=classifier_cfg
+    )
+    s_leg, d_leg, rc_leg = _score_legacy_turnaround(
+        signals, desc_feats, desc_terms, cfg=classifier_cfg
+    )
+    s_spec, d_spec, rc_spec = _score_speculative_momentum(
+        signals, desc_feats, desc_terms, cfg=classifier_cfg
+    )
+    s_val, d_val, rc_val = _score_value_recovery(
+        signals, desc_feats, desc_terms, cfg=classifier_cfg
+    )
+    s_def, d_def, rc_def = _score_defensive_income(
+        signals, desc_feats, desc_terms, cfg=classifier_cfg
+    )
     s_fallback = 0.05
 
     raw_scores: dict[str, float] = {
-        "quality_compounder":   s_comp,
-        "legacy_turnaround":    s_leg,
+        "quality_compounder": s_comp,
+        "legacy_turnaround": s_leg,
         "speculative_momentum": s_spec,
-        "value_recovery":       s_val,
-        "defensive_income":     s_def,
-        "core_default":         s_fallback,
+        "value_recovery": s_val,
+        "defensive_income": s_def,
+        "core_default": s_fallback,
     }
     driver_map: dict[str, list[str]] = {
-        "quality_compounder":   d_comp,
-        "legacy_turnaround":    d_leg,
+        "quality_compounder": d_comp,
+        "legacy_turnaround": d_leg,
         "speculative_momentum": d_spec,
-        "value_recovery":       d_val,
-        "defensive_income":     d_def,
-        "core_default":         ["insufficient signals for confident classification"],
+        "value_recovery": d_val,
+        "defensive_income": d_def,
+        "core_default": ["insufficient signals for confident classification"],
     }
     reason_code_map: dict[str, list[str]] = {
-        "quality_compounder":   rc_comp,
-        "legacy_turnaround":    rc_leg,
+        "quality_compounder": rc_comp,
+        "legacy_turnaround": rc_leg,
         "speculative_momentum": rc_spec,
-        "value_recovery":       rc_val,
-        "defensive_income":     rc_def,
-        "core_default":         ["fallback"],
+        "value_recovery": rc_val,
+        "defensive_income": rc_def,
+        "core_default": ["fallback"],
     }
 
     total = sum(raw_scores.values())
     sorted_archetypes = sorted(raw_scores.items(), key=lambda kv: -kv[1])
     winner, winner_score = sorted_archetypes[0]
-    runner_up, runner_up_score = (sorted_archetypes[1] if len(sorted_archetypes) > 1
-                                  else (None, 0.0))
+    runner_up, runner_up_score = sorted_archetypes[1] if len(sorted_archetypes) > 1 else (None, 0.0)
 
     # If no archetype scored meaningfully, fall back to core_default
     if winner_score < 0.05:
@@ -1031,6 +1136,7 @@ def classify_archetype(signals: dict, archetype_cfg: dict | None = None) -> Arch
 # Backtest lightweight classifier (no API calls, precomp-only signals)
 # ---------------------------------------------------------------------------
 
+
 def classify_archetype_from_scores(
     quality_score: float,
     momentum_score: float,
@@ -1054,9 +1160,9 @@ def classify_archetype_from_scores(
     requiring external data fetches.
     """
     signals: dict = {
-        "quality_score":  quality_score,
+        "quality_score": quality_score,
         "momentum_score": momentum_score,
-        "income_score":   income_score,
+        "income_score": income_score,
         "yield_trap_flag": yield_trap,
     }
     if sector is not None:
@@ -1088,9 +1194,9 @@ def classify_archetype_full_from_scores(
     attribution rollups.
     """
     signals: dict = {
-        "quality_score":  quality_score,
+        "quality_score": quality_score,
         "momentum_score": momentum_score,
-        "income_score":   income_score,
+        "income_score": income_score,
         "yield_trap_flag": yield_trap,
     }
     for k in ("sector", "industry", "market_cap", "realized_vol_3m", "value_score"):

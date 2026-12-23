@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 try:
-    import util
+    import backtesting.simulator as _sim
     from backtesting.simulator import run_simulation
     from backtesting.types import PrecomputedData, SimResult
     _HAS_SIM = True
@@ -128,11 +128,18 @@ def _no_exit_params(index_pct: float = 0.0) -> np.ndarray:
 
 def _run(precomp, params, *, derisk_frac, lag=0, scope="active_sleeve_compounding",
          accounting_trace=None) -> SimResult:
-    """Run with the overlay set via the live REGIME_PARAMS dict (restored after)."""
-    saved = dict(util.REGIME_PARAMS["defensive"])
-    util.REGIME_PARAMS["defensive"]["backtest_derisk_frac"] = derisk_frac
-    util.REGIME_PARAMS["defensive"]["backtest_derisk_switch_bps"] = 20.0
-    util.REGIME_PARAMS["defensive"]["backtest_derisk_lag"] = lag
+    """Run with the overlay set via the live REGIME_PARAMS dict (restored after).
+
+    Mutates the dict the SIMULATOR holds, not ``util.REGIME_PARAMS``: a test that
+    ``importlib.reload(util)``s (test_tuning_fixes) rebinds the latter to a new object,
+    after which edits to it never reach the simulator and these tests silently ran on
+    whatever cfg/config.yaml says.
+    """
+    _defensive = _sim.REGIME_PARAMS["defensive"]
+    saved = dict(_defensive)
+    _defensive["backtest_derisk_frac"] = derisk_frac
+    _defensive["backtest_derisk_switch_bps"] = 20.0
+    _defensive["backtest_derisk_lag"] = lag
     try:
         return run_simulation(
             precomp, params,
@@ -141,8 +148,8 @@ def _run(precomp, params, *, derisk_frac, lag=0, scope="active_sleeve_compoundin
             cs_params=_OPEN_CS, scope=scope, accounting_trace=accounting_trace,
         )
     finally:
-        util.REGIME_PARAMS["defensive"].clear()
-        util.REGIME_PARAMS["defensive"].update(saved)
+        _defensive.clear()
+        _defensive.update(saved)
 
 
 @pytest.mark.skipif(not _HAS_SIM, reason="simulator not importable")

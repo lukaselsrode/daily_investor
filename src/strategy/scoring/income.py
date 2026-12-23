@@ -39,17 +39,17 @@ logger = logging.getLogger(__name__)
 
 
 _COMPONENT_COLUMNS = {
-    "dividend_yield":   "dividend_yield",
+    "dividend_yield": "dividend_yield",
     "div_fcf_coverage": "div_fcf_coverage_ttm",
-    "div_growth":       "div_growth_1y",
-    "div_streak":       "div_streak_quarters",
+    "div_growth": "div_growth_1y",
+    "div_streak": "div_streak_quarters",
 }
 
 _DEFAULT_WEIGHTS = {
-    "dividend_yield":   0.50,
+    "dividend_yield": 0.50,
     "div_fcf_coverage": 0.20,
-    "div_growth":       0.15,
-    "div_streak":       0.15,
+    "div_growth": 0.15,
+    "div_streak": 0.15,
 }
 
 _DEFAULT_MIN_COVERAGE = 0.30
@@ -91,9 +91,9 @@ def apply_income(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
         series[name] = vals.where(rankable_rows)
     n_payers = int(rankable_rows.sum())
     active = {
-        name: w for name, w in weights.items()
-        if n_payers > 0
-        and float(series[name].notna().sum()) / max(n_payers, 1) >= min_coverage
+        name: w
+        for name, w in weights.items()
+        if n_payers > 0 and float(series[name].notna().sum()) / max(n_payers, 1) >= min_coverage
     }
     if not active:
         active = {"dividend_yield": 1.0}
@@ -112,7 +112,10 @@ def apply_income(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
     for name, w in active.items():
         vals = series[name]
         blended, ind, sec, _mkt, reason = compute_peer_relative(
-            vals, df, cfg, higher_is_better=True,
+            vals,
+            df,
+            cfg,
+            higher_is_better=True,
         )
         valid = vals.notna().astype(float)
         numer = numer + w * blended * valid
@@ -133,12 +136,15 @@ def apply_income(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
 
     df["income_score"] = score
     df["income_industry_rank"] = ind_total.round(4)
-    df["income_sector_rank"]   = sec_total.round(4)
+    df["income_sector_rank"] = sec_total.round(4)
     df["yield_trap_flag"] = yield_trap_flag
     df["income_fallback_reason"] = yield_reason.where(payer, "no_dividend")
 
     logger.info(
         "income: n=%d | mean=%.3f | dividend-payers: %d | yield_traps: %d | active: %s",
-        len(score), float(score.mean()),
-        int(payer.sum()), int(yield_trap_flag.sum()), ",".join(sorted(active)),
+        len(score),
+        float(score.mean()),
+        int(payer.sum()),
+        int(yield_trap_flag.sum()),
+        ",".join(sorted(active)),
     )

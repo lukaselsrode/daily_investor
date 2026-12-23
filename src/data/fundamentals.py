@@ -48,20 +48,33 @@ from util import (
 logger = logging.getLogger(__name__)
 
 _RELIABILITY_COLS = {
-    "data_quality_score", "feature_coverage_score",
-    "liquidity_reliability_score", "signal_stability_score", "reliability_score",
+    "data_quality_score",
+    "feature_coverage_score",
+    "liquidity_reliability_score",
+    "signal_stability_score",
+    "reliability_score",
 }
 # Peer-relative diagnostic columns are populated by strategy.scoring.compute_metric()
 # at the batch step — not by the per-stock _evaluate_stock loop. Exclude them from
 # the per-stock column list so the DataFrame width matches the row width.
 _PEER_DIAGNOSTIC_COLS = {
-    "value_industry_rank", "value_sector_rank", "value_market_rank",
-    "value_fallback_reason", "value_distress_flag",
-    "quality_industry_rank", "quality_sector_rank", "quality_market_rank",
+    "value_industry_rank",
+    "value_sector_rank",
+    "value_market_rank",
+    "value_fallback_reason",
+    "value_distress_flag",
+    "quality_industry_rank",
+    "quality_sector_rank",
+    "quality_market_rank",
     "quality_fallback_reason",
-    "momentum_industry_rank", "momentum_sector_rank", "momentum_market_rank",
-    "momentum_fallback_reason", "momentum_penalties_applied",
-    "income_industry_rank", "income_sector_rank", "income_fallback_reason",
+    "momentum_industry_rank",
+    "momentum_sector_rank",
+    "momentum_market_rank",
+    "momentum_fallback_reason",
+    "momentum_penalties_applied",
+    "income_industry_rank",
+    "income_sector_rank",
+    "income_fallback_reason",
     "scoring_model_version",
 }
 # instrument_type is fetched from Robinhood and merged onto the universe in
@@ -70,17 +83,28 @@ _MARKET_STRUCTURE_COLS = {"instrument_type"}
 # Dollar-volume features are batch-merged by data.volume_features (FMP cache),
 # not produced by the per-stock _evaluate_stock loop.
 _VOLUME_FEATURE_COLS = {
-    "dollar_vol_5d", "dollar_vol_21d", "dollar_vol_63d", "dollar_vol_cv_63d",
+    "dollar_vol_5d",
+    "dollar_vol_21d",
+    "dollar_vol_63d",
+    "dollar_vol_cv_63d",
 }
 # PIT statement features are batch-merged by data.fundamental_features after the
 # per-stock rows are assembled, so they must not be part of that row schema.
 _FUNDAMENTAL_FEATURE_COLS = {
-    "roe_ttm", "gross_margin_ttm", "gm_trend_yoy", "debt_to_assets",
-    "neg_accruals", "fcf_to_assets", "share_count_shrink_yoy",
-    "div_fcf_coverage_ttm", "div_growth_1y", "div_streak_quarters",
+    "roe_ttm",
+    "gross_margin_ttm",
+    "gm_trend_yoy",
+    "debt_to_assets",
+    "neg_accruals",
+    "fcf_to_assets",
+    "share_count_shrink_yoy",
+    "div_fcf_coverage_ttm",
+    "div_growth_1y",
+    "div_streak_quarters",
 }
 _BASE_AGG_COLUMNS = [
-    c for c in AGG_DATA_COLUMNS
+    c
+    for c in AGG_DATA_COLUMNS
     if c not in _RELIABILITY_COLS
     and c not in _PEER_DIAGNOSTIC_COLS
     and c not in _MARKET_STRUCTURE_COLS
@@ -92,6 +116,7 @@ _BASE_AGG_COLUMNS = [
 # ---------------------------------------------------------------------------
 # 52-week position helper
 # ---------------------------------------------------------------------------
+
 
 def _position_52w(
     current_price: float | None,
@@ -109,6 +134,7 @@ def _position_52w(
 # ---------------------------------------------------------------------------
 # Enrichment helpers
 # ---------------------------------------------------------------------------
+
 
 def _normalize_volume(item: dict) -> None:
     """Replace Robinhood's `volume` (TODAY'S cumulative volume — a fraction of
@@ -129,7 +155,7 @@ def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> No
     batch_size = 50
     enriched = 0
     for i in range(0, len(symbols), batch_size):
-        batch = symbols[i: i + batch_size]
+        batch = symbols[i : i + batch_size]
         try:
             quotes = rb.stocks.get_quotes(batch)
             if not quotes or not isinstance(quotes, list):
@@ -137,7 +163,7 @@ def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> No
             for q in quotes:
                 if not q or not isinstance(q, dict):
                     continue
-                sym   = q.get("symbol")
+                sym = q.get("symbol")
                 price = q.get("last_trade_price") or q.get("last_extended_hours_trade_price")
                 if sym and sym in fundamentals and price:
                     fundamentals[sym]["current_price"] = price
@@ -145,6 +171,11 @@ def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> No
         except Exception as e:
             logger.warning("Quote batch %d failed: %s", i // batch_size, str(e)[:60])
     logger.info("Quote enrichment: %d/%d symbols have current_price", enriched, len(symbols))
+
+
+def _yf_symbol(symbol: str) -> str:
+    """Robinhood share-class spelling (BRK.B) → Yahoo's (BRK-B)."""
+    return symbol.replace(".", "-")
 
 
 def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> None:
@@ -167,120 +198,160 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
             if n >= 5:
                 spy_returns["5d"] = round(float(spy_closes.iloc[-1] / spy_closes.iloc[-5]) - 1.0, 4)
             if n >= 21:
-                spy_returns["1m"] = round(float(spy_closes.iloc[-1] / spy_closes.iloc[-21]) - 1.0, 4)
+                spy_returns["1m"] = round(
+                    float(spy_closes.iloc[-1] / spy_closes.iloc[-21]) - 1.0, 4
+                )
             if n >= 63:
-                spy_returns["3m"] = round(float(spy_closes.iloc[-1] / spy_closes.iloc[-63]) - 1.0, 4)
+                spy_returns["3m"] = round(
+                    float(spy_closes.iloc[-1] / spy_closes.iloc[-63]) - 1.0, 4
+                )
             if n >= 126:
-                spy_returns["6m"] = round(float(spy_closes.iloc[-1] / spy_closes.iloc[-126]) - 1.0, 4)
+                spy_returns["6m"] = round(
+                    float(spy_closes.iloc[-1] / spy_closes.iloc[-126]) - 1.0, 4
+                )
     except Exception as e:
         logger.warning("SPY reference fetch failed: %s", e)
 
     logger.info(
         "SPY reference returns: 5d=%s 1m=%s 3m=%s 6m=%s",
-        spy_returns["5d"], spy_returns["1m"], spy_returns["3m"], spy_returns["6m"],
+        spy_returns["5d"],
+        spy_returns["1m"],
+        spy_returns["3m"],
+        spy_returns["6m"],
     )
 
+    from core.progress import stage, track
+
     batch_size = 50
-    coverage: dict[str, int] = {k: 0 for k in [
-        "return_5d", "return_1m", "return_3m", "return_6m",
-        "realized_vol_3m", "above_50dma", "above_200dma",
-        "rs_1m", "rs_3m", "rs_6m", "risk_adj_momentum_3m",
-    ]}
+    coverage: dict[str, int] = {
+        k: 0
+        for k in [
+            "return_5d",
+            "return_1m",
+            "return_3m",
+            "return_6m",
+            "realized_vol_3m",
+            "above_50dma",
+            "above_200dma",
+            "rs_1m",
+            "rs_3m",
+            "rs_6m",
+            "risk_adj_momentum_3m",
+        ]
+    }
     n_sym = len(symbols)
 
-    for i in range(0, n_sym, batch_size):
-        batch = symbols[i: i + batch_size]
-        try:
-            raw = yf.download(
-                batch, period="230d", progress=False, auto_adjust=True, threads=False,
-            )
-            if raw.empty:
-                continue
-            if isinstance(raw.columns, pd.MultiIndex):
-                try:
-                    closes_df = raw["Close"]
-                except KeyError:
+    # ~13 minutes of sequential Yahoo downloads that used to print nothing at all.
+    stage("Price history", f"{n_sym:,} symbols · 230d closes from Yahoo")
+    with track(n_sym, "Price history", "symbols") as _bar:
+        for i in range(0, n_sym, batch_size):
+            batch = symbols[i : i + batch_size]
+            _bar.set_note(f"{batch[0]} … {batch[-1]}")
+            try:
+                # Yahoo spells share classes with a dash (BRK-B); Robinhood with a
+                # dot (BRK.B). Request Yahoo's spelling, then rename the columns back
+                # so everything downstream stays keyed on the Robinhood symbol.
+                yf_batch = [_yf_symbol(s) for s in batch]
+                raw = yf.download(
+                    yf_batch,
+                    period="230d",
+                    progress=False,
+                    auto_adjust=True,
+                    threads=False,
+                )
+                if raw.empty:
                     continue
-            else:
-                closes_df = raw[["Close"]].rename(columns={"Close": batch[0]})
-            if isinstance(closes_df, pd.Series):
-                closes_df = closes_df.to_frame(name=batch[0])
+                if isinstance(raw.columns, pd.MultiIndex):
+                    try:
+                        closes_df = raw["Close"]
+                    except KeyError:
+                        continue
+                else:
+                    closes_df = raw[["Close"]].rename(columns={"Close": batch[0]})
+                if isinstance(closes_df, pd.Series):
+                    closes_df = closes_df.to_frame(name=batch[0])
+                closes_df = closes_df.rename(columns=dict(zip(yf_batch, batch, strict=True)))
 
-            for sym in batch:
-                if sym not in closes_df.columns:
-                    continue
-                col = closes_df[sym].dropna()
-                n = len(col)
-                if n < 5:
-                    continue
+                for sym in batch:
+                    if sym not in closes_df.columns:
+                        continue
+                    col = closes_df[sym].dropna()
+                    n = len(col)
+                    if n < 5:
+                        continue
 
-                last = float(col.iloc[-1])
+                    last = float(col.iloc[-1])
 
-                def _ret(lookback: int, n=n, col=col, last=last) -> float | None:
-                    if n >= lookback:
-                        prev = float(col.iloc[-lookback])
-                        return round(last / prev - 1.0, 4) if prev > 0 else None
-                    return None
+                    def _ret(lookback: int, n=n, col=col, last=last) -> float | None:
+                        if n >= lookback:
+                            prev = float(col.iloc[-lookback])
+                            return round(last / prev - 1.0, 4) if prev > 0 else None
+                        return None
 
-                r5d = _ret(5)
-                r1m = _ret(21)
-                r3m = _ret(63)
-                r6m = _ret(126)
+                    r5d = _ret(5)
+                    r1m = _ret(21)
+                    r3m = _ret(63)
+                    r6m = _ret(126)
 
-                if r5d is not None:
-                    fundamentals[sym]["return_5d"] = r5d
-                    coverage["return_5d"] += 1
-                if r1m is not None:
-                    fundamentals[sym]["return_1m"] = r1m
-                    coverage["return_1m"] += 1
-                if r3m is not None:
-                    fundamentals[sym]["return_3m"] = r3m
-                    coverage["return_3m"] += 1
-                if r6m is not None:
-                    fundamentals[sym]["return_6m"] = r6m
-                    coverage["return_6m"] += 1
+                    if r5d is not None:
+                        fundamentals[sym]["return_5d"] = r5d
+                        coverage["return_5d"] += 1
+                    if r1m is not None:
+                        fundamentals[sym]["return_1m"] = r1m
+                        coverage["return_1m"] += 1
+                    if r3m is not None:
+                        fundamentals[sym]["return_3m"] = r3m
+                        coverage["return_3m"] += 1
+                    if r6m is not None:
+                        fundamentals[sym]["return_6m"] = r6m
+                        coverage["return_6m"] += 1
 
-                if n >= 63:
-                    daily_rets = col.pct_change().dropna()
-                    if len(daily_rets) >= 20:
-                        vol_3m = round(float(daily_rets.iloc[-63:].std() * (252 ** 0.5)), 4)
-                        fundamentals[sym]["realized_vol_3m"] = vol_3m
-                        coverage["realized_vol_3m"] += 1
-                        if r3m is not None and vol_3m > 0:
-                            fundamentals[sym]["risk_adj_momentum_3m"] = round(r3m / vol_3m, 4)
-                            coverage["risk_adj_momentum_3m"] += 1
+                    if n >= 63:
+                        daily_rets = col.pct_change().dropna()
+                        if len(daily_rets) >= 20:
+                            vol_3m = round(float(daily_rets.iloc[-63:].std() * (252**0.5)), 4)
+                            fundamentals[sym]["realized_vol_3m"] = vol_3m
+                            coverage["realized_vol_3m"] += 1
+                            if r3m is not None and vol_3m > 0:
+                                fundamentals[sym]["risk_adj_momentum_3m"] = round(r3m / vol_3m, 4)
+                                coverage["risk_adj_momentum_3m"] += 1
 
-                if n >= 50:
-                    ma50 = float(col.iloc[-50:].mean())
-                    fundamentals[sym]["above_50dma"] = last > ma50
-                    coverage["above_50dma"] += 1
-                if n >= 200:
-                    ma200 = float(col.iloc[-200:].mean())
-                    fundamentals[sym]["above_200dma"] = last > ma200
-                    coverage["above_200dma"] += 1
+                    if n >= 50:
+                        ma50 = float(col.iloc[-50:].mean())
+                        fundamentals[sym]["above_50dma"] = last > ma50
+                        coverage["above_50dma"] += 1
+                    if n >= 200:
+                        ma200 = float(col.iloc[-200:].mean())
+                        fundamentals[sym]["above_200dma"] = last > ma200
+                        coverage["above_200dma"] += 1
 
-                if r1m is not None and spy_returns["1m"] is not None:
-                    fundamentals[sym]["rs_1m"] = round(r1m - spy_returns["1m"], 4)
-                    coverage["rs_1m"] += 1
-                if r3m is not None and spy_returns["3m"] is not None:
-                    fundamentals[sym]["rs_3m"] = round(r3m - spy_returns["3m"], 4)
-                    coverage["rs_3m"] += 1
-                if r6m is not None and spy_returns["6m"] is not None:
-                    fundamentals[sym]["rs_6m"] = round(r6m - spy_returns["6m"], 4)
-                    coverage["rs_6m"] += 1
+                    if r1m is not None and spy_returns["1m"] is not None:
+                        fundamentals[sym]["rs_1m"] = round(r1m - spy_returns["1m"], 4)
+                        coverage["rs_1m"] += 1
+                    if r3m is not None and spy_returns["3m"] is not None:
+                        fundamentals[sym]["rs_3m"] = round(r3m - spy_returns["3m"], 4)
+                        coverage["rs_3m"] += 1
+                    if r6m is not None and spy_returns["6m"] is not None:
+                        fundamentals[sym]["rs_6m"] = round(r6m - spy_returns["6m"], 4)
+                        coverage["rs_6m"] += 1
 
-        except Exception as e:
-            logger.warning("Momentum batch %d failed: %s", i // batch_size + 1, str(e)[:80])
+            except Exception as e:
+                logger.warning("Momentum batch %d failed: %s", i // batch_size + 1, str(e)[:80])
+            finally:
+                _bar.advance(len(batch))
 
     for feat, cnt in coverage.items():
         pct = cnt / max(n_sym, 1) * 100
         level = logging.WARNING if pct < 50.0 else logging.INFO
-        logger.log(level, "Momentum feature %-25s  coverage: %5.1f%% (%d/%d)", feat, pct, cnt, n_sym)
+        logger.log(
+            level, "Momentum feature %-25s  coverage: %5.1f%% (%d/%d)", feat, pct, cnt, n_sym
+        )
 
 
 # ---------------------------------------------------------------------------
 # Analyst / earnings helpers
 # ---------------------------------------------------------------------------
+
 
 def _get_buy_to_sell_ratio(symbol: str) -> float | None:
     try:
@@ -305,9 +376,9 @@ def _get_earnings_bonus(symbol: str) -> float:
         if not reports:
             return 0.0
 
-        pos_bonus   = EARNINGS_PARAMS["positive_surprise_bonus"]
+        pos_bonus = EARNINGS_PARAMS["positive_surprise_bonus"]
         neg_penalty = EARNINGS_PARAMS["negative_surprise_penalty"]
-        max_bonus   = EARNINGS_PARAMS["max_quality_bonus"]
+        max_bonus = EARNINGS_PARAMS["max_quality_bonus"]
 
         bonus = 0.0
         quarters_used = 0
@@ -316,7 +387,7 @@ def _get_earnings_bonus(symbol: str) -> float:
                 break
             eps = report.get("eps") or {}
             estimate = safe_float(eps.get("estimate"))
-            actual   = safe_float(eps.get("actual"))
+            actual = safe_float(eps.get("actual"))
             if estimate is None or actual is None:
                 continue
             quarters_used += 1
@@ -335,6 +406,7 @@ def _get_earnings_bonus(symbol: str) -> float:
 # Per-stock scoring
 # ---------------------------------------------------------------------------
 
+
 def _diagnose_stock_filter(symbol: str, stock: dict) -> str:
     required = ["industry", "sector", "volume", "pe_ratio", "pb_ratio"]
     missing = [k for k in required if k not in stock]
@@ -342,7 +414,7 @@ def _diagnose_stock_filter(symbol: str, stock: dict) -> str:
         return f"missing required fields: {missing}"
     if not stock.get("industry") and not stock.get("sector"):
         return "no industry/sector returned by API"
-    _sector   = stock.get("sector", "") or ""
+    _sector = stock.get("sector", "") or ""
     _industry = stock.get("industry", "") or ""
     if _sector in EXCLUDED_STOCK_SECTORS:
         return f"excluded sector: '{_sector}' (EXCLUDED_STOCK_SECTORS)"
@@ -369,7 +441,7 @@ def _evaluate_stock(symbol: str, stock: dict) -> list | None:
     if not stock.get("industry") and not stock.get("sector"):
         return None
 
-    _sector   = stock.get("sector", "") or ""
+    _sector = stock.get("sector", "") or ""
     _industry = stock.get("industry", "") or ""
     if _sector in EXCLUDED_STOCK_SECTORS or _industry in EXCLUDED_STOCK_INDUSTRIES:
         return None
@@ -389,11 +461,13 @@ def _evaluate_stock(symbol: str, stock: dict) -> list | None:
         return None
 
     current_price = safe_float(
-        stock.get("current_price") or stock.get("last_trade_price") or stock.get("adjusted_open_price")
+        stock.get("current_price")
+        or stock.get("last_trade_price")
+        or stock.get("adjusted_open_price")
     )
-    low_52w  = safe_float(stock.get("low_52w")  or stock.get("low_52_weeks"))
+    low_52w = safe_float(stock.get("low_52w") or stock.get("low_52_weeks"))
     high_52w = safe_float(stock.get("high_52w") or stock.get("high_52_weeks"))
-    pos_52w   = _position_52w(current_price, low_52w, high_52w)
+    pos_52w = _position_52w(current_price, low_52w, high_52w)
     return_1m = safe_float(stock.get("return_1m"))
 
     pe_threshold, pb_threshold = get_investment_ratios(stock.get("sector"), stock.get("industry"))
@@ -411,7 +485,11 @@ def _evaluate_stock(symbol: str, stock: dict) -> list | None:
     if pe_comp_raw > MAX_PE_COMPONENT or pb_comp_raw > MAX_PB_COMPONENT:
         logger.debug(
             "%s: capped PE/PB component pe_raw=%.3f pe_capped=%.3f pb_raw=%.3f pb_capped=%.3f",
-            symbol, pe_comp_raw, pe_comp, pb_comp_raw, pb_comp,
+            symbol,
+            pe_comp_raw,
+            pe_comp,
+            pb_comp_raw,
+            pb_comp,
         )
 
     missing_value_flag = pe_ratio is None and pb_ratio is None
@@ -466,7 +544,11 @@ def _compute_reliability_scores(df: pd.DataFrame) -> pd.DataFrame:
     n = len(df)
 
     def _num(col: str) -> pd.Series:
-        return pd.to_numeric(df[col], errors="coerce") if col in df.columns else pd.Series([float("nan")] * n)
+        return (
+            pd.to_numeric(df[col], errors="coerce")
+            if col in df.columns
+            else pd.Series([float("nan")] * n)
+        )
 
     dq = np.full(n, 0.40)
     pe = _num("pe_ratio")
@@ -483,20 +565,29 @@ def _compute_reliability_scores(df: pd.DataFrame) -> pd.DataFrame:
     dq = np.clip(dq, 0.0, 1.0)
 
     momentum_cols = [
-        "return_1m", "return_3m", "return_6m", "return_5d",
-        "rs_3m", "rs_6m", "realized_vol_3m", "above_50dma", "above_200dma",
+        "return_1m",
+        "return_3m",
+        "return_6m",
+        "return_5d",
+        "rs_3m",
+        "rs_6m",
+        "realized_vol_3m",
+        "above_50dma",
+        "above_200dma",
     ]
     present = [c for c in momentum_cols if c in df.columns]
-    fc = np.mean([np.where(_num(c).notna(), 1.0, 0.0) for c in present], axis=0) if present else np.zeros(n)
+    fc = (
+        np.mean([np.where(_num(c).notna(), 1.0, 0.0) for c in present], axis=0)
+        if present
+        else np.zeros(n)
+    )
 
     lr = np.full(n, 0.50)
     vol_ser = _num("volume").fillna(0)
-    log_vol  = np.log1p(vol_ser.values)
-    log_low  = float(np.log1p(500_000))
+    log_vol = np.log1p(vol_ser.values)
+    log_low = float(np.log1p(500_000))
     log_high = float(np.log1p(5_000_000))
-    lr += 0.30 * np.clip(
-        (log_vol - log_low) / max(log_high - log_low, 1e-9) - 0.5, -0.5, 0.5
-    )
+    lr += 0.30 * np.clip((log_vol - log_low) / max(log_high - log_low, 1e-9) - 0.5, -0.5, 0.5)
     rv = _num("realized_vol_3m")
     lr -= 0.15 * np.where(rv.notna() & (rv > 0.60), 1.0, 0.0)
     lr -= 0.10 * np.where(rv.notna() & (rv > 0.40), 1.0, 0.0)
@@ -516,16 +607,18 @@ def _compute_reliability_scores(df: pd.DataFrame) -> pd.DataFrame:
     reliability = 0.30 * dq + 0.30 * fc + 0.20 * lr + 0.20 * ss
 
     df = df.copy()
-    df["data_quality_score"]          = np.round(dq,          3)
-    df["feature_coverage_score"]      = np.round(fc,          3)
-    df["liquidity_reliability_score"] = np.round(lr,          3)
-    df["signal_stability_score"]      = np.round(ss,          3)
-    df["reliability_score"]           = np.round(reliability, 3)
+    df["data_quality_score"] = np.round(dq, 3)
+    df["feature_coverage_score"] = np.round(fc, 3)
+    df["liquidity_reliability_score"] = np.round(lr, 3)
+    df["signal_stability_score"] = np.round(ss, 3)
+    df["reliability_score"] = np.round(reliability, 3)
 
     rel = df["reliability_score"]
     logger.info(
         "Reliability scores: mean=%.3f  high(≥0.70): %.0f%%  feature_coverage mean=%.2f",
-        rel.mean(), (rel >= 0.70).mean() * 100, float(fc.mean()),
+        rel.mean(),
+        (rel >= 0.70).mean() * 100,
+        float(fc.mean()),
     )
     return df
 
@@ -533,6 +626,7 @@ def _compute_reliability_scores(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
+
 
 def _apply_classification_corrections(fundamentals: dict[str, dict], force_refresh: bool) -> None:
     """Correct sector/industry on the raw fundamentals dict IN PLACE, BEFORE scoring,
@@ -542,6 +636,9 @@ def _apply_classification_corrections(fundamentals: dict[str, dict], force_refre
     Two layers: (1) discretionary per-symbol overrides (always win), then (2) the
     config-gated FMP cross-validation second source (fail-closed)."""
     from util import CLASSIFICATION_OVERRIDES
+
+    _n_fields = 0
+    _syms: set[str] = set()
     for sym, data in fundamentals.items():
         ov = CLASSIFICATION_OVERRIDES.get(str(sym).upper())
         if not ov:
@@ -549,12 +646,24 @@ def _apply_classification_corrections(fundamentals: dict[str, dict], force_refre
         for field in ("sector", "industry"):
             new = ov.get(field)
             if new and data.get(field) != new:
-                logger.info("Classification override: %s %s '%s' → '%s'",
-                            sym, field, data.get(field), new)
+                # Per-symbol detail is DEBUG: the same ~95 lines every run buried
+                # the lines that change (set DAILY_INVESTOR_LOG_LEVEL=DEBUG to see them).
+                logger.debug(
+                    "Classification override: %s %s '%s' → '%s'", sym, field, data.get(field), new
+                )
                 data[field] = new
+                _n_fields += 1
+                _syms.add(str(sym))
+    if _n_fields:
+        logger.info(
+            "Classification overrides applied: %d field(s) across %d symbols",
+            _n_fields,
+            len(_syms),
+        )
 
     try:
         from data.classification_arbiter import cross_validate
+
         cross_validate(fundamentals, allow_fetch=force_refresh)
     except Exception as exc:
         logger.warning("Classification cross-validation skipped: %s", exc)
@@ -571,6 +680,7 @@ def get_fundamentals_df(
 
     try:
         import resource
+
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         target = min(hard, 4096)
         if soft < target:
@@ -581,23 +691,34 @@ def get_fundamentals_df(
     batch_size = 50
     fundamentals: dict[str, dict] = {}
 
-    print(f"Fetching fundamentals for {len(tickers)} stocks in batches of {batch_size}...")
-    for i in range(0, len(tickers), batch_size):
-        batch = tickers[i: i + batch_size]
-        batch_num = i // batch_size + 1
-        total = (len(tickers) + batch_size - 1) // batch_size
-        try:
-            print(f"Batch {batch_num}/{total} ({len(batch)} stocks)...")
-            result = rb.get_fundamentals(batch)
-            if result and isinstance(result, list):
-                for item in result:
-                    if item and isinstance(item, dict) and "symbol" in item:
-                        _normalize_volume(item)
-                        fundamentals[item["symbol"]] = item
-        except Exception as e:
-            print(f"Batch {batch_num} failed: {str(e)[:60]}")
+    from core.progress import stage, track
 
-    print(f"Fetched fundamentals for {len(fundamentals)} stocks")
+    stage("Fundamentals", f"{len(tickers):,} symbols from Robinhood")
+    _failed_batches = 0
+    with track(len(tickers), "Fundamentals", "symbols") as _bar:
+        for i in range(0, len(tickers), batch_size):
+            batch = tickers[i : i + batch_size]
+            batch_num = i // batch_size + 1
+            _bar.set_note(f"{batch[0]} … {batch[-1]}")
+            try:
+                result = rb.get_fundamentals(batch)
+                if result and isinstance(result, list):
+                    for item in result:
+                        if item and isinstance(item, dict) and "symbol" in item:
+                            _normalize_volume(item)
+                            fundamentals[item["symbol"]] = item
+            except Exception as e:
+                _failed_batches += 1
+                logger.warning("Fundamentals batch %d failed: %s", batch_num, str(e)[:60])
+            finally:
+                _bar.advance(len(batch))
+
+    logger.info(
+        "Fetched fundamentals for %d of %d symbols%s",
+        len(fundamentals),
+        len(tickers),
+        f" ({_failed_batches} batch(es) failed)" if _failed_batches else "",
+    )
 
     _apply_classification_corrections(fundamentals, force_refresh)
 
@@ -605,7 +726,7 @@ def get_fundamentals_df(
     _enrich_with_momentum(list(fundamentals.keys()), fundamentals)
 
     r1m_have = sum(1 for d in fundamentals.values() if d.get("return_1m") is not None)
-    r1m_pct  = r1m_have / max(len(fundamentals), 1) * 100
+    r1m_pct = r1m_have / max(len(fundamentals), 1) * 100
     logger.info("return_1m coverage: %.1f%% (%d/%d)", r1m_pct, r1m_have, len(fundamentals))
     if r1m_pct < 50.0:
         logger.warning(
@@ -613,6 +734,10 @@ def get_fundamentals_df(
             r1m_pct,
         )
 
+    from core.progress import stage as _stage
+    from core.progress import track as _track
+
+    _stage("Scoring", f"{len(fundamentals):,} symbols · value / quality / income / momentum")
     rows = []
     filtered_stocks: dict[str, str] = {}
     for symbol, data in fundamentals.items():
@@ -625,7 +750,9 @@ def get_fundamentals_df(
     df_raw = pd.DataFrame(rows, columns=_BASE_AGG_COLUMNS)
     logger.info(
         "Scoring: %d scored, %d filtered out of %d fetched symbols",
-        len(rows), len(filtered_stocks), len(fundamentals),
+        len(rows),
+        len(filtered_stocks),
+        len(fundamentals),
     )
 
     # PIT dollar-volume features for quality/momentum scoring (peer-2). Cache-only
@@ -633,6 +760,7 @@ def get_fundamentals_df(
     # horizon and logs a coverage warning rather than blocking the daily run.
     try:
         from data.volume_features import add_dollar_volume_features
+
         add_dollar_volume_features(df_raw, asof=datetime.date.today(), fallback_from_adv=True)
     except Exception as _dv_err:
         logger.warning("dollar-volume features failed (non-fatal): %s", _dv_err)
@@ -643,6 +771,7 @@ def get_fundamentals_df(
     # neutral with quality_fallback_reason="no_fundamentals".
     try:
         from data.fundamental_features import add_fundamental_features
+
         add_fundamental_features(df_raw, asof=datetime.date.today())
     except Exception as _ff_err:
         logger.warning("fundamental features failed (non-fatal): %s", _ff_err)
@@ -653,6 +782,7 @@ def get_fundamentals_df(
     _regime = None
     try:
         from strategy.regimes.detector import get_current_regime
+
         _regime = get_current_regime()
         logger.info("scoring under regime=%s", _regime)
     except Exception as exc:
@@ -669,9 +799,12 @@ def get_fundamentals_df(
     # soft-penalty + position cap in PortfolioManager permanently inert. Names with no
     # 200DMA coverage (NaN) stay "core_candidate" — we only down-weight a confirmed downtrend.
     if "above_200dma" in df_raw.columns:
-        _below_200dma = df_raw["above_200dma"].map(
-            lambda v: v is False or v == 0 or str(v).strip().lower() == "false"
-        ).fillna(False).astype(bool)
+        _below_200dma = (
+            df_raw["above_200dma"]
+            .map(lambda v: v is False or v == 0 or str(v).strip().lower() == "false")
+            .fillna(False)
+            .astype(bool)
+        )
         df_raw.loc[_below_200dma, "strategy_bucket"] = "contrarian_watchlist"
         logger.info(
             "strategy_bucket: %d core_candidate / %d contrarian_watchlist (below 200DMA)",
@@ -681,11 +814,14 @@ def get_fundamentals_df(
 
     vm = df_raw["value_metric"].dropna()
     logger.info(
-        "value_metric: mean=%.3f  p25=%.3f  p50=%.3f  p75=%.3f  "
-        "≥metric_threshold(%s): %d/%d",
-        float(vm.mean()), float(vm.quantile(0.25)),
-        float(vm.quantile(0.50)), float(vm.quantile(0.75)),
-        METRIC_THRESHOLD, int((vm >= METRIC_THRESHOLD).sum()), len(vm),
+        "value_metric: mean=%.3f  p25=%.3f  p50=%.3f  p75=%.3f  ≥metric_threshold(%s): %d/%d",
+        float(vm.mean()),
+        float(vm.quantile(0.25)),
+        float(vm.quantile(0.50)),
+        float(vm.quantile(0.75)),
+        METRIC_THRESHOLD,
+        int((vm >= METRIC_THRESHOLD).sum()),
+        len(vm),
     )
 
     df_raw = _compute_reliability_scores(df_raw)
@@ -725,7 +861,7 @@ def get_fundamentals_df(
     if candidates:
         fetch_earnings = EARNINGS_PARAMS.get("enabled", False)
         label = "analyst ratings + earnings" if fetch_earnings else "analyst ratings"
-        print(f"Fetching {label} for {len(candidates)} shortlisted stocks...")
+        logger.info("Fetching %s for %d shortlisted stocks", label, len(candidates))
 
         for col in ("value_score", "quality_score", "income_score", "momentum_score"):
             df_raw[col] = pd.to_numeric(df_raw[col], errors="coerce")
@@ -736,8 +872,14 @@ def get_fundamentals_df(
             time.sleep(0.3)
             return sym, ratio, bonus
 
-        with ThreadPoolExecutor(max_workers=6) as _pool:
-            prefetched = list(_pool.map(_fetch_one, candidates))
+        prefetched = []
+        with (
+            _track(len(candidates), f"Shortlist {label}", "names") as _sbar,
+            ThreadPoolExecutor(max_workers=6) as _pool,
+        ):
+            for _res in _pool.map(_fetch_one, candidates):
+                prefetched.append(_res)
+                _sbar.advance(note=_res[0])
 
         sw = SCORE_WEIGHTS
         has_q = "quality_score" in df_raw.columns
@@ -753,15 +895,18 @@ def get_fundamentals_df(
                 new_q = (old_q + bonus) if pd.notna(old_q) else bonus
                 df_raw.at[sym, "quality_score"] = new_q
                 new_vm = (
-                    sw.get("value",    0.08) * df_raw.at[sym, "value_score"]
-                    + sw.get("quality",  0.50) * new_q
-                    + sw.get("income",   0.08) * df_raw.at[sym, "income_score"]
+                    sw.get("value", 0.08) * df_raw.at[sym, "value_score"]
+                    + sw.get("quality", 0.50) * new_q
+                    + sw.get("income", 0.08) * df_raw.at[sym, "income_score"]
                     + sw.get("momentum", 0.34) * df_raw.at[sym, "momentum_score"]
                 )
                 df_raw.at[sym, "value_metric"] = new_vm
                 logger.debug(
                     "%s: earnings bonus %+.3f → quality=%.3f  value_metric=%.3f",
-                    sym, bonus, new_q, new_vm,
+                    sym,
+                    bonus,
+                    new_q,
+                    new_vm,
                 )
 
         df_raw = df_raw.reset_index(drop=True)
@@ -777,31 +922,32 @@ def get_fundamentals_df(
             price = safe_float(
                 d.get("current_price") or d.get("last_trade_price") or d.get("adjusted_open_price")
             )
-            _frows.append({
-                "symbol":        sym,
-                "industry":      d.get("industry"),
-                "sector":        d.get("sector"),
-                "volume":        safe_float(d.get("volume"), 0),
-                "pe_ratio":      safe_float(d.get("pe_ratio")),
-                "pb_ratio":      safe_float(d.get("pb_ratio")),
-                "current_price": price,
-                "low_52w":       safe_float(d.get("low_52w")  or d.get("low_52_weeks")),
-                "high_52w":      safe_float(d.get("high_52w") or d.get("high_52_weeks")),
-                "is_scored":     False,
-                "filter_reason": reason,
-            })
-        df_filtered = (
-            pd.DataFrame(_frows)
-            .reindex(columns=list(_BASE_AGG_COLUMNS) + ["is_scored", "filter_reason"])
+            _frows.append(
+                {
+                    "symbol": sym,
+                    "industry": d.get("industry"),
+                    "sector": d.get("sector"),
+                    "volume": safe_float(d.get("volume"), 0),
+                    "pe_ratio": safe_float(d.get("pe_ratio")),
+                    "pb_ratio": safe_float(d.get("pb_ratio")),
+                    "current_price": price,
+                    "low_52w": safe_float(d.get("low_52w") or d.get("low_52_weeks")),
+                    "high_52w": safe_float(d.get("high_52w") or d.get("high_52_weeks")),
+                    "is_scored": False,
+                    "filter_reason": reason,
+                }
+            )
+        df_filtered = pd.DataFrame(_frows).reindex(
+            columns=list(_BASE_AGG_COLUMNS) + ["is_scored", "filter_reason"]
         )
         df_raw = pd.concat([df_raw, df_filtered], ignore_index=True)
         logger.info(
             "Output: %d scored + %d unscored = %d total rows in agg_data",
-            len(rows), len(filtered_stocks), len(df_raw),
+            len(rows),
+            len(filtered_stocks),
+            len(df_raw),
         )
 
     _save_cols = list(AGG_DATA_COLUMNS) + ["is_scored", "filter_reason"]
     store_data_as_csv("robinhood_data", _save_cols, df_raw)
     return df_raw
-
-

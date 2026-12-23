@@ -31,7 +31,8 @@ def store_data_as_csv(
     add_timestamp: bool = True,
 ) -> None:
     filename = (
-        _dated_filename(dataset) if add_timestamp
+        _dated_filename(dataset)
+        if add_timestamp
         else os.path.join(DATA_DIRECTORY, f"{dataset}.csv")
     )
 
@@ -66,8 +67,24 @@ def store_data_as_csv(
 # missing values as the empty string, never the token "NA", so dropping it from
 # the NaN list cannot mask genuine missing data.
 _NA_TOKENS = [
-    "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan",
-    "1.#IND", "1.#QNAN", "<NA>", "N/A", "NULL", "NaN", "None", "n/a", "nan", "null",
+    "",
+    "#N/A",
+    "#N/A N/A",
+    "#NA",
+    "-1.#IND",
+    "-1.#QNAN",
+    "-NaN",
+    "-nan",
+    "1.#IND",
+    "1.#QNAN",
+    "<NA>",
+    "N/A",
+    "NULL",
+    "NaN",
+    "None",
+    "n/a",
+    "nan",
+    "null",
 ]
 
 
@@ -108,7 +125,7 @@ def read_recent_data_as_pd(dataset: str, max_age_hours: float) -> pd.DataFrame |
         return None
 
     newest = matches[-1]
-    stamp = newest[len(prefix):-len(suffix)]
+    stamp = newest[len(prefix) : -len(suffix)]
     try:
         scraped_at = datetime.datetime.strptime(stamp, "%Y_%m_%d_%H_%M")
     except ValueError:
@@ -121,5 +138,3 @@ def read_recent_data_as_pd(dataset: str, max_age_hours: float) -> pd.DataFrame |
     path = os.path.join(DATA_DIRECTORY, newest)
     logger.debug("Using recent cached %s (%.1fh old): %s", dataset, age_hours, newest)
     return pd.read_csv(path, keep_default_na=False, na_values=_NA_TOKENS)
-
-

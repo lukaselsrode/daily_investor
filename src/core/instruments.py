@@ -10,15 +10,14 @@ violation or duplicated literals.
 Robinhood ``instrument_type`` values treated as pooled funds. ADR / REIT remain
 individual equities (they trade and behave like single-company stocks).
 """
+
 from __future__ import annotations
 
 # Robinhood instrument ``type`` values that denote a pooled fund / non-stock.
 FUND_INSTRUMENT_TYPES: frozenset[str] = frozenset({"etp", "cef", "mlp", "etn"})
 
 # Free-form ``asset_type`` / ``security_type`` values that denote a fund.
-FUND_ASSET_VALUES: frozenset[str] = frozenset(
-    {"etf", "fund", "etn", "index", "index_fund"}
-)
+FUND_ASSET_VALUES: frozenset[str] = frozenset({"etf", "fund", "etn", "index", "index_fund"})
 
 
 def is_fund_instrument_type(instrument_type: object) -> bool:

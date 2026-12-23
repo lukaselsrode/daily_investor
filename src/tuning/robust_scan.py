@@ -8,6 +8,7 @@ Public API
 ----------
 run_robust_scan(precomp, params, run_matrix, ...) -> RobustScanResult
 """
+
 from __future__ import annotations
 
 import logging
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ScanCell:
     """Single (horizon, seed) evaluation."""
+
     horizon_days: int
     seed: int
     summary: object  # RandomWindowSummary from random_walk.py
@@ -33,6 +35,7 @@ class ScanCell:
 @dataclass
 class RobustScanResult:
     """Aggregated result across all (horizon, seed) cells."""
+
     run_matrix: list[dict]
     cells: list[ScanCell]
     scope: BacktestScope
@@ -54,8 +57,10 @@ class RobustScanResult:
         for h in horizons:
             h_cells = [c for c in self.cells if c.horizon_days == h]
             s = h_cells[0].summary  # use first cell's type helpers
-            use_active = (self.scope == "active_sleeve_compounding"
-                          and getattr(s, "active_robust_score", None) is not None)
+            use_active = (
+                self.scope == "active_sleeve_compounding"
+                and getattr(s, "active_robust_score", None) is not None
+            )
 
             def _get(attr, active_attr, h_cells=h_cells, use_active=use_active):
                 vals = []
@@ -66,21 +71,23 @@ class RobustScanResult:
                         vals.append(float(v))
                 return float(np.median(vals)) if vals else float("nan")
 
-            rows.append({
-                "horizon (days)": h,
-                "median excess":  _get("median_excess_return", "median_active_excess_return"),
-                "median Sharpe":  _get("median_sharpe", "median_active_sharpe"),
-                "% beating":      _get("pct_beating_benchmark", "pct_active_beating_benchmark"),
-                "median DD":      _get("median_drawdown", "worst_decile_active_drawdown"),
-                "robust score":   _get("robust_score", "active_robust_score"),
-            })
+            rows.append(
+                {
+                    "horizon (days)": h,
+                    "median excess": _get("median_excess_return", "median_active_excess_return"),
+                    "median Sharpe": _get("median_sharpe", "median_active_sharpe"),
+                    "% beating": _get("pct_beating_benchmark", "pct_active_beating_benchmark"),
+                    "median DD": _get("median_drawdown", "worst_decile_active_drawdown"),
+                    "robust score": _get("robust_score", "active_robust_score"),
+                }
+            )
         return pd.DataFrame(rows)
 
     def seed_stability_df(self) -> pd.DataFrame:
         """
         Rows = unique seeds, cols = [seed, median_excess (per horizon), overall].
         """
-        seeds    = sorted({c.seed for c in self.cells})
+        seeds = sorted({c.seed for c in self.cells})
         horizons = sorted({c.horizon_days for c in self.cells})
         use_active = self.scope == "active_sleeve_compounding"
 
@@ -147,6 +154,8 @@ def run_robust_scan(
     scope: BacktestScope = "overall_strategy",
     regime_scope: str = "all",
     progress_callback: Callable | None = None,
+    starting_capital: float | None = None,
+    weekly_contribution: float | None = None,
 ) -> RobustScanResult:
     """
     Run random_window_backtest() once per (horizon, seed) cell in run_matrix.
@@ -154,16 +163,21 @@ def run_robust_scan(
     Parameters
     ----------
     precomp      : PrecomputedData (full history; each cell slices its own window)
-    params       : 15-element params vector (or None → current config defaults)
+    params       : params vector (or None → the FULL live-config vector)
     run_matrix   : output of profiles.expand_run_matrix()
     scope        : "overall_strategy" or "active_sleeve_compounding"
     progress_callback : optional (current_cell: int, total_cells: int) → None
+    starting_capital / weekly_contribution : None → the config backtest values (the
+        same schedule gate_simulation uses); pass a number to override.
     """
     from backtesting.random_walk import random_window_backtest
-    from backtesting.simulator import get_default_params
 
     if params is None:
-        params = get_default_params()
+        # FULL live vector — the 16-slot get_default_params() dropped the regime tilt
+        # and every other slot past 15.
+        from tuning.constants import _current_params
+
+        params = _current_params()
 
     total = len(run_matrix)
     cells: list[ScanCell] = []
@@ -172,8 +186,8 @@ def run_robust_scan(
         if progress_callback is not None:
             progress_callback(i, total)
 
-        horizon  = cell_cfg["horizon_days"]
-        seed     = cell_cfg["seed"]
+        horizon = cell_cfg["horizon_days"]
+        seed = cell_cfg["seed"]
         n_windows = cell_cfg["n_windows"]
 
         try:
@@ -183,6 +197,8 @@ def run_robust_scan(
                 n_windows=n_windows,
                 window_days=horizon,
                 seed=seed,
+                starting_capital=starting_capital,
+                weekly_contribution=weekly_contribution,
                 scope=scope,
                 regime_scope=regime_scope,
             )
@@ -196,7 +212,9 @@ def run_robust_scan(
     return _aggregate(run_matrix, cells, scope)
 
 
-def _aggregate(run_matrix: list[dict], cells: list[ScanCell], scope: BacktestScope) -> RobustScanResult:
+def _aggregate(
+    run_matrix: list[dict], cells: list[ScanCell], scope: BacktestScope
+) -> RobustScanResult:
     """Build the aggregated RobustScanResult from completed cells."""
     if not cells:
         return RobustScanResult(run_matrix=run_matrix, cells=cells, scope=scope)
@@ -212,21 +230,21 @@ def _aggregate(run_matrix: list[dict], cells: list[ScanCell], scope: BacktestSco
                 out.append(float(v))
         return out
 
-    excesses  = _vals("median_excess_return", "median_active_excess_return")
-    sharpes   = _vals("median_sharpe",         "median_active_sharpe")
-    dds       = _vals("median_drawdown",        "worst_decile_active_drawdown")
-    scores    = _vals("robust_score",           "active_robust_score")
+    excesses = _vals("median_excess_return", "median_active_excess_return")
+    sharpes = _vals("median_sharpe", "median_active_sharpe")
+    dds = _vals("median_drawdown", "worst_decile_active_drawdown")
+    scores = _vals("robust_score", "active_robust_score")
 
     result = RobustScanResult(
         run_matrix=run_matrix,
         cells=cells,
         scope=scope,
-        overall_robust_score=float(np.median(scores))      if scores  else 0.0,
-        median_excess_return=float(np.median(excesses))    if excesses else 0.0,
-        median_sharpe=float(np.median(sharpes))            if sharpes else 0.0,
-        median_drawdown=float(np.median(dds))              if dds     else 0.0,
-        pct_cells_beating_benchmark=float(np.mean(
-            [1.0 if e > 0 else 0.0 for e in excesses]
-        )) if excesses else 0.0,
+        overall_robust_score=float(np.median(scores)) if scores else 0.0,
+        median_excess_return=float(np.median(excesses)) if excesses else 0.0,
+        median_sharpe=float(np.median(sharpes)) if sharpes else 0.0,
+        median_drawdown=float(np.median(dds)) if dds else 0.0,
+        pct_cells_beating_benchmark=float(np.mean([1.0 if e > 0 else 0.0 for e in excesses]))
+        if excesses
+        else 0.0,
     )
     return result

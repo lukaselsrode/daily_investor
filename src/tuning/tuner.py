@@ -49,6 +49,7 @@ _LAST_GATE_OUTCOME: tuple[bool, list[str]] | None = None
 # Gate helpers
 # ---------------------------------------------------------------------------
 
+
 def validate_tuned_params(
     report: BacktestReport,
     backtest_cfg: dict,
@@ -143,9 +144,9 @@ def paired_random_window_gate(
     from backtesting.random_walk import random_window_backtest
 
     history_days = int(gw.get("history_days", 730))
-    n_windows    = int(gw.get("n_windows", 12))
-    window_days  = int(gw.get("window_days", 120))
-    seed         = int(gw.get("seed", 42))
+    n_windows = int(gw.get("n_windows", 12))
+    window_days = int(gw.get("window_days", 120))
+    seed = int(gw.get("seed", 42))
     min_win_rate = float(gw.get("min_win_rate", 0.5))
 
     if precomp is None:
@@ -155,20 +156,22 @@ def paired_random_window_gate(
         n_windows=n_windows,
         window_days=window_days,
         seed=seed,
+        # Same capital/contribution schedule as gate_simulation — None lets
+        # random_window_backtest resolve the live config value.
+        starting_capital=backtest_cfg.get("starting_capital"),
+        weekly_contribution=backtest_cfg.get("weekly_contribution"),
         slippage_bps=backtest_cfg.get("slippage_bps", 10.0),
         commission_per_trade=backtest_cfg.get("commission_per_trade", 0.0),
         rebalance_frequency_days=backtest_cfg.get("rebalance_frequency_days", 5),
         scope=scope,
     )
-    tuned_sum     = random_window_backtest(precomp, tuned_params,     **common)
+    tuned_sum = random_window_backtest(precomp, tuned_params, **common)
     incumbent_sum = random_window_backtest(precomp, incumbent_params, **common)
 
     # Shared seed on the same precomp ⇒ identical windows; pair by window_id.
     inc_by_id = {w.window_id: w for w in incumbent_sum.window_results}
     paired = [
-        (t, inc_by_id[t.window_id])
-        for t in tuned_sum.window_results
-        if t.window_id in inc_by_id
+        (t, inc_by_id[t.window_id]) for t in tuned_sum.window_results if t.window_id in inc_by_id
     ]
     wins = sum(1 for t, i in paired if t.excess_return > i.excess_return)
     win_rate = wins / len(paired) if paired else 0.0
@@ -263,9 +266,13 @@ def multi_horizon_confirm(
         delta = sel_exc - inc_exc
         row = {
             "window": w,
-            "incumbent_excess": inc_exc, "selected_excess": sel_exc, "delta": delta,
-            "incumbent_max_drawdown": inc.max_drawdown, "selected_max_drawdown": sel.max_drawdown,
-            "incumbent_turnover": inc.turnover_estimate, "selected_turnover": sel.turnover_estimate,
+            "incumbent_excess": inc_exc,
+            "selected_excess": sel_exc,
+            "delta": delta,
+            "incumbent_max_drawdown": inc.max_drawdown,
+            "selected_max_drawdown": sel.max_drawdown,
+            "incumbent_turnover": inc.turnover_estimate,
+            "selected_turnover": sel.turnover_estimate,
         }
         rows.append(row)
 
@@ -319,6 +326,7 @@ def _print_multi_horizon_table(rows: list[dict]) -> None:
 # candidate is selected. The gates remain the final authority.
 # ---------------------------------------------------------------------------
 
+
 def build_tournament_candidates(
     sharpe_params: np.ndarray,
     calmar_params: np.ndarray,
@@ -328,11 +336,11 @@ def build_tournament_candidates(
     so candidates stay inside any region the inputs occupy."""
     avg = 0.5 * sharpe_params + 0.5 * calmar_params
     return {
-        "sharpe_opt":         sharpe_params.copy(),
-        "calmar_opt":         calmar_params.copy(),
-        "avg_50_50":          avg,
-        "avg_25_75":          0.25 * sharpe_params + 0.75 * calmar_params,
-        "avg_75_25":          0.75 * sharpe_params + 0.25 * calmar_params,
+        "sharpe_opt": sharpe_params.copy(),
+        "calmar_opt": calmar_params.copy(),
+        "avg_50_50": avg,
+        "avg_25_75": 0.25 * sharpe_params + 0.75 * calmar_params,
+        "avg_75_25": 0.75 * sharpe_params + 0.25 * calmar_params,
         "incumbent_blend_25": 0.75 * incumbent_params + 0.25 * avg,
         "incumbent_blend_50": 0.50 * incumbent_params + 0.50 * avg,
         "incumbent_blend_75": 0.25 * incumbent_params + 0.75 * avg,
@@ -353,12 +361,16 @@ def _coerce_vector(vec: np.ndarray, reference: np.ndarray, label: str) -> np.nda
         out[: len(vec)] = vec
         logger.info(
             "Candidate %s padded from %d to %d slots with incumbent values",
-            label, len(vec), len(reference),
+            label,
+            len(vec),
+            len(reference),
         )
         return out
     logger.warning(
         "Candidate %s has %d slots but the current layout has %d — skipped",
-        label, len(vec), len(reference),
+        label,
+        len(vec),
+        len(reference),
     )
     return None
 
@@ -381,17 +393,24 @@ def assemble_candidate_pool(
     """
     pool: dict[str, dict] = {}
     base_source = {
-        "sharpe_opt": "de", "calmar_opt": "de",
-        "avg_50_50": "blend", "avg_25_75": "blend", "avg_75_25": "blend",
+        "sharpe_opt": "de",
+        "calmar_opt": "de",
+        "avg_50_50": "blend",
+        "avg_25_75": "blend",
+        "avg_75_25": "blend",
         "incumbent_blend_25": "incumbent_blend",
         "incumbent_blend_50": "incumbent_blend",
         "incumbent_blend_75": "incumbent_blend",
     }
-    for cid, vec in build_tournament_candidates(sharpe_params, calmar_params, incumbent_params).items():
+    for cid, vec in build_tournament_candidates(
+        sharpe_params, calmar_params, incumbent_params
+    ).items():
         pool[cid] = {"params": vec, "source": base_source[cid]}
-    for group, source in ((random_topk_vectors, "random_search"),
-                          (lead_vectors, "lead"),
-                          (manual_vectors, "manual")):
+    for group, source in (
+        (random_topk_vectors, "random_search"),
+        (lead_vectors, "lead"),
+        (manual_vectors, "manual"),
+    ):
         for cid, vec in (group or {}).items():
             fitted = _coerce_vector(vec, incumbent_params, cid)
             if fitted is None:
@@ -448,7 +467,11 @@ def _post_selection_gates(
                 f"{gw_cfg.get('history_days', 730)}d history …"
             )
             rw_passed, rw_reasons, rw_stats = paired_random_window_gate(
-                selected_params, incumbent_params, backtest_cfg, mode=mode, scope=scope,
+                selected_params,
+                incumbent_params,
+                backtest_cfg,
+                mode=mode,
+                scope=scope,
             )
             if rw_stats and not rw_stats.get("skipped"):
                 print(
@@ -470,7 +493,11 @@ def _post_selection_gates(
                 f"{mh_cfg.get('windows', [90, 180, 365, 730])} trailing days …"
             )
             mh_passed, mh_reasons, mh_rows = multi_horizon_confirm(
-                selected_params, incumbent_params, backtest_cfg, mode=mode, scope=scope,
+                selected_params,
+                incumbent_params,
+                backtest_cfg,
+                mode=mode,
+                scope=scope,
             )
             _print_multi_horizon_table(mh_rows)
             validation_passed = mh_passed
@@ -484,7 +511,11 @@ def _post_selection_gates(
                 "bear/stress episodes (falsification, not win-requirements) …"
             )
             sg_passed, sg_reasons, sg_rows = stress_gauntlet(
-                selected_params, incumbent_params, backtest_cfg, mode=mode, scope=scope,
+                selected_params,
+                incumbent_params,
+                backtest_cfg,
+                mode=mode,
+                scope=scope,
             )
             print_gauntlet_table(sg_rows)
             validation_passed = sg_passed
@@ -510,6 +541,7 @@ def _source_random_candidates(
         return out
     try:
         from .random_tune import run_random_weight_tune
+
         print(f"\nRobust random search for tournament candidates (top-{random_topk}) …")
         rs = run_random_weight_tune(
             tune_precomp,
@@ -564,10 +596,10 @@ def _save_selected_lead(selected_params: np.ndarray, n_days: int) -> None:
 # tournament mechanics. Excess terms dominate (project rule: judge on excess);
 # Calmar/Sharpe are tie-breakers; churn and incumbent-relative drawdown
 # deterioration are penalized.
-_SELECTION_W_CALMAR    = 0.25
-_SELECTION_W_SHARPE    = 0.10
-_SELECTION_W_TURNOVER  = 0.25
-_SELECTION_W_DRAWDOWN  = 0.50
+_SELECTION_W_CALMAR = 0.25
+_SELECTION_W_SHARPE = 0.10
+_SELECTION_W_TURNOVER = 0.25
+_SELECTION_W_DRAWDOWN = 0.50
 
 
 def candidate_selection_score(m: dict) -> float:
@@ -593,13 +625,13 @@ def _candidate_metrics(report: BacktestReport, incumbent_report: BacktestReport)
     inc_excess = ivr.total_return - incumbent_report.validation_benchmark_return
     inc_turn = max(float(ivr.turnover_estimate), 1e-9)
     return {
-        "val_excess":                   float(val_excess),
-        "val_excess_vs_incumbent":      float(val_excess - inc_excess),
-        "val_sharpe":                   float(vr.sharpe),
-        "val_calmar":                   float(vr.calmar),
-        "val_max_drawdown":             float(vr.max_drawdown),
-        "val_turnover":                 float(vr.turnover_estimate),
-        "turnover_multiple":            float(vr.turnover_estimate) / inc_turn,
+        "val_excess": float(val_excess),
+        "val_excess_vs_incumbent": float(val_excess - inc_excess),
+        "val_sharpe": float(vr.sharpe),
+        "val_calmar": float(vr.calmar),
+        "val_max_drawdown": float(vr.max_drawdown),
+        "val_turnover": float(vr.turnover_estimate),
+        "turnover_multiple": float(vr.turnover_estimate) / inc_turn,
         # max_drawdown is negative; positive when the candidate draws down DEEPER.
         "drawdown_worse_than_incumbent": max(0.0, float(ivr.max_drawdown) - float(vr.max_drawdown)),
     }
@@ -609,6 +641,7 @@ def _pareto_non_dominated(rows: list[dict]) -> set[str]:
     """IDs of candidates not dominated on (excess↑, calmar↑, drawdown↑ [less
     negative], turnover↓). Dominated = another candidate is >= on all four with
     at least one strict improvement."""
+
     def dominates(a: dict, b: dict) -> bool:
         ge = (
             a["val_excess"] >= b["val_excess"]
@@ -629,7 +662,8 @@ def _pareto_non_dominated(rows: list[dict]) -> set[str]:
         if r.get("metrics") is None:
             continue
         if not any(
-            other is not r and other.get("metrics") is not None
+            other is not r
+            and other.get("metrics") is not None
             and dominates(other["metrics"], r["metrics"])
             for other in rows
         ):
@@ -656,16 +690,20 @@ def run_candidate_tournament(
         report = run_backtest_report(precomp, params, train_sl, val_slice, scope=scope)
         passed, reasons = validate_tuned_params(report, backtest_cfg, incumbent_report)
         metrics = _candidate_metrics(report, incumbent_report)
-        rows.append({
-            "candidate_id": cid,
-            "source": entry.get("source", "de"),
-            "params": params,
-            "report": report,
-            "metrics": metrics,
-            "gates_passed": passed,
-            "reasons": reasons,
-            "score": candidate_selection_score(metrics) if metrics is not None else float("-inf"),
-        })
+        rows.append(
+            {
+                "candidate_id": cid,
+                "source": entry.get("source", "de"),
+                "params": params,
+                "report": report,
+                "metrics": metrics,
+                "gates_passed": passed,
+                "reasons": reasons,
+                "score": candidate_selection_score(metrics)
+                if metrics is not None
+                else float("-inf"),
+            }
+        )
     return rows
 
 
@@ -679,8 +717,10 @@ def _print_tournament_table(rows: list[dict], selected_id: str | None) -> None:
         src = r.get("source", "")
         mark = " ◀ selected" if r["candidate_id"] == selected_id else ""
         if m is None:
-            print(f"{r['candidate_id']:<22} {src:<15} {'—':>8} {'—':>8} {'—':>7} {'—':>7} "
-                  f"{'—':>7} {'—':>6} {'FAIL':>6} {'—':>8}{mark}")
+            print(
+                f"{r['candidate_id']:<22} {src:<15} {'—':>8} {'—':>8} {'—':>7} {'—':>7} "
+                f"{'—':>7} {'—':>6} {'FAIL':>6} {'—':>8}{mark}"
+            )
             continue
         print(
             f"{r['candidate_id']:<22} {src:<15} {m['val_excess']:>+8.2%} {m['val_excess_vs_incumbent']:>+8.2%} "
@@ -705,6 +745,7 @@ def should_apply_tuned_config(
 # Single-objective public entry point
 # ---------------------------------------------------------------------------
 
+
 def run_tuner(
     n_days: int = 90,
     objective: Literal["sharpe", "calmar", "info_ratio"] = "sharpe",
@@ -719,6 +760,7 @@ def run_tuner(
     """Optimize a single objective. Returns (best_params, SimResult)."""
     if preset is not None:
         from .presets import validate_preset
+
         validate_preset(preset)
 
     try:
@@ -729,6 +771,7 @@ def run_tuner(
     precomp = load_and_precompute(n_days, mode=mode)
     if regime_scope != "all":
         from backtesting.regime_scope import apply_regime_scope
+
         precomp, regime_meta = apply_regime_scope(precomp, regime_scope)
         n_days = precomp.prices.shape[0]
         print(
@@ -743,12 +786,15 @@ def run_tuner(
     )
     print(f"scipy differential_evolution: popsize={popsize}, maxiter={maxiter}")
     print("This may take several minutes …\n")
-    return _run_single(precomp, objective, starting_capital, maxiter, popsize, scope=scope, preset=preset)
+    return _run_single(
+        precomp, objective, starting_capital, maxiter, popsize, scope=scope, preset=preset
+    )
 
 
 # ---------------------------------------------------------------------------
 # Dual-objective auto-tune
 # ---------------------------------------------------------------------------
+
 
 def _llm_review_step(
     bp: dict,
@@ -766,7 +812,9 @@ def _llm_review_step(
     merge proposed adjustments into config.yaml. Never raises — the tune's own
     gate verdict must not depend on a remote model being reachable."""
     llm_apply = bp.get("llm_review_apply", False)
-    print(f"\n[LLM review] Sending candidates to {bp.get('llm_review_model', 'claude-sonnet-4-6')} …")
+    print(
+        f"\n[LLM review] Sending candidates to {bp.get('llm_review_model', 'claude-sonnet-4-6')} …"
+    )
     try:
         tr = train_report.train_result
         vr = train_report.validation_result
@@ -822,10 +870,15 @@ def _llm_review_step(
             if response.get("risk_warnings"):
                 for w in response["risk_warnings"]:
                     print(f"  ⚠ {w}")
-            if llm_apply and response.get("apply_candidate_as_is") and response.get("proposed_adjustments"):
+            if (
+                llm_apply
+                and response.get("apply_candidate_as_is")
+                and response.get("proposed_adjustments")
+            ):
                 import yaml as _yaml
 
                 from util import CONFIG_FILE
+
                 with open(CONFIG_FILE) as f:
                     cfg = _yaml.safe_load(f)
                 merged = merge_llm_recommendation_with_config(cfg, response)
@@ -869,6 +922,7 @@ def run_auto_tune(
 
     if preset is not None:
         from .presets import validate_preset
+
         validate_preset(preset)
 
     try:
@@ -877,12 +931,13 @@ def run_auto_tune(
         raise RuntimeError("scipy is required. Install: pip install scipy") from exc
 
     bp = BACKTEST_PARAMS
-    use_val  = bp.get("use_out_of_sample_validation", True)
+    use_val = bp.get("use_out_of_sample_validation", True)
     train_pct = bp.get("train_pct", 0.70)
 
     precomp = load_and_precompute(n_days, mode=mode)
     if regime_scope != "all":
         from backtesting.regime_scope import apply_regime_scope
+
         precomp, regime_meta = apply_regime_scope(precomp, regime_scope)
         n_days = precomp.prices.shape[0]
         print(
@@ -892,28 +947,14 @@ def run_auto_tune(
         )
 
     from backtesting.simulator import split_price_window
+
     train_sl, val_sl = split_price_window(n_days, train_pct)
 
-    def _opt_sl(arr):
-        return arr[train_sl] if arr is not None else None
+    # The canonical slicer — a hand-rolled field list here silently left newer per-day
+    # panels (PIT factors, dollar volume, VIX, dates) in full-load coordinates.
+    from backtesting.regime_scope import slice_precomp
 
-    tune_precomp = precomp._replace(
-        prices=precomp.prices[train_sl],
-        etf_prices=precomp.etf_prices[train_sl],
-        benchmark_prices=precomp.benchmark_prices[train_sl],
-        position_52w_daily=precomp.position_52w_daily[train_sl],
-        return_1m_daily=precomp.return_1m_daily[train_sl],
-        bin_indices_daily=precomp.bin_indices_daily[train_sl],
-        has_position_52w_daily=precomp.has_position_52w_daily[train_sl],
-        ret_5d_daily=_opt_sl(precomp.ret_5d_daily),
-        ret_3m_daily=_opt_sl(precomp.ret_3m_daily),
-        ret_6m_daily=_opt_sl(precomp.ret_6m_daily),
-        rs_3m_daily=_opt_sl(precomp.rs_3m_daily),
-        rs_6m_daily=_opt_sl(precomp.rs_6m_daily),
-        vol_3m_daily=_opt_sl(precomp.vol_3m_daily),
-        above_50dma_daily=_opt_sl(precomp.above_50dma_daily),
-        above_200dma_daily=_opt_sl(precomp.above_200dma_daily),
-    )
+    tune_precomp = slice_precomp(precomp, train_sl)
     train_days = tune_precomp.prices.shape[0]
 
     print(
@@ -925,10 +966,14 @@ def run_auto_tune(
     _preset_label = f", preset={preset}" if preset else ""
 
     print(f"\n[1/2] Optimizing for Sharpe (scope={scope}{_preset_label}) …\n")
-    sharpe_params, sharpe_result = _run_single(tune_precomp, "sharpe", starting_capital, maxiter, popsize, scope=scope, preset=preset)
+    sharpe_params, sharpe_result = _run_single(
+        tune_precomp, "sharpe", starting_capital, maxiter, popsize, scope=scope, preset=preset
+    )
 
     print(f"\n[2/2] Optimizing for Calmar (scope={scope}{_preset_label}) …\n")
-    calmar_params, calmar_result = _run_single(tune_precomp, "calmar", starting_capital, maxiter, popsize, scope=scope, preset=preset)
+    calmar_params, calmar_result = _run_single(
+        tune_precomp, "calmar", starting_capital, maxiter, popsize, scope=scope, preset=preset
+    )
 
     val_slice = val_sl if use_val else None
 
@@ -938,7 +983,9 @@ def run_auto_tune(
     # an active-sleeve preset tune gated at "overall_strategy" is ~77% benchmark
     # (index_pct frozen), so the gates would pass/fail on index noise.
     incumbent_params = _current_params()
-    incumbent_report = run_backtest_report(precomp, incumbent_params, train_sl, val_slice, scope=scope)
+    incumbent_report = run_backtest_report(
+        precomp, incumbent_params, train_sl, val_slice, scope=scope
+    )
 
     # ── Candidate tournament (multi-source) ───────────────────────────────────
     # Replaces the blind (sharpe + calmar) / 2 midpoint: the DE optima, blends,
@@ -946,17 +993,31 @@ def run_auto_tune(
     # and manually supplied vectors — are each evaluated on the same split,
     # gated individually, Pareto-filtered, and ranked by the selection score.
     random_topk_vectors = _source_random_candidates(
-        tune_precomp, incumbent_params, random_topk, bp, scope, preset, train_days,
+        tune_precomp,
+        incumbent_params,
+        random_topk,
+        bp,
+        scope,
+        preset,
+        train_days,
     )
     lead_vectors = _load_lead_vectors(lead_vector_paths or [])
     candidate_pool = assemble_candidate_pool(
-        sharpe_params, calmar_params, incumbent_params,
+        sharpe_params,
+        calmar_params,
+        incumbent_params,
         random_topk_vectors=random_topk_vectors,
         lead_vectors=lead_vectors,
         manual_vectors=extra_candidates,
     )
     rows = run_candidate_tournament(
-        precomp, candidate_pool, train_sl, val_slice, scope, bp, incumbent_report,
+        precomp,
+        candidate_pool,
+        train_sl,
+        val_slice,
+        scope,
+        bp,
+        incumbent_report,
     )
     selected, _ = _select_tournament_winner(rows)
 
@@ -964,7 +1025,9 @@ def run_auto_tune(
     _save_selected_lead(selected_params, n_days)
     train_report = selected["report"]
     selected_result = run_simulation(
-        tune_precomp, selected_params, starting_capital,
+        tune_precomp,
+        selected_params,
+        starting_capital,
         slippage_bps=bp["slippage_bps"],
         commission_per_trade=bp["commission_per_trade"],
         weekly_contribution=bp["weekly_contribution"],
@@ -983,7 +1046,12 @@ def run_auto_tune(
         )
 
     validation_passed, reasons = _post_selection_gates(
-        selected, selected_params, incumbent_params, bp, mode, scope,
+        selected,
+        selected_params,
+        incumbent_params,
+        bp,
+        mode,
+        scope,
     )
 
     if reasons:
@@ -1000,8 +1068,15 @@ def run_auto_tune(
 
     if use_llm:
         _llm_review_step(
-            bp, selected, selected_params, sharpe_params, sharpe_result,
-            calmar_params, calmar_result, train_report, precomp,
+            bp,
+            selected,
+            selected_params,
+            sharpe_params,
+            sharpe_result,
+            calmar_params,
+            calmar_result,
+            train_report,
+            precomp,
         )
 
     if should_apply_tuned_config(apply, validation_passed, bp, force_apply=force_apply):
@@ -1009,16 +1084,26 @@ def run_auto_tune(
     elif apply and not validation_passed:
         print("Config NOT written: validation gates failed. Use --force-apply to override.")
     else:
-        print("Config NOT written (--apply requires validation to pass; use --force-apply to override).")
+        print(
+            "Config NOT written (--apply requires validation to pass; use --force-apply to override)."
+        )
 
     # Tuple shape preserved for callers: slots [0]/[3] carried the blind average
     # before the tournament; they now carry the SELECTED candidate.
-    return selected_params, sharpe_result, calmar_result, selected_result, sharpe_params, calmar_params
+    return (
+        selected_params,
+        sharpe_result,
+        calmar_result,
+        selected_result,
+        sharpe_params,
+        calmar_params,
+    )
 
 
 # ---------------------------------------------------------------------------
 # ParameterTuner — typed wrapper
 # ---------------------------------------------------------------------------
+
 
 class ParameterTuner:
     """
@@ -1035,7 +1120,9 @@ class ParameterTuner:
         return list(PARAM_NAMES)
 
     @staticmethod
-    def _active_param_names(scope: BacktestScope = "overall_strategy", preset: str | None = None) -> list[str]:
+    def _active_param_names(
+        scope: BacktestScope = "overall_strategy", preset: str | None = None
+    ) -> list[str]:
         """Names of the slots actually tunable for the given scope/preset."""
         active_idx = set(_get_active_indices(scope, preset=preset))
         return [PARAM_NAMES[i] for i in sorted(active_idx)]
@@ -1134,9 +1221,11 @@ class ParameterTuner:
         elif use_val:
             try:
                 from backtesting.simulator import split_price_window
+
                 precomp = load_and_precompute(n_days, mode=mode)
                 if regime_scope != "all":
                     from backtesting.regime_scope import apply_regime_scope
+
                     precomp, _ = apply_regime_scope(precomp, regime_scope)
                 actual_n = precomp.prices.shape[0]
                 train_pct = bp.get("train_pct", 0.70)
@@ -1144,7 +1233,10 @@ class ParameterTuner:
                 # Re-validate at the scope the run was tuned at (see run_auto_tune).
                 report = run_backtest_report(precomp, avg_params, train_sl, val_sl, scope=scope)
                 from backtesting.validator import WalkForwardValidator
-                validation_passed, validation_reasons = WalkForwardValidator().validate_report(report, bp)
+
+                validation_passed, validation_reasons = WalkForwardValidator().validate_report(
+                    report, bp
+                )
             except Exception as e:
                 logger.warning("Could not re-run validation for AutoTuneResult: %s", e)
                 validation_passed = False
@@ -1154,7 +1246,9 @@ class ParameterTuner:
 
         # Mirror the EXACT predicate run_auto_tune uses before writing (it also
         # writes on auto_apply_if_valid, which the old flag ignored).
-        config_written = should_apply_tuned_config(apply, validation_passed, bp, force_apply=force_apply)
+        config_written = should_apply_tuned_config(
+            apply, validation_passed, bp, force_apply=force_apply
+        )
 
         return AutoTuneResult(
             avg_params=avg_params,

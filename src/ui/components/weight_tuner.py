@@ -8,6 +8,7 @@ Three modes:
   scipy         — differential evolution over all 15 params, full history or random
                   windows objective.
 """
+
 from __future__ import annotations
 
 import io
@@ -37,6 +38,7 @@ def _params_from_weights(weights: dict[str, float]) -> np.ndarray:
     # the SAME regime as the tuner (archetype/regime overrides applied), not the 16-slot
     # path which silently skips them.
     from tuning.constants import _current_params
+
     params = _current_params()
     params[0] = weights["value"]
     params[1] = weights["quality"]
@@ -54,7 +56,8 @@ def _weight_sliders(prefix: str, defaults: dict[str, float]) -> dict[str, float]
         with cols[i]:
             raw[name] = st.slider(
                 f"{icon} {name.capitalize()}",
-                min_value=0.0, max_value=1.0,
+                min_value=0.0,
+                max_value=1.0,
                 value=float(defaults.get(name, 0.25)),
                 step=0.01,
                 key=f"{prefix}_weight_{name}",
@@ -92,15 +95,23 @@ def _equity_chart_simple(equity_curve: np.ndarray, bench_equity: np.ndarray):
     days = np.arange(len(equity_curve))
     eq_idx = equity_curve / max(equity_curve[0], 1e-9) * 100.0
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=days, y=eq_idx, name="Strategy",
-                             line=dict(color="#4c8ef5", width=2)))
+    fig.add_trace(
+        go.Scatter(x=days, y=eq_idx, name="Strategy", line=dict(color="#4c8ef5", width=2))
+    )
     if len(bench_equity) == len(equity_curve):
         b_idx = bench_equity / max(bench_equity[0], 1e-9) * 100.0
-        fig.add_trace(go.Scatter(x=days, y=b_idx, name="Benchmark",
-                                 line=dict(color="#aaa", width=1.5, dash="dot")))
+        fig.add_trace(
+            go.Scatter(
+                x=days, y=b_idx, name="Benchmark", line=dict(color="#aaa", width=1.5, dash="dot")
+            )
+        )
     fig.add_hline(y=100, line_dash="dot", line_color="gray", opacity=0.3)
-    fig.update_layout(height=260, margin=dict(l=0, r=0, t=10, b=0),
-                      legend=dict(orientation="h"), hovermode="x unified")
+    fig.update_layout(
+        height=260,
+        margin=dict(l=0, r=0, t=10, b=0),
+        legend=dict(orientation="h"),
+        hovermode="x unified",
+    )
     st.plotly_chart(fig, width="stretch")
 
 
@@ -115,8 +126,17 @@ def _robust_score_bar_chart(df, active_param_names: list[str] | None = None):
     _param_cols = active_param_names or [n for n in _WEIGHT_NAMES if n in df.columns]
     # Fall back to whatever non-metric columns exist if nothing matched
     if not _param_cols:
-        _skip = {"rank", "robust_score", "median_excess", "median_sharpe",
-                 "median_drawdown", "pct_beating", "worst_decile_dd", "std_excess", "n_windows"}
+        _skip = {
+            "rank",
+            "robust_score",
+            "median_excess",
+            "median_sharpe",
+            "median_drawdown",
+            "pct_beating",
+            "worst_decile_dd",
+            "std_excess",
+            "n_windows",
+        }
         _param_cols = [c for c in df.columns if c not in _skip]
 
     top = df.head(20)
@@ -130,14 +150,16 @@ def _robust_score_bar_chart(df, active_param_names: list[str] | None = None):
         labels.append(" ".join(parts))
     colors = ["#4c8ef5" if i == 0 else "#91b4f5" for i in range(len(top))]
 
-    fig = go.Figure(go.Bar(
-        x=top["robust_score"],
-        y=labels,
-        orientation="h",
-        marker_color=colors,
-        text=top["robust_score"].map("{:.4f}".format),
-        textposition="outside",
-    ))
+    fig = go.Figure(
+        go.Bar(
+            x=top["robust_score"],
+            y=labels,
+            orientation="h",
+            marker_color=colors,
+            text=top["robust_score"].map("{:.4f}".format),
+            textposition="outside",
+        )
+    )
     fig.update_layout(
         height=max(350, len(top) * 22),
         margin=dict(l=0, r=0, t=10, b=0),
@@ -152,30 +174,30 @@ def _robust_score_bar_chart(df, active_param_names: list[str] | None = None):
 # ---------------------------------------------------------------------------
 
 _PARAM_GROUP_IDX: dict[str, list[int]] = {
-    "Score Weights":    [0, 1, 2, 3],
-    "Allocation":       [4],
-    "Risk":             [5],
-    "Sell Rules":       [6, 7, 8],
-    "Value Scoring":    [9],
+    "Score Weights": [0, 1, 2, 3],
+    "Allocation": [4],
+    "Risk": [5],
+    "Sell Rules": [6, 7, 8],
+    "Value Scoring": [9],
     "Momentum Weights": [10, 11, 12, 13, 14],
 }
 
 _PARAM_DISPLAY: dict[str, str] = {
-    "sw_value":         "Value",
-    "sw_quality":       "Quality",
-    "sw_income":        "Income",
-    "sw_momentum":      "Momentum",
-    "index_pct":        "Index %",
+    "sw_value": "Value",
+    "sw_quality": "Quality",
+    "sw_income": "Income",
+    "sw_momentum": "Momentum",
+    "index_pct": "Index %",
     "metric_threshold": "Metric threshold",
-    "take_profit_pct":  "Take-profit %",
-    "sell_weak_below":  "Sell-weak below",
-    "trailing_stop":    "Trailing stop",
-    "value_pe_weight":  "P/E weight",
-    "mom_rs3m":         "RS 3m",
-    "mom_rs6m":         "RS 6m",
-    "mom_radj":         "Risk-adj 3m",
-    "mom_trend":        "Trend",
-    "mom_r1m":          "Return 1m",
+    "take_profit_pct": "Take-profit %",
+    "sell_weak_below": "Sell-weak below",
+    "trailing_stop": "Trailing stop",
+    "value_pe_weight": "P/E weight",
+    "mom_rs3m": "RS 3m",
+    "mom_rs6m": "RS 6m",
+    "mom_radj": "Risk-adj 3m",
+    "mom_trend": "Trend",
+    "mom_r1m": "Return 1m",
 }
 
 
@@ -188,13 +210,14 @@ def _build_param_df(
     import pandas as pd
 
     from tuning.constants import PARAM_NAMES
+
     idx_to_group = {i: g for g, idxs in _PARAM_GROUP_IDX.items() for i in idxs}
     rows = []
     for i, pname in enumerate(PARAM_NAMES):
         row: dict = {
-            "Group":   idx_to_group.get(i, "Other"),
-            "Param":   _PARAM_DISPLAY.get(pname, pname),
-            "Status":  "✅ tuned" if pname in active_set else "🔒 frozen",
+            "Group": idx_to_group.get(i, "Other"),
+            "Param": _PARAM_DISPLAY.get(pname, pname),
+            "Status": "✅ tuned" if pname in active_set else "🔒 frozen",
             "Current": round(float(cur[i]), 4),
         }
         for label, arr in named_candidates:
@@ -214,24 +237,36 @@ def _weight_change_bar(
     except ImportError:
         return
     from tuning.constants import PARAM_NAMES
+
     weight_names = [_PARAM_DISPLAY.get(PARAM_NAMES[i], PARAM_NAMES[i]) for i in range(4)]
     default_colors = ["#aaaaaa", "#4c8ef5", "#f5a04c", "#5dbb6b"]
     cur_vals = [float(cur[i]) for i in range(4)]
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        name="Current", x=weight_names, y=cur_vals,
-        marker_color=default_colors[0],
-        text=[f"{v:.3f}" for v in cur_vals], textposition="outside",
-    ))
+    fig.add_trace(
+        go.Bar(
+            name="Current",
+            x=weight_names,
+            y=cur_vals,
+            marker_color=default_colors[0],
+            text=[f"{v:.3f}" for v in cur_vals],
+            textposition="outside",
+        )
+    )
     for k, (label, arr, color) in enumerate(named_candidates):
         vals = [float(arr[i]) for i in range(4)]
-        fig.add_trace(go.Bar(
-            name=label, x=weight_names, y=vals,
-            marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
-            text=[f"{v:.3f}" for v in vals], textposition="outside",
-        ))
+        fig.add_trace(
+            go.Bar(
+                name=label,
+                x=weight_names,
+                y=vals,
+                marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
+                text=[f"{v:.3f}" for v in vals],
+                textposition="outside",
+            )
+        )
     fig.update_layout(
-        barmode="group", height=300,
+        barmode="group",
+        height=300,
         margin=dict(l=0, r=0, t=10, b=0),
         yaxis=dict(title="Weight", range=[0, 1.0]),
         legend=dict(orientation="h"),
@@ -249,25 +284,37 @@ def _momentum_weight_bar(
     except ImportError:
         return
     from tuning.constants import PARAM_NAMES
+
     mom_idxs = list(range(10, 15))
     mom_names = [_PARAM_DISPLAY.get(PARAM_NAMES[i], PARAM_NAMES[i]) for i in mom_idxs]
     default_colors = ["#aaaaaa", "#4c8ef5", "#f5a04c", "#5dbb6b"]
     cur_vals = [float(cur[i]) for i in mom_idxs]
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        name="Current", x=mom_names, y=cur_vals,
-        marker_color=default_colors[0],
-        text=[f"{v:.3f}" for v in cur_vals], textposition="outside",
-    ))
+    fig.add_trace(
+        go.Bar(
+            name="Current",
+            x=mom_names,
+            y=cur_vals,
+            marker_color=default_colors[0],
+            text=[f"{v:.3f}" for v in cur_vals],
+            textposition="outside",
+        )
+    )
     for k, (label, arr, color) in enumerate(named_candidates):
         vals = [float(arr[i]) for i in mom_idxs]
-        fig.add_trace(go.Bar(
-            name=label, x=mom_names, y=vals,
-            marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
-            text=[f"{v:.3f}" for v in vals], textposition="outside",
-        ))
+        fig.add_trace(
+            go.Bar(
+                name=label,
+                x=mom_names,
+                y=vals,
+                marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
+                text=[f"{v:.3f}" for v in vals],
+                textposition="outside",
+            )
+        )
     fig.update_layout(
-        barmode="group", height=280,
+        barmode="group",
+        height=280,
         margin=dict(l=0, r=0, t=10, b=0),
         yaxis=dict(title="Sub-weight"),
         legend=dict(orientation="h"),
@@ -289,26 +336,36 @@ def _multi_equity_chart(named_sims: list[tuple[str, object, str]]) -> None:
             continue
         eq_idx = eq / max(float(eq[0]), 1e-9) * 100.0
         days = np.arange(len(eq_idx))
-        fig.add_trace(go.Scatter(
-            x=days, y=eq_idx, name=name,
-            line=dict(color=color, width=2),
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=days,
+                y=eq_idx,
+                name=name,
+                line=dict(color=color, width=2),
+            )
+        )
         if not bench_added:
             bench = getattr(sim, "benchmark_equity", np.array([]))
             if len(bench) == len(eq):
                 b_idx = bench / max(float(bench[0]), 1e-9) * 100.0
-                fig.add_trace(go.Scatter(
-                    x=days, y=b_idx, name="Benchmark (SPY)",
-                    line=dict(color="#aaa", width=1.5, dash="dot"),
-                ))
+                fig.add_trace(
+                    go.Scatter(
+                        x=days,
+                        y=b_idx,
+                        name="Benchmark (SPY)",
+                        line=dict(color="#aaa", width=1.5, dash="dot"),
+                    )
+                )
                 bench_added = True
     if not fig.data:
         return
     fig.add_hline(y=100, line_dash="dot", line_color="gray", opacity=0.3)
     fig.update_layout(
-        height=320, margin=dict(l=0, r=0, t=10, b=0),
+        height=320,
+        margin=dict(l=0, r=0, t=10, b=0),
         yaxis=dict(title="Growth (indexed to 100)"),
-        legend=dict(orientation="h"), hovermode="x unified",
+        legend=dict(orientation="h"),
+        hovermode="x unified",
     )
     st.plotly_chart(fig, width="stretch")
 
@@ -316,6 +373,7 @@ def _multi_equity_chart(named_sims: list[tuple[str, object, str]]) -> None:
 # ---------------------------------------------------------------------------
 # Manual mode
 # ---------------------------------------------------------------------------
+
 
 def _render_manual_mode():
     from util import SCORE_WEIGHTS
@@ -338,14 +396,16 @@ def _render_manual_mode():
     run_mode = st.radio(
         "Run mode",
         ["Single backtest (one window)", "Randomized windows (N random windows)"],
-        horizontal=True, key="manual_run_mode",
+        horizontal=True,
+        key="manual_run_mode",
     )
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        n_days = st.number_input("History (days)", min_value=30, max_value=1000,
-                                  value=90, step=30, key="manual_n_days")
-        mode   = st.selectbox("Backtest mode", BACKTEST_MODES, key="manual_bt_mode")
+        n_days = st.number_input(
+            "History (days)", min_value=30, max_value=1000, value=90, step=30, key="manual_n_days"
+        )
+        mode = st.selectbox("Backtest mode", BACKTEST_MODES, key="manual_bt_mode")
     with c2:
         regime_scope = st.selectbox(
             "Regime data scope",
@@ -354,8 +414,12 @@ def _render_manual_mode():
         )
     with c3:
         if run_mode.startswith("Randomized"):
-            n_windows   = st.number_input("Windows", min_value=5, max_value=50, value=15, key="manual_n_win")
-            window_days = st.number_input("Window length", min_value=20, max_value=180, value=60, key="manual_win_days")
+            n_windows = st.number_input(
+                "Windows", min_value=5, max_value=50, value=15, key="manual_n_win"
+            )
+            window_days = st.number_input(
+                "Window length", min_value=20, max_value=180, value=60, key="manual_win_days"
+            )
         else:
             n_windows = window_days = None
 
@@ -366,8 +430,10 @@ def _render_manual_mode():
             with st.spinner("Running backtest…"):
                 try:
                     from ui.services.backtest_service import run_single_backtest
-                    result = run_single_backtest(n_days=n_days, mode=mode, params=params,
-                                                 regime_scope=regime_scope)
+
+                    result = run_single_backtest(
+                        n_days=n_days, mode=mode, params=params, regime_scope=regime_scope
+                    )
                     st.session_state["manual_report"] = result.report
                     st.session_state["manual_run_type"] = "single"
                     st.success("✅ Backtest complete.")
@@ -378,11 +444,12 @@ def _render_manual_mode():
             bar = st.progress(0, text="Running windows…")
 
             def _cb(cur, tot):
-                bar.progress(int(cur / max(tot, 1) * 100), text=f"Window {cur+1}/{tot}…")
+                bar.progress(int(cur / max(tot, 1) * 100), text=f"Window {cur + 1}/{tot}…")
 
             with st.spinner("Running random windows…"):
                 try:
                     from ui.services.backtest_service import run_random_windows
+
                     summary = run_random_windows(
                         n_days=n_days,
                         mode=mode,
@@ -408,38 +475,46 @@ def _render_manual_mode():
         if report:
             train = report.train_result
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Strategy return",  f"{train.total_return:+.1%}")
+            c1.metric("Strategy return", f"{train.total_return:+.1%}")
             c2.metric("Benchmark return", f"{report.benchmark_return:+.1%}")
-            c3.metric("Excess return",    f"{report.excess_return:+.1%}")
-            c4.metric("Sharpe",           f"{train.sharpe:+.3f}")
+            c3.metric("Excess return", f"{report.excess_return:+.1%}")
+            c4.metric("Sharpe", f"{train.sharpe:+.3f}")
             _equity_chart_simple(train.equity_curve, train.benchmark_equity)
 
     elif run_type == "random":
         summary = st.session_state.get("manual_summary")
         if summary:
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Median excess",     f"{summary.median_excess_return:+.1%}")
-            c2.metric("Median Sharpe",     f"{summary.median_sharpe:.3f}")
-            c3.metric("% Beating",         f"{summary.pct_beating_benchmark:.0%}")
-            c4.metric("Robust score",      f"{summary.robust_score:.4f}")
-            c1.metric("Median drawdown",   f"{summary.median_drawdown:.1%}")
-            c2.metric("Worst-decile DD",   f"{summary.worst_decile_drawdown:.1%}")
-            c3.metric("Windows",           summary.n_windows)
+            c1.metric("Median excess", f"{summary.median_excess_return:+.1%}")
+            c2.metric("Median Sharpe", f"{summary.median_sharpe:.3f}")
+            c3.metric("% Beating", f"{summary.pct_beating_benchmark:.0%}")
+            c4.metric("Robust score", f"{summary.robust_score:.4f}")
+            c1.metric("Median drawdown", f"{summary.median_drawdown:.1%}")
+            c2.metric("Worst-decile DD", f"{summary.worst_decile_drawdown:.1%}")
+            c3.metric("Windows", summary.n_windows)
 
 
 # ---------------------------------------------------------------------------
 # Random search mode
 # ---------------------------------------------------------------------------
 
+
 def _run_full_history_weight_search(
-    precomp, n_samples: int, seed: int, respect_bounds: bool, progress_callback,
-    scope: str = "overall_strategy", preset: str | None = None,
+    precomp,
+    n_samples: int,
+    seed: int,
+    respect_bounds: bool,
+    progress_callback,
+    scope: str = "overall_strategy",
+    preset: str | None = None,
     regime_scope: str = "all",
 ) -> list[dict]:
     """Evaluate N parameter combos on full history, rank by Sharpe. Respects preset active indices."""
     from backtesting.simulator import run_simulation
+
     if regime_scope != "all":
         from backtesting.regime_scope import apply_regime_scope
+
         precomp, _ = apply_regime_scope(precomp, regime_scope)
     from tuning.constants import (
         PARAM_NAMES,
@@ -449,18 +524,19 @@ def _run_full_history_weight_search(
     )
     from tuning.random_tune import _weight_bounds_from_config, sample_weight_simplex
 
-    base        = _current_params()   # full-length vector — supports any active slot index
+    base = _current_params()  # full-length vector — supports any active slot index
     active_idxs = _get_active_indices(scope=scope, preset=preset)
-    eff_bounds  = _effective_bounds(scope=scope, preset=preset)
+    eff_bounds = _effective_bounds(scope=scope, preset=preset)
 
     _SCORE_WEIGHT_IDXS = {0, 1, 2, 3}
-    use_simplex = (set(active_idxs) == _SCORE_WEIGHT_IDXS)
+    use_simplex = set(active_idxs) == _SCORE_WEIGHT_IDXS
 
     if use_simplex:
         simplex_bounds = _weight_bounds_from_config() if respect_bounds else None
         raw_samples = sample_weight_simplex(n_samples, seed=seed, bounds=simplex_bounds)
     else:
         import numpy as _np
+
         rng = _np.random.default_rng(seed)
         raw_samples = _np.zeros((n_samples, len(active_idxs)))
         for j, aidx in enumerate(active_idxs):
@@ -478,12 +554,20 @@ def _run_full_history_weight_search(
             params[aidx] = float(active_vals[j])
         try:
             sim = run_simulation(precomp, params, scope=scope)
-            sharpe_val = (sim.active_sharpe if scope == "active_sleeve_compounding" and sim.active_sharpe is not None else sim.sharpe)
+            sharpe_val = (
+                sim.active_sharpe
+                if scope == "active_sleeve_compounding" and sim.active_sharpe is not None
+                else sim.sharpe
+            )
             row: dict = {n: float(active_vals[j]) for j, n in enumerate(active_names)}
-            row.update({
-                "sharpe": sharpe_val, "total_return": sim.total_return,
-                "max_drawdown": sim.max_drawdown, "calmar": sim.calmar,
-            })
+            row.update(
+                {
+                    "sharpe": sharpe_val,
+                    "total_return": sim.total_return,
+                    "max_drawdown": sim.max_drawdown,
+                    "calmar": sim.calmar,
+                }
+            )
             results.append(row)
         except Exception:
             pass
@@ -498,15 +582,19 @@ def _classify_signals(result) -> dict[str, str]:
     """
     if result is None or result.best_candidate is None or result.current_weights is None:
         return {}
-    best_score   = result.best_candidate.robust_score
+    best_score = result.best_candidate.robust_score
     curr_summary = result.current_summary
-    curr_score   = curr_summary.robust_score if curr_summary is not None else 0.0
-    delta        = best_score - curr_score
+    curr_score = curr_summary.robust_score if curr_summary is not None else 0.0
+    delta = best_score - curr_score
     signals: dict[str, str] = {}
-    for name in (result.active_param_names or []):
+    for name in result.active_param_names or []:
         bval = result.best_candidate.weights_dict().get(name, 0.0)
         cidx = (result.active_param_names or []).index(name)
-        cval = float(result.current_weights[cidx]) if result.current_weights is not None and cidx < len(result.current_weights) else 0.0
+        cval = (
+            float(result.current_weights[cidx])
+            if result.current_weights is not None and cidx < len(result.current_weights)
+            else 0.0
+        )
         changed = abs(bval - cval) > 1e-4
         if not changed:
             signals[name] = "do_not_apply"
@@ -520,14 +608,15 @@ def _classify_signals(result) -> dict[str, str]:
 
 
 _SIGNAL_CHIP: dict[str, str] = {
-    "strong":       "🟢 Strong signal",
-    "weak":         "🟡 Weak signal",
+    "strong": "🟢 Strong signal",
+    "weak": "🟡 Weak signal",
     "do_not_apply": "🔴 Do not apply",
 }
 
 
-def _render_random_search_mode(scope: str = "overall_strategy", preset: str | None = None,
-                               regime_scope: str = "all"):
+def _render_random_search_mode(
+    scope: str = "overall_strategy", preset: str | None = None, regime_scope: str = "all"
+):
     from tuning.profiles import (
         HORIZON_PROFILES,
         ROBUSTNESS_PROFILES,
@@ -535,12 +624,16 @@ def _render_random_search_mode(scope: str = "overall_strategy", preset: str | No
     )
 
     st.subheader("Random Search")
-    st.caption("Sample N parameter combinations and rank by robustness across multiple horizons and seeds.")
+    st.caption(
+        "Sample N parameter combinations and rank by robustness across multiple horizons and seeds."
+    )
 
     optimize_over = st.radio(
         "Optimize over",
-        ["🎲 Random Windows (robust — evaluates each combo across N time windows)",
-         "📈 Full History (faster — evaluates each combo on one window)"],
+        [
+            "🎲 Random Windows (robust — evaluates each combo across N time windows)",
+            "📈 Full History (faster — evaluates each combo on one window)",
+        ],
         horizontal=False,
         key="at_optimize_over",
     )
@@ -570,9 +663,9 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                 list(ROBUSTNESS_PROFILES),
                 index=1,
                 format_func=lambda k: {
-                    "quick":      "Quick — fast sanity check",
-                    "standard":   "Standard — normal research",
-                    "deep":       "Deep — stronger robustness",
+                    "quick": "Quick — fast sanity check",
+                    "standard": "Standard — normal research",
+                    "deep": "Deep — stronger robustness",
                     "exhaustive": "Exhaustive — overnight",
                 }[k],
                 key="at_robustness",
@@ -583,52 +676,79 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                 list(HORIZON_PROFILES),
                 index=3,
                 format_func=lambda k: {
-                    "short":  "Short-term (30–90d)",
+                    "short": "Short-term (30–90d)",
                     "medium": "Medium-term (90–180d)",
-                    "long":   "Long-term (180–365d)",
-                    "mixed":  "Mixed (30–365d)",
+                    "long": "Long-term (180–365d)",
+                    "mixed": "Mixed (30–365d)",
                 }[k],
                 key="at_horizon",
             )
 
     # ── Advanced expander (manual overrides) ──────────────────────────────
-    adv_n_samples    = None
-    adv_n_windows    = None
-    adv_window_days  = None
-    adv_seed         = None
-    n_days_load      = 730
-    mode             = BACKTEST_MODES[0]
-    respect_bounds   = True
+    adv_n_samples = None
+    adv_n_windows = None
+    adv_window_days = None
+    adv_seed = None
+    n_days_load = 730
+    mode = BACKTEST_MODES[0]
+    respect_bounds = True
 
     with st.expander("Advanced options", expanded=False):
         adv_c1, adv_c2, adv_c3, adv_c4 = st.columns(4)
         with adv_c1:
-            _ns = st.number_input("Weight samples override (0=profile)", min_value=0, max_value=500,
-                                  value=0, step=10, key="at_adv_n_samples")
+            _ns = st.number_input(
+                "Weight samples override (0=profile)",
+                min_value=0,
+                max_value=500,
+                value=0,
+                step=10,
+                key="at_adv_n_samples",
+            )
             adv_n_samples = int(_ns) if _ns > 0 else None
         with adv_c2:
-            _nw = st.number_input("Windows/sample override (0=profile)", min_value=0, max_value=100,
-                                  value=0, step=5, key="at_adv_n_windows",
-                                  disabled=not use_random_windows)
+            _nw = st.number_input(
+                "Windows/sample override (0=profile)",
+                min_value=0,
+                max_value=100,
+                value=0,
+                step=5,
+                key="at_adv_n_windows",
+                disabled=not use_random_windows,
+            )
             adv_n_windows = int(_nw) if _nw > 0 else None
         with adv_c3:
-            _wd = st.number_input("Window length override (days, 0=profile)", min_value=0, max_value=365,
-                                  value=0, step=10, key="at_adv_window_days",
-                                  disabled=not use_random_windows)
+            _wd = st.number_input(
+                "Window length override (days, 0=profile)",
+                min_value=0,
+                max_value=365,
+                value=0,
+                step=10,
+                key="at_adv_window_days",
+                disabled=not use_random_windows,
+            )
             adv_window_days = int(_wd) if _wd > 0 else None
         with adv_c4:
-            _sd = st.number_input("Seed override (0=profile)", min_value=0, max_value=9999,
-                                  value=0, key="at_adv_seed")
+            _sd = st.number_input(
+                "Seed override (0=profile)", min_value=0, max_value=9999, value=0, key="at_adv_seed"
+            )
             adv_seed = int(_sd) if _sd > 0 else None
 
         adv_c5, adv_c6, adv_c7 = st.columns(3)
         with adv_c5:
-            n_days_load = st.number_input("History to load (days)", min_value=120, max_value=1500,
-                                          value=730, step=60, key="at_n_days")
+            n_days_load = st.number_input(
+                "History to load (days)",
+                min_value=120,
+                max_value=1500,
+                value=730,
+                step=60,
+                key="at_n_days",
+            )
         with adv_c6:
             mode = st.selectbox("Backtest mode", BACKTEST_MODES, key="at_mode")
         with adv_c7:
-            respect_bounds = st.checkbox("Respect config weight bounds", value=True, key="at_bounds")
+            respect_bounds = st.checkbox(
+                "Respect config weight bounds", value=True, key="at_bounds"
+            )
 
     # ── Resolve effective params from profile + overrides ─────────────────
     effective_run_matrix: list[dict] | None = None
@@ -638,17 +758,18 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 
         # Build the (horizon × seed) run matrix that EACH candidate is scored against
         custom_h = [adv_window_days] if adv_window_days is not None else None
-        custom_s = [adv_seed]        if adv_seed         is not None else None
+        custom_s = [adv_seed] if adv_seed is not None else None
         effective_run_matrix = expand_run_matrix(
-            robustness, horizon,
+            robustness,
+            horizon,
             custom_horizons=custom_h,
             custom_seeds=custom_s,
             windows_override=adv_n_windows,
         )
         effective_n_samples = adv_n_samples if adv_n_samples is not None else rp["weight_samples"]
 
-        n_cells     = len(effective_run_matrix)
-        cells_sims  = sum(c["n_windows"] for c in effective_run_matrix)
+        n_cells = len(effective_run_matrix)
+        cells_sims = sum(c["n_windows"] for c in effective_run_matrix)
         total_evals = effective_n_samples * cells_sims
         st.caption(
             f"{effective_n_samples} weight samples × {n_cells} cells × "
@@ -662,19 +783,20 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 
         # legacy single-window values used only if run_matrix path fails inside backend
         effective_window_days = max(hp)
-        effective_n_windows   = rp["windows_per_horizon"] * len(hp)
-        effective_seed        = rp["seeds"][0]
+        effective_n_windows = rp["windows_per_horizon"] * len(hp)
+        effective_seed = rp["seeds"][0]
     else:
         effective_window_days = 90
-        effective_n_windows   = 15
-        effective_n_samples   = adv_n_samples or 40
-        effective_seed        = adv_seed or 42
+        effective_n_windows = 15
+        effective_n_samples = adv_n_samples or 40
+        effective_seed = adv_seed or 42
         st.caption(f"~{effective_n_samples} simulation runs on full {n_days_load}d history")
 
     if st.button("▶ Run Random Search", type="primary", key="at_run"):
         bar = st.progress(0, text="Loading data…")
         try:
             from ui.services.backtest_service import load_precomp
+
             precomp = load_precomp(int(n_days_load), mode=mode)
         except Exception as exc:
             bar.empty()
@@ -689,6 +811,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
             with st.spinner("Running random window search…"):
                 try:
                     from ui.services.tuning_service import run_weight_tune
+
                     tune_result = run_weight_tune(
                         precomp,
                         n_samples=int(effective_n_samples),
@@ -715,8 +838,13 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
             with st.spinner("Running full-history weight search…"):
                 try:
                     rows = _run_full_history_weight_search(
-                        precomp, int(effective_n_samples), int(effective_seed),
-                        respect_bounds, _cb, scope=scope, preset=preset,
+                        precomp,
+                        int(effective_n_samples),
+                        int(effective_seed),
+                        respect_bounds,
+                        _cb,
+                        scope=scope,
+                        preset=preset,
                         regime_scope=regime_scope,
                     )
                     bar.empty()
@@ -741,13 +869,16 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         if not rows:
             return
         import pandas as pd
+
         st.subheader("Top combos by Sharpe (Full History)")
         df = pd.DataFrame(rows[:20])
         _metric_cols = {"sharpe", "total_return", "max_drawdown", "calmar"}
         _param_display_cols = [c for c in df.columns if c not in _metric_cols]
         fmt_cols: dict[str, str] = {
-            "sharpe": "{:+.3f}", "total_return": "{:+.1%}",
-            "max_drawdown": "{:.1%}", "calmar": "{:+.3f}",
+            "sharpe": "{:+.3f}",
+            "total_return": "{:+.1%}",
+            "max_drawdown": "{:.1%}",
+            "calmar": "{:+.3f}",
         }
         for c in _param_display_cols:
             fmt_cols[c] = "{:.3f}"
@@ -762,13 +893,22 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 
             # Build nested config YAML from active param values
             from tuning.constants import _CONFIG_PATH_TO_PARAM_IDX, PARAM_NAMES
+
             _path_inv = {v: k for k, v in _CONFIG_PATH_TO_PARAM_IDX.items()}
-            _name_to_path = {n: _path_inv.get(n, n) for i, n in enumerate(PARAM_NAMES) for _path_inv_k in [_CONFIG_PATH_TO_PARAM_IDX] if True}
+            _name_to_path = {
+                n: _path_inv.get(n, n)
+                for i, n in enumerate(PARAM_NAMES)
+                for _path_inv_k in [_CONFIG_PATH_TO_PARAM_IDX]
+                if True
+            }
             # Simpler: directly map param name to config path
             _n2p = {
-                "sw_value": "score_weights.value", "sw_quality": "score_weights.quality",
-                "sw_income": "score_weights.income", "sw_momentum": "score_weights.momentum",
-                "index_pct": "index_pct", "metric_threshold": "metric_threshold",
+                "sw_value": "score_weights.value",
+                "sw_quality": "score_weights.quality",
+                "sw_income": "score_weights.income",
+                "sw_momentum": "score_weights.momentum",
+                "index_pct": "index_pct",
+                "metric_threshold": "metric_threshold",
                 "take_profit_pct": "sell_rules.take_profit_pct",
                 "sell_weak_below": "sell_rules.sell_weak_value_below",
                 "trailing_stop": "sell_rules.trailing_stop_pct",
@@ -787,8 +927,12 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
             yaml_snippet = _yaml.dump(nested, default_flow_style=False, sort_keys=False)
             with st.expander("Best params YAML"):
                 st.code(yaml_snippet, language="yaml")
-                st.download_button("⬇️ Download", data=yaml_snippet,
-                                   file_name="best_params_fh.yaml", mime="text/yaml")
+                st.download_button(
+                    "⬇️ Download",
+                    data=yaml_snippet,
+                    file_name="best_params_fh.yaml",
+                    mime="text/yaml",
+                )
         return
 
     # random_windows result
@@ -816,30 +960,51 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         with col2:
             if result.best_candidate:
                 import plotly.graph_objects as go
-                bw   = result.best_candidate.weights_dict()
+
+                bw = result.best_candidate.weights_dict()
                 anames = result.active_param_names or _WEIGHT_NAMES
                 labels = [_PARAM_DISPLAY.get(n, n) for n in anames]
                 best_vals = [bw.get(n, 0.0) for n in anames]
                 curr_vals = (
                     [float(result.current_weights[j]) for j in range(len(anames))]
-                    if result.current_weights is not None else []
+                    if result.current_weights is not None
+                    else []
                 )
                 fig = go.Figure()
-                fig.add_trace(go.Bar(name="Best config", x=labels, y=best_vals,
-                                     marker_color="#4c8ef5",
-                                     text=[f"{v:.3f}" for v in best_vals],
-                                     textposition="outside"))
+                fig.add_trace(
+                    go.Bar(
+                        name="Best config",
+                        x=labels,
+                        y=best_vals,
+                        marker_color="#4c8ef5",
+                        text=[f"{v:.3f}" for v in best_vals],
+                        textposition="outside",
+                    )
+                )
                 if curr_vals:
-                    fig.add_trace(go.Bar(name="Current config", x=labels, y=curr_vals,
-                                         marker_color="#aaaaaa",
-                                         text=[f"{v:.3f}" for v in curr_vals],
-                                         textposition="outside"))
-                fig.update_layout(barmode="group", height=260, margin=dict(l=0, r=0, t=10, b=0),
-                                  yaxis_title="Value", legend=dict(orientation="h"))
+                    fig.add_trace(
+                        go.Bar(
+                            name="Current config",
+                            x=labels,
+                            y=curr_vals,
+                            marker_color="#aaaaaa",
+                            text=[f"{v:.3f}" for v in curr_vals],
+                            textposition="outside",
+                        )
+                    )
+                fig.update_layout(
+                    barmode="group",
+                    height=260,
+                    margin=dict(l=0, r=0, t=10, b=0),
+                    yaxis_title="Value",
+                    legend=dict(orientation="h"),
+                )
                 st.plotly_chart(fig, width="stretch")
 
     # ── Horizon / seed heatmaps for the best candidate ────────────────────
-    _best_scan = getattr(result.best_candidate, "scan_result", None) if result.best_candidate else None
+    _best_scan = (
+        getattr(result.best_candidate, "scan_result", None) if result.best_candidate else None
+    )
     if _best_scan is not None:
         st.subheader("Best config — robustness across horizons")
         overfit = _best_scan.overfit_warning_score()
@@ -863,7 +1028,9 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                 if col in disp.columns:
                     disp[col] = disp[col].map(lambda v: f"{v:.3f}" if not (v != v) else "—")
             if "% beating" in disp.columns:
-                disp["% beating"] = disp["% beating"].map(lambda v: f"{v:.0%}" if not (v != v) else "—")
+                disp["% beating"] = disp["% beating"].map(
+                    lambda v: f"{v:.0%}" if not (v != v) else "—"
+                )
             if "horizon (days)" in disp.columns:
                 disp["horizon (days)"] = disp["horizon (days)"].astype(str) + "d"
             st.dataframe(disp, width="stretch", hide_index=True)
@@ -879,9 +1046,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                 for col in sd.columns:
                     if col == "seed":
                         continue
-                    disp_sd[col] = disp_sd[col].map(
-                        lambda v: f"{v:+.1%}" if not (v != v) else "—"
-                    )
+                    disp_sd[col] = disp_sd[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
                 st.dataframe(disp_sd, width="stretch", hide_index=True)
                 st.caption(
                     "Each row is a random seed. Similar values across rows → results are seed-stable; "
@@ -896,9 +1061,16 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         _robust_score_bar_chart(df, active_param_names=result.active_param_names)
         with st.expander("Full ranked table"):
             fmt = {
-                "value": "{:.3f}", "quality": "{:.3f}", "income": "{:.3f}", "momentum": "{:.3f}",
-                "robust_score": "{:.4f}", "median_excess": "{:+.2%}", "median_sharpe": "{:.3f}",
-                "median_drawdown": "{:.1%}", "pct_beating": "{:.0%}", "worst_decile_dd": "{:.1%}",
+                "value": "{:.3f}",
+                "quality": "{:.3f}",
+                "income": "{:.3f}",
+                "momentum": "{:.3f}",
+                "robust_score": "{:.4f}",
+                "median_excess": "{:+.2%}",
+                "median_sharpe": "{:.3f}",
+                "median_drawdown": "{:.1%}",
+                "pct_beating": "{:.0%}",
+                "worst_decile_dd": "{:.1%}",
             }
             disp = df.copy()
             for col, f in fmt.items():
@@ -913,16 +1085,28 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         with c1:
             st.code(yaml_snippet, language="yaml")
         with c2:
-            st.download_button("⬇️ Download best weights YAML", data=yaml_snippet,
-                               file_name="best_score_weights.yaml", mime="text/yaml")
+            st.download_button(
+                "⬇️ Download best weights YAML",
+                data=yaml_snippet,
+                file_name="best_score_weights.yaml",
+                mime="text/yaml",
+            )
             if not df.empty:
                 csv_buf = io.StringIO()
                 result.to_dataframe().to_csv(csv_buf, index=False)
-                st.download_button("⬇️ Download full results CSV", data=csv_buf.getvalue(),
-                                   file_name="weight_tune_results.csv", mime="text/csv")
-        st.warning("⚠️ Results are not applied automatically. Review and verify before updating any config.")
+                st.download_button(
+                    "⬇️ Download full results CSV",
+                    data=csv_buf.getvalue(),
+                    file_name="weight_tune_results.csv",
+                    mime="text/csv",
+                )
+        st.warning(
+            "⚠️ Results are not applied automatically. Review and verify before updating any config."
+        )
         with st.expander("Apply to research-safe config (requires confirmation)"):
-            st.markdown("Overwrites `score_weights` in `config_research_safe.yaml`. Production `config.yaml` is NOT changed.")
+            st.markdown(
+                "Overwrites `score_weights` in `config_research_safe.yaml`. Production `config.yaml` is NOT changed."
+            )
             confirm = st.text_input("Type CONFIRM to proceed:", key="at_confirm_apply")
             if st.button("Apply to config_research_safe.yaml", key="at_apply_btn"):
                 if confirm.strip().upper() != "CONFIRM":
@@ -934,6 +1118,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                         import yaml
 
                         from core.paths import CFG_DIRECTORY
+
                         safe_path = os.path.join(CFG_DIRECTORY, "config_research_safe.yaml")
                         with open(safe_path) as f:
                             cfg = yaml.safe_load(f)
@@ -950,8 +1135,10 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 # scipy optimizer mode
 # ---------------------------------------------------------------------------
 
-def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = None,
-                       regime_scope: str = "all"):
+
+def _render_scipy_mode(
+    scope: str = "overall_strategy", preset: str | None = None, regime_scope: str = "all"
+):
     from tuning.profiles import (
         HORIZON_PROFILES,
         ROBUSTNESS_PROFILES,
@@ -962,8 +1149,13 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
     from tuning.constants import PARAM_NAMES as _PN
     from tuning.constants import _get_active_indices as _gai
     from util import BACKTEST_PARAMS as _BP
+
     _n_active = len(_gai(scope=scope, preset=preset))
-    _univ = "full liquid universe" if not _BP.get("max_symbols") else f"capped at {_BP['max_symbols']} (smoke-test)"
+    _univ = (
+        "full liquid universe"
+        if not _BP.get("max_symbols")
+        else f"capped at {_BP['max_symbols']} (smoke-test)"
+    )
     st.caption(
         f"Differential evolution over the **{_n_active}** active parameter(s) "
         f"({'preset: ' + preset if preset else 'scope default'}, {len(_PN)} total slots). "
@@ -972,8 +1164,10 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
 
     optimize_over = st.radio(
         "Optimize over",
-        ["📈 Full History (Sharpe + Calmar, with validation gates)",
-         "🎲 Random Windows (robust_score objective — slower but more generalizable)"],
+        [
+            "📈 Full History (Sharpe + Calmar, with validation gates)",
+            "🎲 Random Windows (robust_score objective — slower but more generalizable)",
+        ],
         horizontal=False,
         key="sp_optimize_over",
     )
@@ -988,9 +1182,9 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                 list(ROBUSTNESS_PROFILES),
                 index=1,
                 format_func=lambda k: {
-                    "quick":      "Quick — fast sanity check",
-                    "standard":   "Standard — normal research",
-                    "deep":       "Deep — stronger robustness",
+                    "quick": "Quick — fast sanity check",
+                    "standard": "Standard — normal research",
+                    "deep": "Deep — stronger robustness",
                     "exhaustive": "Exhaustive — overnight",
                 }[k],
                 key="sp_robustness",
@@ -1001,81 +1195,120 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                 list(HORIZON_PROFILES),
                 index=3,
                 format_func=lambda k: {
-                    "short":  "Short-term (30–90d)",
+                    "short": "Short-term (30–90d)",
                     "medium": "Medium-term (90–180d)",
-                    "long":   "Long-term (180–365d)",
-                    "mixed":  "Mixed (30–365d)",
+                    "long": "Long-term (180–365d)",
+                    "mixed": "Mixed (30–365d)",
                 }[k],
                 key="sp_horizon",
             )
 
     # ── Advanced expander (manual overrides) ──────────────────────────────
-    adv_n_windows   = None
+    adv_n_windows = None
     adv_window_days = None
-    adv_seed        = None
-    n_days_load     = 730
-    mode            = BACKTEST_MODES[0]
-    maxiter         = 12
-    popsize         = 8
+    adv_seed = None
+    n_days_load = 730
+    mode = BACKTEST_MODES[0]
+    maxiter = 12
+    popsize = 8
     apply_cfg = force_apply = llm_review = False
 
     with st.expander("Advanced options", expanded=False):
         if use_random_windows:
             adv_c1, adv_c2, adv_c3 = st.columns(3)
             with adv_c1:
-                _nw = st.number_input("Windows/cell override (0=profile)", min_value=0, max_value=100,
-                                      value=0, step=5, key="sp_adv_n_windows")
+                _nw = st.number_input(
+                    "Windows/cell override (0=profile)",
+                    min_value=0,
+                    max_value=100,
+                    value=0,
+                    step=5,
+                    key="sp_adv_n_windows",
+                )
                 adv_n_windows = int(_nw) if _nw > 0 else None
             with adv_c2:
-                _wd = st.number_input("Window length override (days, 0=profile)", min_value=0, max_value=365,
-                                      value=0, step=10, key="sp_adv_window_days")
+                _wd = st.number_input(
+                    "Window length override (days, 0=profile)",
+                    min_value=0,
+                    max_value=365,
+                    value=0,
+                    step=10,
+                    key="sp_adv_window_days",
+                )
                 adv_window_days = int(_wd) if _wd > 0 else None
             with adv_c3:
-                _sd = st.number_input("Seed override (0=profile)", min_value=0, max_value=9999,
-                                      value=0, key="sp_adv_seed")
+                _sd = st.number_input(
+                    "Seed override (0=profile)",
+                    min_value=0,
+                    max_value=9999,
+                    value=0,
+                    key="sp_adv_seed",
+                )
                 adv_seed = int(_sd) if _sd > 0 else None
 
         adv_c4, adv_c5 = st.columns(2)
         with adv_c4:
-            n_days_load = st.number_input("History (days)", min_value=120, max_value=1500,
-                                          value=730, step=60, key="sp_n_days")
+            n_days_load = st.number_input(
+                "History (days)", min_value=120, max_value=1500, value=730, step=60, key="sp_n_days"
+            )
         with adv_c5:
             mode = st.selectbox("Backtest mode", BACKTEST_MODES, key="sp_mode")
 
         if use_random_windows:
             adv_c6, adv_c7 = st.columns(2)
             with adv_c6:
-                maxiter = int(st.number_input("DE max iterations", min_value=4, max_value=50,
-                                              value=12, step=2, key="sp_maxiter"))
+                maxiter = int(
+                    st.number_input(
+                        "DE max iterations",
+                        min_value=4,
+                        max_value=50,
+                        value=12,
+                        step=2,
+                        key="sp_maxiter",
+                    )
+                )
             with adv_c7:
-                popsize = int(st.number_input("DE population size", min_value=4, max_value=30,
-                                              value=8, step=2, key="sp_popsize"))
+                popsize = int(
+                    st.number_input(
+                        "DE population size",
+                        min_value=4,
+                        max_value=30,
+                        value=8,
+                        step=2,
+                        key="sp_popsize",
+                    )
+                )
         else:
             from ui.utils import ui_config
+
             ui_cfg = ui_config()
             allow_write = ui_cfg.get("allow_config_writes", False)
             allow_force = ui_cfg.get("allow_force_apply", False)
-            apply_cfg   = st.checkbox("Apply if validation passes", disabled=not allow_write, key="sp_apply")
+            apply_cfg = st.checkbox(
+                "Apply if validation passes", disabled=not allow_write, key="sp_apply"
+            )
             force_apply = st.checkbox("Force apply ⚠️", disabled=not allow_force, key="sp_force")
-            llm_review  = st.checkbox("LLM second-opinion review", key="sp_llm")
+            llm_review = st.checkbox("LLM second-opinion review", key="sp_llm")
 
     # ── Resolve effective run matrix from profile + overrides ─────────────
     effective_run_matrix: list[dict] | None = None
     if use_random_windows:
         custom_h = [adv_window_days] if adv_window_days is not None else None
-        custom_s = [adv_seed]        if adv_seed         is not None else None
+        custom_s = [adv_seed] if adv_seed is not None else None
         effective_run_matrix = expand_run_matrix(
-            robustness, horizon,
+            robustness,
+            horizon,
             custom_horizons=custom_h,
             custom_seeds=custom_s,
             windows_override=adv_n_windows,
         )
         from tuning.constants import _effective_bounds as _eb
-        n_cells     = len(effective_run_matrix)
-        per_eval    = sum(c["n_windows"] for c in effective_run_matrix)
-        n_active    = len(_eb(scope=scope, preset=preset))
-        evals_est   = maxiter * popsize * max(n_active, 1)
-        total_sims  = evals_est * per_eval
+
+        n_cells = len(effective_run_matrix)
+        per_eval = sum(c["n_windows"] for c in effective_run_matrix)
+        n_active = len(_eb(scope=scope, preset=preset))
+        evals_est = maxiter * popsize * max(n_active, 1)
+        total_sims = evals_est * per_eval
         st.caption(
             f"{n_cells} cells × {effective_run_matrix[0]['n_windows']} windows/cell "
             f"× ~{evals_est} DE evaluations ≈ **{total_sims:,} simulations** "
@@ -1083,13 +1316,16 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         )
         _max_horizon = max(c["horizon_days"] for c in effective_run_matrix)
         if _max_horizon * 2 > n_days_load:
-            st.warning("Dominant horizon > half loaded history. Increase history in Advanced options.")
+            st.warning(
+                "Dominant horizon > half loaded history. Increase history in Advanced options."
+            )
 
     if st.button("▶ Run scipy", type="primary", key="sp_run"):
         if use_random_windows:
             bar = st.progress(0, text="Loading data…")
             try:
                 from ui.services.backtest_service import load_precomp
+
                 precomp = load_precomp(int(n_days_load), mode=mode)
             except Exception as exc:
                 bar.empty()
@@ -1109,7 +1345,9 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                     def _obj(params_arr):
                         call_count[0] += 1
                         if call_count[0] % 10 == 0:
-                            bar.progress(min(call_count[0], 99), text=f"Evaluation {call_count[0]}…")
+                            bar.progress(
+                                min(call_count[0], 99), text=f"Evaluation {call_count[0]}…"
+                            )
                         try:
                             scan = run_robust_scan(
                                 precomp,
@@ -1123,9 +1361,13 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                             return 0.0
 
                     opt = differential_evolution(
-                        _obj, bounds,
-                        maxiter=maxiter, popsize=popsize,
-                        seed=42, workers=1, tol=0.005,
+                        _obj,
+                        bounds,
+                        maxiter=maxiter,
+                        popsize=popsize,
+                        seed=42,
+                        workers=1,
+                        tol=0.005,
                     )
                     bar.empty()
 
@@ -1143,17 +1385,22 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                         pass
 
                     from tuning.constants import PARAM_NAMES, _get_active_indices
+
                     active_idxs = _get_active_indices(scope=scope, preset=preset)
                     st.session_state["sp_result"] = {
-                        "params": opt.x, "score": -opt.fun,
-                        "n_evals": call_count[0], "mode": "random_windows",
+                        "params": opt.x,
+                        "score": -opt.fun,
+                        "n_evals": call_count[0],
+                        "mode": "random_windows",
                         "active_params": [PARAM_NAMES[i] for i in active_idxs],
                         "converged": opt.success,
                         "message": opt.message,
                         "scan_result": final_scan,
                         "run_matrix": effective_run_matrix,
                     }
-                    st.success(f"✅ Optimized in {call_count[0]} evaluations. Robust score: {-opt.fun:.4f}")
+                    st.success(
+                        f"✅ Optimized in {call_count[0]} evaluations. Robust score: {-opt.fun:.4f}"
+                    )
                 except Exception as exc:
                     bar.empty()
                     st.error(f"Optimization failed: {exc}")
@@ -1162,9 +1409,12 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
             with st.spinner(f"Running {n_days_load}-day auto-tune…"):
                 try:
                     from tuning.tuner import ParameterTuner
+
                     result = ParameterTuner().auto_tune(
-                        n_days=n_days_load, mode=mode,
-                        apply=apply_cfg, force_apply=force_apply,
+                        n_days=n_days_load,
+                        mode=mode,
+                        apply=apply_cfg,
+                        force_apply=force_apply,
                         llm_review=llm_review,
                         scope=scope,
                         preset=preset,
@@ -1188,8 +1438,9 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         import pandas as pd
 
         from tuning.constants import _current_params
+
         params = sp["params"]
-        cur = _current_params()   # full-length current config — matches optimized vector length
+        cur = _current_params()  # full-length current config — matches optimized vector length
         active_set = set(sp.get("active_params", []))
 
         # --- Summary metrics ---
@@ -1213,9 +1464,9 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         st.subheader("All Parameter Changes")
         df = _build_param_df(cur, [("Optimized", params)], active_set)
         disp = df.copy()
-        disp["Current"]        = df["Current"].map("{:.4f}".format)
-        disp["Optimized"]      = df["Optimized"].map("{:.4f}".format)
-        disp["Δ Optimized"]    = df["Δ Optimized"].map("{:+.4f}".format)
+        disp["Current"] = df["Current"].map("{:.4f}".format)
+        disp["Optimized"] = df["Optimized"].map("{:.4f}".format)
+        disp["Δ Optimized"] = df["Δ Optimized"].map("{:+.4f}".format)
         st.dataframe(disp, width="stretch", hide_index=True)
 
         # ── Horizon / seed heatmaps for the optimized config ──────────
@@ -1238,12 +1489,16 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
                 disp_h = hm.copy()
                 for col in ["median excess", "median DD"]:
                     if col in disp_h.columns:
-                        disp_h[col] = disp_h[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
+                        disp_h[col] = disp_h[col].map(
+                            lambda v: f"{v:+.1%}" if not (v != v) else "—"
+                        )
                 for col in ["median Sharpe", "robust score"]:
                     if col in disp_h.columns:
                         disp_h[col] = disp_h[col].map(lambda v: f"{v:.3f}" if not (v != v) else "—")
                 if "% beating" in disp_h.columns:
-                    disp_h["% beating"] = disp_h["% beating"].map(lambda v: f"{v:.0%}" if not (v != v) else "—")
+                    disp_h["% beating"] = disp_h["% beating"].map(
+                        lambda v: f"{v:.0%}" if not (v != v) else "—"
+                    )
                 if "horizon (days)" in disp_h.columns:
                     disp_h["horizon (days)"] = disp_h["horizon (days)"].astype(str) + "d"
                 st.dataframe(disp_h, width="stretch", hide_index=True)
@@ -1276,7 +1531,10 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
 
         # --- Validation badge ---
         if result.validation_passed:
-            st.success("✅ Validation PASSED" + (" — config written" if result.config_written else " (not written)"))
+            st.success(
+                "✅ Validation PASSED"
+                + (" — config written" if result.config_written else " (not written)")
+            )
         else:
             st.error(f"❌ Validation FAILED: {'; '.join(result.validation_reasons)}")
 
@@ -1287,17 +1545,25 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         # --- Performance summary ---
         st.subheader("Performance Summary")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Return (avg)",      f"{avg.total_return:+.1%}")
-        c2.metric("Sharpe (avg)",      f"{avg.sharpe:+.3f}")
-        c3.metric("Calmar (avg)",      f"{avg.calmar:+.3f}")
+        c1.metric("Return (avg)", f"{avg.total_return:+.1%}")
+        c2.metric("Sharpe (avg)", f"{avg.sharpe:+.3f}")
+        c3.metric("Calmar (avg)", f"{avg.calmar:+.3f}")
         c4.metric("Max drawdown (avg)", f"{avg.max_drawdown:.1%}")
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Sharpe-opt return", f"{shr.total_return:+.1%}",
-                  delta=f"{shr.total_return - avg.total_return:+.1%}", delta_color="off")
-        c2.metric("Calmar-opt return", f"{cal.total_return:+.1%}",
-                  delta=f"{cal.total_return - avg.total_return:+.1%}", delta_color="off")
-        c3.metric("Trades (avg)",  avg.trades_made)
+        c1.metric(
+            "Sharpe-opt return",
+            f"{shr.total_return:+.1%}",
+            delta=f"{shr.total_return - avg.total_return:+.1%}",
+            delta_color="off",
+        )
+        c2.metric(
+            "Calmar-opt return",
+            f"{cal.total_return:+.1%}",
+            delta=f"{cal.total_return - avg.total_return:+.1%}",
+            delta_color="off",
+        )
+        c3.metric("Trades (avg)", avg.trades_made)
         turnover_str = f"{avg.turnover_estimate:.1%}" if avg.turnover_estimate else "N/A"
         c4.metric("Turnover (avg)", turnover_str)
 
@@ -1305,20 +1571,23 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         has_curves = any(len(getattr(s, "equity_curve", [])) > 0 for s in [shr, cal, avg])
         if has_curves:
             st.subheader("Equity Curves (train window)")
-            _multi_equity_chart([
-                ("Sharpe-opt", shr, "#4c8ef5"),
-                ("Calmar-opt", cal, "#f5a04c"),
-                ("Selected",   avg, "#5dbb6b"),
-            ])
+            _multi_equity_chart(
+                [
+                    ("Sharpe-opt", shr, "#4c8ef5"),
+                    ("Calmar-opt", cal, "#f5a04c"),
+                    ("Selected", avg, "#5dbb6b"),
+                ]
+            )
 
         # --- Weight change charts ---
         from tuning.constants import _current_params
-        cur = _current_params()   # full-length current config — matches optimized vector length
+
+        cur = _current_params()  # full-length current config — matches optimized vector length
         active_set = set(result.active_params)
         candidates = [
             ("Sharpe-opt", result.sharpe_params, "#4c8ef5"),
             ("Calmar-opt", result.calmar_params, "#f5a04c"),
-            ("Selected",   result.avg_params,    "#5dbb6b"),
+            ("Selected", result.avg_params, "#5dbb6b"),
         ]
 
         st.subheader("Score Weight Changes")
@@ -1330,6 +1599,7 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         # --- Full parameter table ---
         st.subheader("All Parameter Changes")
         import pandas as pd
+
         df = _build_param_df(cur, [(lbl, arr) for lbl, arr, _ in candidates], active_set)
         disp = df.copy()
         num_cols = ["Current", "Sharpe-opt", "Calmar-opt", "Selected"]
@@ -1345,9 +1615,13 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
         # --- Stability analysis ---
         with st.expander("Parameter stability (Sharpe vs Calmar spread)"):
             spread = result.param_spread
-            sp_df = pd.DataFrame({"parameter": list(spread.keys()), "spread": list(spread.values())})
+            sp_df = pd.DataFrame(
+                {"parameter": list(spread.keys()), "spread": list(spread.values())}
+            )
             sp_df["flag"] = sp_df["spread"].apply(lambda x: "⚠️ unstable" if x > 0.05 else "✅")
-            st.dataframe(sp_df.sort_values("spread", ascending=False), width="stretch", hide_index=True)
+            st.dataframe(
+                sp_df.sort_values("spread", ascending=False), width="stretch", hide_index=True
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1355,16 +1629,20 @@ def _render_scipy_mode(scope: str = "overall_strategy", preset: str | None = Non
 # ---------------------------------------------------------------------------
 
 _CLUSTER_LABELS = {
-    "active_momentum_engine":  "Momentum engine — score weight + sub-weights + regime tilt",
-    "active_quality_stack":    "Quality stack — quality weight + low-vol + min-quality + floor",
-    "active_buy_gate":         "Buy gate — all weights + threshold + candidate filters",
-    "active_exit_ladder":      "Exit ladder — take-profit/sell-weak/trailing + floors + opp-cost",
+    "active_momentum_engine": "Momentum engine — score weight + sub-weights + regime tilt",
+    "active_quality_stack": "Quality stack — quality weight + low-vol + min-quality + floor",
+    "active_buy_gate": "Buy gate — all weights + threshold + candidate filters",
+    "active_exit_ladder": "Exit ladder — take-profit/sell-weak/trailing + floors + opp-cost",
     "active_breadth_turnover": "Breadth / turnover — sizing + filters + cadence/cooldowns",
 }
 _ATA_PROFILES = {
-    "quick":    dict(robustness="quick",    horizon="short", maxiter=6,  popsize=4, note="fast smoke"),
-    "standard": dict(robustness="standard", horizon="mixed", maxiter=10, popsize=6, note="normal research"),
-    "deep":     dict(robustness="deep",     horizon="mixed", maxiter=14, popsize=8, note="overnight — strongest"),
+    "quick": dict(robustness="quick", horizon="short", maxiter=6, popsize=4, note="fast smoke"),
+    "standard": dict(
+        robustness="standard", horizon="mixed", maxiter=10, popsize=6, note="normal research"
+    ),
+    "deep": dict(
+        robustness="deep", horizon="mixed", maxiter=14, popsize=8, note="overnight — strongest"
+    ),
 }
 
 
@@ -1385,19 +1663,30 @@ def _render_auto_tune_all() -> None:
         format_func=lambda c: _CLUSTER_LABELS.get(c, c),
         key="ata_clusters",
         help="Each cluster groups parameters that share a decision surface. Staged ascent "
-             "co-tunes the selected ones; deselect any you want left at config defaults.",
+        "co-tunes the selected ones; deselect any you want left at config defaults.",
     )
     c1, c2 = st.columns(2)
     with c1:
-        profile = st.selectbox("Profile", list(_ATA_PROFILES),
-                               format_func=lambda k: f"{k} — {_ATA_PROFILES[k]['note']}", key="ata_profile")
+        profile = st.selectbox(
+            "Profile",
+            list(_ATA_PROFILES),
+            format_func=lambda k: f"{k} — {_ATA_PROFILES[k]['note']}",
+            key="ata_profile",
+        )
     with c2:
-        n_days = int(st.number_input("History (days)", min_value=180, max_value=1500,
-                                     value=730, step=60, key="ata_days"))
-    st.caption(f"{len(clusters)} staged tunes + 1 final joint = **{len(clusters) + 1} robust tunes**.")
+        n_days = int(
+            st.number_input(
+                "History (days)", min_value=180, max_value=1500, value=730, step=60, key="ata_days"
+            )
+        )
+    st.caption(
+        f"{len(clusters)} staged tunes + 1 final joint = **{len(clusters) + 1} robust tunes**."
+    )
     if profile != "quick":
-        st.warning("⚠️ Non-quick profiles are long-running. For the full overnight run prefer the CLI: "
-                   "`make auto-tune-all PROFILE=deep`.")
+        st.warning(
+            "⚠️ Non-quick profiles are long-running. For the full overnight run prefer the CLI: "
+            "`make auto-tune-all PROFILE=deep`."
+        )
 
     if st.button("▶ Auto-tune All → Validate", type="primary", key="ata_run"):
         if not clusters:
@@ -1406,6 +1695,7 @@ def _render_auto_tune_all() -> None:
             bar = st.progress(0, text="Loading full-universe data…")
             try:
                 from ui.services.backtest_service import load_precomp
+
                 precomp = load_precomp(n_days, mode=BACKTEST_MODES[0])
             except Exception as exc:
                 bar.empty()
@@ -1413,27 +1703,40 @@ def _render_auto_tune_all() -> None:
                 return
             from tuning.profiles import expand_run_matrix
             from tuning.staged_tune import run_staged_tune, validate_full_windowed
+
             cfg = _ATA_PROFILES[profile]
             run_matrix = expand_run_matrix(cfg["robustness"], cfg["horizon"])
 
             def _cb(done, total, label):
-                bar.progress(min(int(done / max(total, 1) * 100), 99), text=f"{label} ({done}/{total})")
+                bar.progress(
+                    min(int(done / max(total, 1) * 100), 99), text=f"{label} ({done}/{total})"
+                )
 
             try:
                 with st.spinner("Staged tuning…"):
                     staged = run_staged_tune(
-                        precomp, clusters=clusters, run_matrix=run_matrix,
+                        precomp,
+                        clusters=clusters,
+                        run_matrix=run_matrix,
                         scope="active_sleeve_compounding",
-                        maxiter=cfg["maxiter"], popsize=cfg["popsize"], progress_callback=_cb,
+                        maxiter=cfg["maxiter"],
+                        popsize=cfg["popsize"],
+                        progress_callback=_cb,
                     )
                 bar.progress(99, text="Validating (full windowed confirmation)…")
                 with st.spinner("Validating…"):
                     validation = validate_full_windowed(
-                        precomp, staged.final_params, run_matrix=run_matrix,
+                        precomp,
+                        staged.final_params,
+                        run_matrix=run_matrix,
                         scope="active_sleeve_compounding",
                     )
                 bar.empty()
-                st.session_state["ata_result"] = {"staged": staged, "validation": validation, "clusters": clusters}
+                st.session_state["ata_result"] = {
+                    "staged": staged,
+                    "validation": validation,
+                    "clusters": clusters,
+                }
             except Exception as exc:
                 bar.empty()
                 st.error(f"Auto-tune All failed: {exc}")
@@ -1442,7 +1745,9 @@ def _render_auto_tune_all() -> None:
 
     r = st.session_state.get("ata_result")
     if r is None:
-        st.info("No run yet. Pick clusters and click **Auto-tune All → Validate** (start with the quick profile).")
+        st.info(
+            "No run yet. Pick clusters and click **Auto-tune All → Validate** (start with the quick profile)."
+        )
         return
 
     staged, validation = r["staged"], r["validation"]
@@ -1452,12 +1757,18 @@ def _render_auto_tune_all() -> None:
     if validation.get("confirmed"):
         st.success("✅ CONFIRMED — passes the out-of-sample gate and is robust across horizons.")
     else:
-        why = "; ".join(validation.get("oos_reasons", [])) or f"overfit score {validation.get('overfit_score', 1):.0%}"
+        why = (
+            "; ".join(validation.get("oos_reasons", []))
+            or f"overfit score {validation.get('overfit_score', 1):.0%}"
+        )
         st.error(f"❌ NOT CONFIRMED — {why}. Do not apply without further work.")
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Robust score", f"{staged.final_score:.3f}",
-              delta=f"{staged.final_score - staged.baseline_score:+.3f} vs config")
+    m1.metric(
+        "Robust score",
+        f"{staged.final_score:.3f}",
+        delta=f"{staged.final_score - staged.baseline_score:+.3f} vs config",
+    )
     m2.metric("OOS gate", "✅ pass" if validation.get("oos_passed") else "❌ fail")
     m3.metric("Overfit score", f"{validation.get('overfit_score', 1):.0%}")
     m4.metric("Clusters accepted", f"{len(staged.accepted_clusters)}/{len(r['clusters'])}")
@@ -1473,6 +1784,7 @@ def _render_auto_tune_all() -> None:
     # Parameter changes table (tuned slots = union of selected clusters).
     st.subheader("Parameter changes")
     from tuning.constants import PARAM_NAMES, _current_params, _get_active_indices
+
     cur = _current_params()
     active_idx = _get_active_indices("active_sleeve_compounding", preset="+".join(r["clusters"]))
     active_set = {PARAM_NAMES[i] for i in active_idx}
@@ -1485,6 +1797,7 @@ def _render_auto_tune_all() -> None:
 
     # Apply — gated by config-write permission AND a confirmed result.
     from ui.utils import ui_config
+
     _allow = ui_config().get("allow_config_writes", False)
     with st.expander("Apply tuned params to config.yaml (requires confirmation)"):
         if not validation.get("confirmed"):
@@ -1492,7 +1805,9 @@ def _render_auto_tune_all() -> None:
         elif not _allow:
             st.info("Config writes are disabled in UI settings (allow_config_writes=false).")
         else:
-            st.markdown("Writes the tuned active-sleeve params into `config.yaml` (all other slots unchanged).")
+            st.markdown(
+                "Writes the tuned active-sleeve params into `config.yaml` (all other slots unchanged)."
+            )
             confirm = st.text_input("Type CONFIRM to proceed:", key="ata_confirm")
             if st.button("Apply to config.yaml", key="ata_apply"):
                 if confirm.strip().upper() != "CONFIRM":
@@ -1500,6 +1815,7 @@ def _render_auto_tune_all() -> None:
                 else:
                     try:
                         from tuning.tuner import ParameterTuner
+
                         ParameterTuner().apply_params(staged.final_params)
                         st.success("✅ Applied tuned params to config.yaml.")
                     except Exception as exc:
@@ -1510,13 +1826,17 @@ def _render_auto_tune_all() -> None:
 # Public render
 # ---------------------------------------------------------------------------
 
+
 def render() -> None:
     _render_auto_tune_all()
     st.divider()
     # Toggle (not an expander) so the advanced modes — which use their own expanders —
     # don't nest expanders (Streamlit forbids that).
-    if st.toggle("⚙️ Show advanced tuning — manual preview / random search / scipy / per-preset",
-                 value=False, key="wt_show_advanced"):
+    if st.toggle(
+        "⚙️ Show advanced tuning — manual preview / random search / scipy / per-preset",
+        value=False,
+        key="wt_show_advanced",
+    ):
         _render_advanced_tuning()
 
 
@@ -1525,7 +1845,7 @@ def _render_advanced_tuning() -> None:
         "Backtest scope",
         ["overall_strategy", "active_sleeve_compounding"],
         format_func=lambda s: {
-            "overall_strategy":          "Overall Strategy — full ETF + active portfolio",
+            "overall_strategy": "Overall Strategy — full ETF + active portfolio",
             "active_sleeve_compounding": "Active Sleeve — stock-picking only, proceeds recycled",
         }[s],
         horizontal=True,
@@ -1542,14 +1862,21 @@ def _render_advanced_tuning() -> None:
     preset: str | None = None
     if scope == "active_sleeve_compounding":
         from tuning.presets import _PRESETS, list_presets
+
         _CLUSTERS = [
-            "active_buy_gate", "active_momentum_engine", "active_exit_ladder",
-            "active_breadth_turnover", "active_quality_stack",
+            "active_buy_gate",
+            "active_momentum_engine",
+            "active_exit_ladder",
+            "active_breadth_turnover",
+            "active_quality_stack",
         ]
         _arch_set = {
-            "active_quality_compounders", "active_legacy_turnaround",
-            "active_speculative_momentum", "active_value_recovery",
-            "active_defensive_income", "active_core_default",
+            "active_quality_compounders",
+            "active_legacy_turnaround",
+            "active_speculative_momentum",
+            "active_value_recovery",
+            "active_defensive_income",
+            "active_core_default",
         }
         _all = [name for name, _ in list_presets() if not _PRESETS[name].get("phase2")]
         _archetype = [n for n in _all if "archetype" in n or n in _arch_set]
@@ -1562,17 +1889,24 @@ def _render_advanced_tuning() -> None:
             _ordered,
             key="wt_preset",
             help="Each preset opens a subset of tunable params. Selecting MULTIPLE joins "
-                 "their parameter sets into one search (composition). The interaction-cluster "
-                 "presets (buy_gate / momentum_engine / exit_ladder / breadth_turnover / "
-                 "quality_stack) co-tune params that share a decision surface. "
-                 "Empty = scope default (base score weights only).",
+            "their parameter sets into one search (composition). The interaction-cluster "
+            "presets (buy_gate / momentum_engine / exit_ladder / breadth_turnover / "
+            "quality_stack) co-tune params that share a decision surface. "
+            "Empty = scope default (base score weights only).",
         )
         if _sel:
             preset = "+".join(_sel)
             from tuning.constants import PARAM_NAMES, _get_active_indices
+
             _n_active = len(_get_active_indices(scope=scope, preset=preset))
-            _dof = " — ⚠ high DOF, prefer the robust **Random Windows** objective" if _n_active >= 12 else ""
-            st.caption(f"**{len(_sel)} preset(s)** → **{_n_active}** active param(s) of {len(PARAM_NAMES)}{_dof}")
+            _dof = (
+                " — ⚠ high DOF, prefer the robust **Random Windows** objective"
+                if _n_active >= 12
+                else ""
+            )
+            st.caption(
+                f"**{len(_sel)} preset(s)** → **{_n_active}** active param(s) of {len(PARAM_NAMES)}{_dof}"
+            )
             if len(_sel) == 1:
                 st.caption(f"_{_PRESETS[_sel[0]]['description']}_")
 
@@ -1583,9 +1917,11 @@ def _render_advanced_tuning() -> None:
 
     mode = st.radio(
         "Mode",
-        ["🎛️ Manual — set weights and preview",
-         "🎲 Random Search — sample weight combos",
-         "⚙️ scipy — differential evolution (scope/preset params)"],
+        [
+            "🎛️ Manual — set weights and preview",
+            "🎲 Random Search — sample weight combos",
+            "⚙️ scipy — differential evolution (scope/preset params)",
+        ],
         horizontal=False,
         key="wt_mode",
     )
@@ -1607,7 +1943,9 @@ def _render_advanced_tuning() -> None:
             st.session_state["_precomp_cache"] = {}
             st.rerun()
     else:
-        st.caption("💾 No data cached yet — first run downloads the full-universe price history (multi-minute); later runs are instant")
+        st.caption(
+            "💾 No data cached yet — first run downloads the full-universe price history (multi-minute); later runs are instant"
+        )
 
     if mode.startswith("🎛️"):
         _render_manual_mode()
@@ -1618,4 +1956,5 @@ def _render_advanced_tuning() -> None:
 
     st.divider()
     from ui.components.config_variants import render_config_variants
+
     render_config_variants()

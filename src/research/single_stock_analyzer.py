@@ -19,6 +19,7 @@ code.** Read-only per the ``research/`` contract. Network is optional: every fet
 (returns a status, never raises) and yfinance is imported lazily so the module is usable (and
 testable) without it.
 """
+
 from __future__ import annotations
 
 import logging
@@ -46,10 +47,26 @@ DISCLAIMER = (
 # Default Reddit surfaces for a single-name scan (bounded). WSB plus broader investing subs.
 _DEFAULT_SUBREDDITS = ("wallstreetbets", "stocks", "investing")
 _FUNDAMENTAL_KEYS = (
-    "marketCap", "trailingPE", "forwardPE", "priceToBook", "enterpriseToEbitda",
-    "profitMargins", "operatingMargins", "grossMargins", "revenueGrowth", "earningsGrowth",
-    "freeCashflow", "totalCash", "totalDebt", "dividendYield", "beta", "recommendationMean",
-    "recommendationKey", "targetMeanPrice", "targetMedianPrice", "numberOfAnalystOpinions",
+    "marketCap",
+    "trailingPE",
+    "forwardPE",
+    "priceToBook",
+    "enterpriseToEbitda",
+    "profitMargins",
+    "operatingMargins",
+    "grossMargins",
+    "revenueGrowth",
+    "earningsGrowth",
+    "freeCashflow",
+    "totalCash",
+    "totalDebt",
+    "dividendYield",
+    "beta",
+    "recommendationMean",
+    "recommendationKey",
+    "targetMeanPrice",
+    "targetMedianPrice",
+    "numberOfAnalystOpinions",
 )
 _RETURN_WINDOWS = (("5d", 5), ("1m", 21), ("3m", 63), ("6m", 126), ("1y", 252))
 
@@ -57,6 +74,7 @@ _RETURN_WINDOWS = (("5d", 5), ("1m", 21), ("3m", 63), ("6m", 126), ("1y", 252))
 # ---------------------------------------------------------------------------
 # Structured results
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class PriceTrend:
@@ -78,7 +96,9 @@ class PriceTrend:
 @dataclass
 class HoldingsExposure:
     total_equity: float = 0.0
-    positions: dict = field(default_factory=dict)  # symbol -> {equity, percentage, quantity, current_price}
+    positions: dict = field(
+        default_factory=dict
+    )  # symbol -> {equity, percentage, quantity, current_price}
     status: str = ""
 
 
@@ -98,7 +118,9 @@ class LeverageDiagnostics:
     leverage_symbol: str
     realized_daily_beta: float | None = None
     daily_corr: float | None = None
-    periods: dict = field(default_factory=dict)  # label -> {base, lev, daily_2x_synth, tracking_gap}
+    periods: dict = field(
+        default_factory=dict
+    )  # label -> {base, lev, daily_2x_synth, tracking_gap}
     note: str | None = None
 
 
@@ -110,7 +132,7 @@ class SingleStockAnalysis:
     disclaimer: str
     exposure: HoldingsExposure
     cached_factors: dict
-    price_trends: dict          # symbol -> PriceTrend
+    price_trends: dict  # symbol -> PriceTrend
     fundamentals: dict
     news: list
     social: SocialScan | None
@@ -122,6 +144,7 @@ class SingleStockAnalysis:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _f(v) -> float | None:
     """Coerce to a finite float or None (never raises)."""
@@ -146,6 +169,7 @@ def _load_yf():
     """Lazily import yfinance; return the module or None (fail-closed when missing)."""
     try:
         import yfinance as yf
+
         return yf
     except Exception as exc:  # pragma: no cover - depends on host install
         logger.warning("yfinance unavailable: %s", exc)
@@ -156,9 +180,11 @@ def _load_yf():
 # Repo data (read-only): holdings exposure + cached factor scores
 # ---------------------------------------------------------------------------
 
+
 def holdings_exposure(symbols: list[str]) -> HoldingsExposure:
     """Latest portfolio exposure from the most recent ``data/holdings_*.csv``. Read-only."""
     from data.cache import read_data_as_pd
+
     try:
         df = read_data_as_pd("holdings")
     except Exception as exc:
@@ -184,9 +210,21 @@ def holdings_exposure(symbols: list[str]) -> HoldingsExposure:
 def cached_factors(symbol: str) -> dict:
     """The repo's cached ``agg_data`` scoring row for ``symbol`` (factor scores, value metric)."""
     from data.cache import read_data_as_pd
-    keep = ("symbol", "value_metric", "value_score", "quality_score", "income_score",
-            "momentum_score", "pe_ratio", "pb_ratio", "dividend_yield", "return_1m",
-            "position_52w", "buy_to_sell_ratio")
+
+    keep = (
+        "symbol",
+        "value_metric",
+        "value_score",
+        "quality_score",
+        "income_score",
+        "momentum_score",
+        "pe_ratio",
+        "pb_ratio",
+        "dividend_yield",
+        "return_1m",
+        "position_52w",
+        "buy_to_sell_ratio",
+    )
     try:
         df = read_data_as_pd("agg_data")
         if df is None or getattr(df, "empty", True) or "symbol" not in df.columns:
@@ -203,6 +241,7 @@ def cached_factors(symbol: str) -> dict:
 # ---------------------------------------------------------------------------
 # yfinance: price/trend, fundamentals, news, options (all fail-closed)
 # ---------------------------------------------------------------------------
+
 
 def price_snapshot(symbols: list[str], *, allow_fetch: bool = True) -> tuple[dict, dict]:
     """Return ({symbol: PriceTrend}, {symbol: history_df}). Fails closed per symbol."""
@@ -229,19 +268,27 @@ def price_snapshot(symbols: list[str], *, allow_fetch: bool = True) -> tuple[dic
             continue
         price = float(close.iloc[-1])
         high_52, low_52 = float(close.max()), float(close.min())
-        rets = {lbl: (price / float(close.iloc[-n]) - 1.0) if len(close) > n else None
-                for lbl, n in _RETURN_WINDOWS}
+        rets = {
+            lbl: (price / float(close.iloc[-n]) - 1.0) if len(close) > n else None
+            for lbl, n in _RETURN_WINDOWS
+        }
         vol20 = None
         if len(close) > 22:
             v = close.pct_change().rolling(20).std().iloc[-1]
             vol20 = float(v) * math.sqrt(252) if v == v else None  # v==v guards NaN
         trends[sym] = PriceTrend(
-            symbol=sym, price=price, date=str(close.index[-1].date()),
-            low_52w=low_52, high_52w=high_52,
+            symbol=sym,
+            price=price,
+            date=str(close.index[-1].date()),
+            low_52w=low_52,
+            high_52w=high_52,
             from_52w_high=(price / high_52 - 1.0) if high_52 else None,
             from_52w_low=(price / low_52 - 1.0) if low_52 else None,
-            sma20_gap=_sma_gap(close, price, 20), sma50_gap=_sma_gap(close, price, 50),
-            sma200_gap=_sma_gap(close, price, 200), vol20_ann=vol20, returns=rets,
+            sma20_gap=_sma_gap(close, price, 20),
+            sma50_gap=_sma_gap(close, price, 50),
+            sma200_gap=_sma_gap(close, price, 200),
+            vol20_ann=vol20,
+            returns=rets,
         )
     return trends, hist
 
@@ -278,10 +325,12 @@ def yf_news(symbol: str, limit: int = 8, *, allow_fetch: bool = True) -> list[di
     for item in items[: max(limit * 3, limit)]:
         content = item.get("content", {}) if isinstance(item, dict) else {}
         title = item.get("title") or content.get("title") or ""
-        publisher = (item.get("publisher")
-                     or (content.get("provider") or {}).get("displayName") or "yfinance")
-        link = (item.get("link")
-                or (content.get("canonicalUrl") or {}).get("url") or "")
+        publisher = (
+            item.get("publisher")
+            or (content.get("provider") or {}).get("displayName")
+            or "yfinance"
+        )
+        link = item.get("link") or (content.get("canonicalUrl") or {}).get("url") or ""
         ts = item.get("providerPublishTime") or content.get("pubDate")
         if sym_low not in f"{title} {link}".lower():
             # keep relevance loose but require the ticker to appear somewhere
@@ -289,8 +338,15 @@ def yf_news(symbol: str, limit: int = 8, *, allow_fetch: bool = True) -> list[di
                 pass  # untagged headline — keep
             else:
                 continue
-        rows.append({"title": title, "publisher": publisher, "link": link,
-                     "api_source": "yfinance", "pub_date": str(ts)})
+        rows.append(
+            {
+                "title": title,
+                "publisher": publisher,
+                "link": link,
+                "api_source": "yfinance",
+                "pub_date": str(ts),
+            }
+        )
         if len(rows) >= limit:
             break
     return rows
@@ -317,31 +373,56 @@ def options_snapshot(symbol: str, *, allow_fetch: bool = True) -> dict:
         return {"status": f"chain error: {exc}", "first_expiry": exp}
 
     def _top_oi(frame):
-        cols = [c for c in ("strike", "lastPrice", "bid", "ask", "volume",
-                            "openInterest", "impliedVolatility") if c in getattr(frame, "columns", [])]
+        cols = [
+            c
+            for c in (
+                "strike",
+                "lastPrice",
+                "bid",
+                "ask",
+                "volume",
+                "openInterest",
+                "impliedVolatility",
+            )
+            if c in getattr(frame, "columns", [])
+        ]
         if not cols:
             return []
-        return frame[cols].sort_values(
-            [c for c in ("openInterest", "volume") if c in cols], ascending=False
-        ).head(5).to_dict("records")
+        return (
+            frame[cols]
+            .sort_values([c for c in ("openInterest", "volume") if c in cols], ascending=False)
+            .head(5)
+            .to_dict("records")
+        )
 
-    return {"first_expiry": exp,
-            "calls_top_oi": _top_oi(chain.calls),
-            "puts_top_oi": _top_oi(chain.puts)}
+    return {
+        "first_expiry": exp,
+        "calls_top_oi": _top_oi(chain.calls),
+        "puts_top_oi": _top_oi(chain.puts),
+    }
 
 
 # ---------------------------------------------------------------------------
 # Social scan (reuses data.social_sentiment; social treated as sourced evidence)
 # ---------------------------------------------------------------------------
 
-def social_scan(symbol: str, leverage_symbol: str | None = None, *, allow_fetch: bool = True,
-                subreddits: tuple[str, ...] = _DEFAULT_SUBREDDITS, reddit_limit: int = 50,
-                x_limit: int = 100, now_ts: float | None = None) -> SocialScan:
+
+def social_scan(
+    symbol: str,
+    leverage_symbol: str | None = None,
+    *,
+    allow_fetch: bool = True,
+    subreddits: tuple[str, ...] = _DEFAULT_SUBREDDITS,
+    reddit_limit: int = 50,
+    x_limit: int = 100,
+    now_ts: float | None = None,
+) -> SocialScan:
     """Bounded Reddit + X scan for a single name. Uses the existing fetchers (Reddit OAuth/JSON/RSS,
     X official API only when X_BEARER_TOKEN is set) and the transparent spam/dedupe filter. Items
     are sourced evidence — no pre-aggregated bullish/bearish label is produced for downstream use.
     """
     import time as _t
+
     now_ts = now_ts if now_ts is not None else _t.time()
     tickers = {symbol.upper()}
     if leverage_symbol:
@@ -353,23 +434,32 @@ def social_scan(symbol: str, leverage_symbol: str | None = None, *, allow_fetch:
         for sub in subreddits:
             for listing in ("hot", "new"):
                 try:
-                    posts = fetch_reddit_posts(subreddit=sub, listing=listing,
-                                               limit=reddit_limit, ttl_s=600, allow_fetch=True)
+                    posts = fetch_reddit_posts(
+                        subreddit=sub,
+                        listing=listing,
+                        limit=reddit_limit,
+                        ttl_s=600,
+                        allow_fetch=True,
+                    )
                 except Exception:
                     posts = []
                 statuses[f"reddit:{sub}:{listing}"] = len(posts)
                 for q in posts:
-                    docs.append({
-                        "source": f"reddit/{sub}",
-                        "text": f"{q.get('title', '')} {q.get('selftext', '')}",
-                        "title": (q.get("title", "") or "")[:180],
-                        "url": q.get("permalink", ""),
-                        "score": _f(q.get("score")) or 0.0,
-                        "ts": _f(q.get("created_utc")) or 0.0,
-                    })
-        x_query = (f"(${symbol} OR {symbol}"
-                   + (f" OR ${leverage_symbol}" if leverage_symbol else "")
-                   + ") lang:en -is:retweet -crypto -btc -telegram -whatsapp")
+                    docs.append(
+                        {
+                            "source": f"reddit/{sub}",
+                            "text": f"{q.get('title', '')} {q.get('selftext', '')}",
+                            "title": (q.get("title", "") or "")[:180],
+                            "url": q.get("permalink", ""),
+                            "score": _f(q.get("score")) or 0.0,
+                            "ts": _f(q.get("created_utc")) or 0.0,
+                        }
+                    )
+        x_query = (
+            f"(${symbol} OR {symbol}"
+            + (f" OR ${leverage_symbol}" if leverage_symbol else "")
+            + ") lang:en -is:retweet -crypto -btc -telegram -whatsapp"
+        )
         try:
             x_posts, x_status = fetch_x_mentions(x_query, limit=x_limit, ttl_s=600)
         except Exception as exc:
@@ -377,45 +467,65 @@ def social_scan(symbol: str, leverage_symbol: str | None = None, *, allow_fetch:
         statuses["x"] = x_status
         for t in x_posts:
             text = t.get("text", "") or ""
-            docs.append({
-                "source": "x", "text": text, "title": text[:180],
-                "url": f"https://twitter.com/i/web/status/{t.get('id', '')}",
-                "score": 0.0, "ts": _parse_x_ts(t.get("created_at", "")),
-            })
+            docs.append(
+                {
+                    "source": "x",
+                    "text": text,
+                    "title": text[:180],
+                    "url": f"https://twitter.com/i/web/status/{t.get('id', '')}",
+                    "score": 0.0,
+                    "ts": _parse_x_ts(t.get("created_at", "")),
+                }
+            )
     else:
         statuses["status"] = "live fetch disabled"
 
     raw_n = len(docs)
-    # Conservative spam/dedupe (no options-context requirement for a stock analyzer)...
-    docs = _quality_filter(docs, lambda d: d.get("text", ""),
-                           allowed=tickers, require_options_context=False)
+    # Conservative spam/dedupe...
+    docs = _quality_filter(docs, lambda d: d.get("text", ""))
     # ...then require the actual ticker(s) to appear, so the scan is about THIS name.
-    docs = [d for d in docs
-            if any(tk in d["text"].upper() for tk in tickers)]
+    docs = [d for d in docs if any(tk in d["text"].upper() for tk in tickers)]
     mentions = extract_ticker_mentions([d["text"] for d in docs], allowed=tickers)
-    scores = score_social(mentions, [{"text": d["text"], "ts": d.get("ts", 0.0),
-                                      "weight": d.get("score", 0.0)} for d in docs])
+    scores = score_social(
+        mentions,
+        [{"text": d["text"], "ts": d.get("ts", 0.0), "weight": d.get("score", 0.0)} for d in docs],
+    )
     top = sorted(docs, key=lambda d: (-(d.get("score") or 0.0), -float(d.get("ts") or 0.0)))[:10]
-    evidence = [{
-        "source": d["source"], "title": " ".join(d["title"].split())[:220], "url": d.get("url", ""),
-        "score": d.get("score", 0.0), "ts": d.get("ts", 0.0),
-        "age_hours": round((now_ts - float(d["ts"])) / 3600.0, 1) if d.get("ts") else None,
-    } for d in top]
-    return SocialScan(statuses=statuses, raw_docs=raw_n, quality_docs=len(docs),
-                      mentions=dict(mentions), scores=scores, evidence=evidence)
+    evidence = [
+        {
+            "source": d["source"],
+            "title": " ".join(d["title"].split())[:220],
+            "url": d.get("url", ""),
+            "score": d.get("score", 0.0),
+            "ts": d.get("ts", 0.0),
+            "age_hours": round((now_ts - float(d["ts"])) / 3600.0, 1) if d.get("ts") else None,
+        }
+        for d in top
+    ]
+    return SocialScan(
+        statuses=statuses,
+        raw_docs=raw_n,
+        quality_docs=len(docs),
+        mentions=dict(mentions),
+        scores=scores,
+        evidence=evidence,
+    )
 
 
 # ---------------------------------------------------------------------------
 # Leveraged-ETF diagnostics
 # ---------------------------------------------------------------------------
 
-def leveraged_diagnostics(hist: dict, base_symbol: str,
-                          leverage_symbol: str) -> LeverageDiagnostics:
+
+def leveraged_diagnostics(
+    hist: dict, base_symbol: str, leverage_symbol: str
+) -> LeverageDiagnostics:
     """Realized daily beta/correlation of the leveraged ETF vs its underlying, plus cumulative
     return over 1m/3m/6m/1y compared to a synthetic *daily-reset 2x* series — surfaces the
     path-dependence/decay that makes a daily-reset 2x ETF a poor multi-day proxy for 2x the move.
     """
     import pandas as pd
+
     diag = LeverageDiagnostics(base_symbol=base_symbol, leverage_symbol=leverage_symbol)
     b = hist.get(base_symbol)
     x = hist.get(leverage_symbol)
@@ -423,8 +533,9 @@ def leveraged_diagnostics(hist: dict, base_symbol: str,
         diag.note = "insufficient history for leverage diagnostics"
         return diag
     df = pd.DataFrame({"b": b["Close"], "x": x["Close"]}).dropna()
-    common = pd.concat([df["b"].pct_change().rename("b"),
-                        df["x"].pct_change().rename("x")], axis=1).dropna()
+    common = pd.concat(
+        [df["b"].pct_change().rename("b"), df["x"].pct_change().rename("x")], axis=1
+    ).dropna()
     if len(common) < 20:
         diag.note = "insufficient overlapping history (<20 days)"
         return diag
@@ -447,8 +558,10 @@ def leveraged_diagnostics(hist: dict, base_symbol: str,
 # Position-structure helper (pure arithmetic; hypothetical sizing only)
 # ---------------------------------------------------------------------------
 
-def position_structure(total_equity: float, common_pct: float, levered_pct: float,
-                       cash_pct: float) -> dict:
+
+def position_structure(
+    total_equity: float, common_pct: float, levered_pct: float, cash_pct: float
+) -> dict:
     """Translate target sleeve percentages into dollar targets against the latest portfolio total.
     Pure arithmetic — hypothetical sizing only; this NEVER places or proposes a live order."""
     total = _f(total_equity) or 0.0
@@ -472,9 +585,17 @@ def position_structure(total_equity: float, common_pct: float, levered_pct: floa
 # Orchestration
 # ---------------------------------------------------------------------------
 
-def analyze(symbol: str, leverage_symbol: str | None = None, *, allow_fetch: bool = True,
-            include_social: bool = True, include_news: bool = True,
-            include_options: bool = True, now: datetime | None = None) -> SingleStockAnalysis:
+
+def analyze(
+    symbol: str,
+    leverage_symbol: str | None = None,
+    *,
+    allow_fetch: bool = True,
+    include_social: bool = True,
+    include_news: bool = True,
+    include_options: bool = True,
+    now: datetime | None = None,
+) -> SingleStockAnalysis:
     """Assemble a structured single-stock analysis. Every section fails closed independently, so a
     network/yfinance outage degrades gracefully instead of raising. Places NO orders."""
     symbol = (symbol or "").strip().upper()
@@ -491,21 +612,32 @@ def analyze(symbol: str, leverage_symbol: str | None = None, *, allow_fetch: boo
     cached = cached_factors(symbol)
     fundamentals = fundamentals_snapshot(symbol, allow_fetch=allow_fetch)
     news = yf_news(symbol, allow_fetch=allow_fetch) if include_news else []
-    social = (social_scan(symbol, leverage_symbol, allow_fetch=allow_fetch)
-              if include_social else None)
-    leverage = (leveraged_diagnostics(hist, symbol, leverage_symbol)
-                if leverage_symbol else None)
-    options = (options_snapshot(symbol, allow_fetch=allow_fetch)
-               if include_options else {"status": "skipped"})
+    social = (
+        social_scan(symbol, leverage_symbol, allow_fetch=allow_fetch) if include_social else None
+    )
+    leverage = leveraged_diagnostics(hist, symbol, leverage_symbol) if leverage_symbol else None
+    options = (
+        options_snapshot(symbol, allow_fetch=allow_fetch)
+        if include_options
+        else {"status": "skipped"}
+    )
 
     statuses["price"] = "ok" if symbol in hist else trends.get(symbol, PriceTrend(symbol)).error
     statuses["holdings"] = exposure.status
     statuses["fetch"] = "live" if allow_fetch else "offline"
 
     return SingleStockAnalysis(
-        symbol=symbol, leverage_symbol=leverage_symbol,
-        generated_at=now.isoformat(timespec="seconds"), disclaimer=DISCLAIMER,
-        exposure=exposure, cached_factors=cached, price_trends=trends,
-        fundamentals=fundamentals, news=news, social=social, leverage=leverage,
-        options=options, statuses=statuses,
+        symbol=symbol,
+        leverage_symbol=leverage_symbol,
+        generated_at=now.isoformat(timespec="seconds"),
+        disclaimer=DISCLAIMER,
+        exposure=exposure,
+        cached_factors=cached,
+        price_trends=trends,
+        fundamentals=fundamentals,
+        news=news,
+        social=social,
+        leverage=leverage,
+        options=options,
+        statuses=statuses,
     )

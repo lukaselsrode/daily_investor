@@ -9,8 +9,8 @@ import streamlit as st
 
 from ui.utils import data_date, fmt_bin_index, load_latest_csv, no_data_msg
 
-_SCORE_COLS    = ["value_metric", "value_score", "quality_score", "income_score", "momentum_score"]
-_FUND_COLS     = ["pe_ratio", "pb_ratio", "dividend_yield", "volume"]
+_SCORE_COLS = ["value_metric", "value_score", "quality_score", "income_score", "momentum_score"]
+_FUND_COLS = ["pe_ratio", "pb_ratio", "dividend_yield", "volume"]
 _REQUIRED_COLS = _SCORE_COLS + _FUND_COLS
 
 
@@ -31,17 +31,20 @@ def render() -> None:
     for col in _REQUIRED_COLS:
         if col in df.columns:
             n_nan = df[col].isna().sum()
-            pct   = n_nan / len(df)
-            nan_summary.append({"column": col, "nan_count": n_nan, "nan_pct": pct,
-                                 "coverage_pct": 1 - pct})
+            pct = n_nan / len(df)
+            nan_summary.append(
+                {"column": col, "nan_count": n_nan, "nan_pct": pct, "coverage_pct": 1 - pct}
+            )
     if nan_summary:
         nan_df = pd.DataFrame(nan_summary).sort_values("coverage_pct")
         c1, c2 = st.columns([2, 1])
         with c1:
             st.bar_chart(nan_df.set_index("column")["coverage_pct"])
         with c2:
-            st.dataframe(nan_df.style.format({"nan_pct": "{:.1%}", "coverage_pct": "{:.1%}"}),
-                         width="stretch")
+            st.dataframe(
+                nan_df.style.format({"nan_pct": "{:.1%}", "coverage_pct": "{:.1%}"}),
+                width="stretch",
+            )
 
     # ---- Yield trap flags -------------------------------------------------
     st.divider()
@@ -64,8 +67,10 @@ def render() -> None:
             n_zero = (df[col] == 0.0).sum()
             n_miss = df[col].isna().sum()
             if n_zero + n_miss > 0:
-                st.metric(f"{col} — zeros: {n_zero}, NaN: {n_miss}",
-                           f"{(n_zero + n_miss)/len(df):.1%} of universe")
+                st.metric(
+                    f"{col} — zeros: {n_zero}, NaN: {n_miss}",
+                    f"{(n_zero + n_miss) / len(df):.1%} of universe",
+                )
 
     # ---- Volume / liquidity -----------------------------------------------
     st.divider()
@@ -76,7 +81,11 @@ def render() -> None:
         c1.metric("Median volume", f"{vol.median():,.0f}")
         c2.metric("Below 500k", f"{(vol < 500_000).sum()} ({(vol < 500_000).mean():.1%})")
         c3.metric("Below 100k", f"{(vol < 100_000).sum()}")
-        st.bar_chart(fmt_bin_index(vol.clip(upper=vol.quantile(0.95)).value_counts(bins=30, sort=False).sort_index()))
+        st.bar_chart(
+            fmt_bin_index(
+                vol.clip(upper=vol.quantile(0.95)).value_counts(bins=30, sort=False).sort_index()
+            )
+        )
 
     # ---- Score distributions ----------------------------------------------
     st.divider()

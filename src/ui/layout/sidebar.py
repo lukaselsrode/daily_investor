@@ -1,16 +1,17 @@
 """ui/layout/sidebar.py — Section navigation and sidebar status panel."""
+
 from __future__ import annotations
 
 import streamlit as st
 
 SECTIONS = [
-    ("⚡", "Operations",  "operations"),
-    ("💼", "Portfolio",   "portfolio"),
-    ("🔬", "Research",    "research"),
-    ("✅", "Validation",  "validation"),
-    ("🎰", "0DTE",        "odte"),
-    ("⚙️",  "System",     "system"),
+    ("⚡", "Operations", "operations"),
+    ("💼", "Portfolio", "portfolio"),
+    ("🔬", "Research", "research"),
+    ("✅", "Validation", "validation"),
+    ("⚙️", "System", "system"),
 ]
+
 
 def render_sidebar() -> str:
     """Render sidebar; return selected section key."""
@@ -67,6 +68,7 @@ def _render_status_panel() -> None:
 
 def _render_live_toggle() -> None:
     from ui.utils import ui_config
+
     if "live_enabled" not in st.session_state:
         st.session_state.live_enabled = False
     _ui_cfg = ui_config()

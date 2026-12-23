@@ -47,19 +47,19 @@ _ARCH_KEYS: tuple[str, ...] = (
     "core_default",
 )
 _ARCH_SHORT: dict[str, str] = {
-    "quality_compounder":   "qc",
-    "legacy_turnaround":    "lt",
+    "quality_compounder": "qc",
+    "legacy_turnaround": "lt",
     "speculative_momentum": "sm",
-    "value_recovery":       "vr",
-    "defensive_income":     "di",
-    "core_default":         "cd",
+    "value_recovery": "vr",
+    "defensive_income": "di",
+    "core_default": "cd",
 }
 _ARCH_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (config field name, vector-name suffix, bounds)
     ("harvest_profit_threshold", "harvest", (0.10, 0.80)),
-    ("trim_profit_threshold",    "trim",    (0.05, 0.50)),
-    ("trailing_stop_pct",        "trail",   (-0.25, -0.04)),
-    ("minimum_hold_days",        "hold",    (1.0, 60.0)),
+    ("trim_profit_threshold", "trim", (0.05, 0.50)),
+    ("trailing_stop_pct", "trail", (-0.25, -0.04)),
+    ("minimum_hold_days", "hold", (1.0, 60.0)),
 )
 # Per-archetype policy-switch BOOLEANS. They live in a SEPARATE slot group appended at
 # the very end of the vector (not interleaved into _ARCH_FIELDS) so the existing slot
@@ -68,7 +68,7 @@ _ARCH_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
 # default (the optimizer must never flip a qualitative policy switch on noise).
 _ARCH_BOOL_FIELDS: tuple[tuple[str, str], ...] = (
     ("thesis_exit_requires_confirmation", "confirm"),
-    ("allow_deeper_drawdown",             "deepdd"),
+    ("allow_deeper_drawdown", "deepdd"),
 )
 
 _MIN_TRADES_HARD = 20
@@ -77,52 +77,54 @@ _MIN_TRADES_SOFT_ACTIVE = 60  # tighter bar for active_sleeve_compounding (more 
 
 # Params unconditionally frozen when scope == "active_sleeve_compounding".
 # These control passive/index allocation and must not be tuned by the active optimizer.
-ACTIVE_SLEEVE_FROZEN: frozenset[str] = frozenset({
-    "index_pct",
-    "risk.min_index_pct",
-    "regime.defensive.index_pct_override",
-    "regime.neutral.index_pct_override",
-    "harvest.harvest_to_etfs_pct",
-    "exit_decision.trim_to_etfs_pct",
-})
+ACTIVE_SLEEVE_FROZEN: frozenset[str] = frozenset(
+    {
+        "index_pct",
+        "risk.min_index_pct",
+        "regime.defensive.index_pct_override",
+        "regime.neutral.index_pct_override",
+        "harvest.harvest_to_etfs_pct",
+        "exit_decision.trim_to_etfs_pct",
+    }
+)
 
 PARAM_NAMES: list[str] = [
-    "sw_value",         # 0
-    "sw_quality",       # 1
-    "sw_income",        # 2
-    "sw_momentum",      # 3
-    "index_pct",        # 4
-    "metric_threshold", # 5
+    "sw_value",  # 0
+    "sw_quality",  # 1
+    "sw_income",  # 2
+    "sw_momentum",  # 3
+    "index_pct",  # 4
+    "metric_threshold",  # 5
     "take_profit_pct",  # 6
     "sell_weak_below",  # 7
-    "trailing_stop",    # 8
+    "trailing_stop",  # 8
     "value_pe_weight",  # 9
-    "mom_rs3m",         # 10
-    "mom_rs6m",         # 11
-    "mom_radj",         # 12
-    "mom_trend",        # 13
-    "mom_r1m",          # 14
-    "mom_r5d",          # 15  (new in this consolidation — was implicit in v2)
+    "mom_rs3m",  # 10
+    "mom_rs6m",  # 11
+    "mom_radj",  # 12
+    "mom_trend",  # 13
+    "mom_r1m",  # 14
+    "mom_r5d",  # 15  (new in this consolidation — was implicit in v2)
 ]
 
-    # Score weights (slots 0-3) are SYMMETRIC (0.0, 1.0) — 2026-08-13.
-    #
-    # They were (0.05,0.80)/(0.05,0.60)/(0.00,0.40)/(0.00,0.90): momentum had been widened
-    # 0.40->0.90 for the active_alpha_engine preset and income was never rebalanced, so the
-    # box encoded an unintended prior. Because the simulator normalizes (sw = raw/sum), a
-    # Latin-hypercube draw over that box averaged ~32% momentum vs ~14% income — the search
-    # started momentum-led before seeing any data, and the DE-tuned income-led config of
-    # 2026-06-28 (raw income 0.5747) was not even expressible. Same bug class that silently
-    # reverted sell_weak_below in June: a bound excluding a previously-validated value.
-    #
-    # Symmetric and non-negative is the right shape: only the RATIO matters after
-    # normalization, every ratio is now reachable without cornering, and keeping weights
-    # >= 0 keeps the composite a convex combination of factors that each live in
-    # [-1, 1.5] — which is what makes the absolute thresholds (metric_threshold, the entry
-    # ladder, the sell floors) mean anything. Negative weights would silently rescale all
-    # of them. NOTE: widening the box does NOT imply a better weighting exists — the
-    # 2026-08-13 control run found equal weights tie the incumbent and every tuned
-    # weighting lost (see the equal-weight control gate in staged_tune).
+# Score weights (slots 0-3) are SYMMETRIC (0.0, 1.0) — 2026-08-13.
+#
+# They were (0.05,0.80)/(0.05,0.60)/(0.00,0.40)/(0.00,0.90): momentum had been widened
+# 0.40->0.90 for the active_alpha_engine preset and income was never rebalanced, so the
+# box encoded an unintended prior. Because the simulator normalizes (sw = raw/sum), a
+# Latin-hypercube draw over that box averaged ~32% momentum vs ~14% income — the search
+# started momentum-led before seeing any data, and the DE-tuned income-led config of
+# 2026-06-28 (raw income 0.5747) was not even expressible. Same bug class that silently
+# reverted sell_weak_below in June: a bound excluding a previously-validated value.
+#
+# Symmetric and non-negative is the right shape: only the RATIO matters after
+# normalization, every ratio is now reachable without cornering, and keeping weights
+# >= 0 keeps the composite a convex combination of factors that each live in
+# [-1, 1.5] — which is what makes the absolute thresholds (metric_threshold, the entry
+# ladder, the sell floors) mean anything. Negative weights would silently rescale all
+# of them. NOTE: widening the box does NOT imply a better weighting exists — the
+# 2026-08-13 control run found equal weights tie the incumbent and every tuned
+# weighting lost (see the equal-weight control gate in staged_tune).
 BOUNDS: list[tuple[float, float]] = [
     (0.00, 1.00),  # 0 sw_value
     (0.00, 1.00),  # 1 sw_quality
@@ -130,14 +132,14 @@ BOUNDS: list[tuple[float, float]] = [
     (0.00, 1.00),  # 3 sw_momentum
     (RISK_LIMITS["min_index_pct"], 0.95),  # 4 index_pct
     (0.30, 1.50),  # 5 metric_threshold (upper bound = scoring clamp_high 1.5: composite
-                   #   scores cannot exceed it, so the old 3.00 ceiling let the tuner
-                   #   park the threshold in unreachable territory — live max ~0.86)
+    #   scores cannot exceed it, so the old 3.00 ceiling let the tuner
+    #   park the threshold in unreachable territory — live max ~0.86)
     (0.15, 1.00),  # 6 take_profit_pct
-    (-0.45, 0.90), # 7 sell_weak_below (lower bound extended below 0: the validated live value
-                   #   is -0.18 — 2026-06 regime-robust exit-ladder DE tune, "stop selling
-                   #   winners". The old (0.10, 0.90) floor silently dragged it back to +0.10
-                   #   on every re-tune, reverting that finding.)
-    (-0.45, -0.05),# 8 trailing_stop (widened to -0.45 to allow ride-winners regime)
+    (-0.45, 0.90),  # 7 sell_weak_below (lower bound extended below 0: the validated live value
+    #   is -0.18 — 2026-06 regime-robust exit-ladder DE tune, "stop selling
+    #   winners". The old (0.10, 0.90) floor silently dragged it back to +0.10
+    #   on every re-tune, reverting that finding.)
+    (-0.45, -0.05),  # 8 trailing_stop (widened to -0.45 to allow ride-winners regime)
     (0.30, 0.90),  # 9 value_pe_weight
     (0.00, 0.60),  # 10 mom_rs3m
     (0.00, 0.60),  # 11 mom_rs6m
@@ -148,22 +150,22 @@ BOUNDS: list[tuple[float, float]] = [
 ]
 
 _CONFIG_PATH_TO_PARAM_IDX: dict[str, int] = {
-    "score_weights.value":                       0,
-    "score_weights.quality":                     1,
-    "score_weights.income":                      2,
-    "score_weights.momentum":                    3,
-    "index_pct":                                 4,
-    "metric_threshold":                          5,
-    "sell_rules.take_profit_pct":                6,
-    "sell_rules.sell_weak_value_below":          7,
-    "sell_rules.trailing_stop_pct":              8,
-    "scoring.factors.value.pe_weight":           9,
-    "scoring.momentum_inputs.weights.rs_3m":           10,
-    "scoring.momentum_inputs.weights.rs_6m":           11,
-    "scoring.momentum_inputs.weights.risk_adj_3m":     12,
+    "score_weights.value": 0,
+    "score_weights.quality": 1,
+    "score_weights.income": 2,
+    "score_weights.momentum": 3,
+    "index_pct": 4,
+    "metric_threshold": 5,
+    "sell_rules.take_profit_pct": 6,
+    "sell_rules.sell_weak_value_below": 7,
+    "sell_rules.trailing_stop_pct": 8,
+    "scoring.factors.value.pe_weight": 9,
+    "scoring.momentum_inputs.weights.rs_3m": 10,
+    "scoring.momentum_inputs.weights.rs_6m": 11,
+    "scoring.momentum_inputs.weights.risk_adj_3m": 12,
     "scoring.momentum_inputs.weights.trend_structure": 13,
-    "scoring.momentum_inputs.weights.return_1m":       14,
-    "scoring.momentum_inputs.weights.return_5d":       15,
+    "scoring.momentum_inputs.weights.return_1m": 14,
+    "scoring.momentum_inputs.weights.return_5d": 15,
 }
 
 # ── Append archetype lifecycle slots 16-39 (24 entries) ────────────────────
@@ -172,7 +174,7 @@ for _ai, _alabel in enumerate(_ARCH_KEYS):
     _short = _ARCH_SHORT[_alabel]
     for _fi, (_field, _suffix, _bnd) in enumerate(_ARCH_FIELDS):
         _name = f"arch_{_short}_{_suffix}"
-        _idx  = _ARCH_SLOT_OFFSET + _ai * len(_ARCH_FIELDS) + _fi
+        _idx = _ARCH_SLOT_OFFSET + _ai * len(_ARCH_FIELDS) + _fi
         PARAM_NAMES.append(_name)
         BOUNDS.append(_bnd)
         _CONFIG_PATH_TO_PARAM_IDX[f"archetype_management.{_alabel}.{_field}"] = _idx
@@ -183,8 +185,8 @@ for _ai, _alabel in enumerate(_ARCH_KEYS):
 _CS_FILTER_SLOT_OFFSET = len(PARAM_NAMES)  # 40
 _CS_FILTER_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path under app.candidate_selection.*, bounds)
-    ("cs_top_percentile",     "top_percentile",     (0.05, 0.50)),
-    ("cs_min_quality_score",  "min_quality_score",  (0.00, 0.70)),
+    ("cs_top_percentile", "top_percentile", (0.05, 0.50)),
+    ("cs_min_quality_score", "min_quality_score", (0.00, 0.70)),
     ("cs_min_momentum_score", "min_momentum_score", (-0.30, 0.40)),
 )
 for _i, (_name, _cs_field, _bnd) in enumerate(_CS_FILTER_FIELDS):
@@ -199,9 +201,9 @@ for _i, (_name, _cs_field, _bnd) in enumerate(_CS_FILTER_FIELDS):
 # size. Frozen by default; the `active_position_sizing` preset unfreezes them.
 _PS_SLOT_OFFSET = len(PARAM_NAMES)  # 43
 _PS_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
-    ("ps_max_single_position_pct", "risk.max_single_position_pct",       (0.03, 0.20)),
-    ("ps_max_buys_per_rebalance",  "risk.max_buys_per_rebalance",        (3.0, 15.0)),
-    ("ps_max_candidates",          "candidate_selection.max_candidates", (5.0, 50.0)),
+    ("ps_max_single_position_pct", "risk.max_single_position_pct", (0.03, 0.20)),
+    ("ps_max_buys_per_rebalance", "risk.max_buys_per_rebalance", (3.0, 15.0)),
+    ("ps_max_candidates", "candidate_selection.max_candidates", (5.0, 50.0)),
 )
 for _i, (_name, _path, _bnd) in enumerate(_PS_FIELDS):
     PARAM_NAMES.append(_name)
@@ -271,10 +273,14 @@ _EXIT_FLOOR_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # exit ladder to have a non-empty forced-exit zone — so its range extends below
     # slot 7's floor. The old (0.05, 0.40) could never satisfy the ladder once
     # sell_weak went negative.
-    ("ef_hard_exit_score_below",          "exit_decision.hard_exit_score_below",          (-0.60, 0.40)),
-    ("ef_positive_momentum_review_floor", "exit_decision.positive_momentum_review_floor", (0.00, 0.30)),
-    ("ef_strong_quality_review_floor",    "exit_decision.strong_quality_review_floor",    (0.40, 0.90)),
-    ("ef_thesis_intact_review_floor",     "exit_decision.thesis_intact_review_floor",     (0.40, 0.80)),
+    ("ef_hard_exit_score_below", "exit_decision.hard_exit_score_below", (-0.60, 0.40)),
+    (
+        "ef_positive_momentum_review_floor",
+        "exit_decision.positive_momentum_review_floor",
+        (0.00, 0.30),
+    ),
+    ("ef_strong_quality_review_floor", "exit_decision.strong_quality_review_floor", (0.40, 0.90)),
+    ("ef_thesis_intact_review_floor", "exit_decision.thesis_intact_review_floor", (0.40, 0.80)),
 )
 for _i, (_name, _path, _bnd) in enumerate(_EXIT_FLOOR_FIELDS):
     PARAM_NAMES.append(_name)
@@ -302,10 +308,7 @@ def exit_floors_cfg_from_params(params) -> dict:
 def _exit_floor_default_frozen_indices() -> set[int]:
     """Exit-floor slots default to frozen — unfrozen only via active_exit_floors."""
     _paths = {p for _, p, _ in _EXIT_FLOOR_FIELDS}
-    return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path in _paths
-    }
+    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
 
 
 # ── Append opportunity-cost ("max hold without progress") slots 54-56 ──────
@@ -316,9 +319,13 @@ def _exit_floor_default_frozen_indices() -> set[int]:
 _OC_SLOT_OFFSET = len(PARAM_NAMES)
 _OC_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
-    ("oc_stall_max_days",          "exit_decision.opportunity_cost.stall_max_days",          (30.0, 252.0)),
-    ("oc_reclaim_band",            "exit_decision.opportunity_cost.reclaim_band",            (0.00, 0.10)),
-    ("oc_progress_momentum_floor", "exit_decision.opportunity_cost.progress_momentum_floor", (-0.10, 0.40)),
+    ("oc_stall_max_days", "exit_decision.opportunity_cost.stall_max_days", (30.0, 252.0)),
+    ("oc_reclaim_band", "exit_decision.opportunity_cost.reclaim_band", (0.00, 0.10)),
+    (
+        "oc_progress_momentum_floor",
+        "exit_decision.opportunity_cost.progress_momentum_floor",
+        (-0.10, 0.40),
+    ),
 )
 for _i, (_name, _path, _bnd) in enumerate(_OC_FIELDS):
     PARAM_NAMES.append(_name)
@@ -340,17 +347,16 @@ def opportunity_cost_cfg_from_params(params) -> dict:
         _idx = _OC_SLOT_OFFSET + _i
         if _idx < len(params):
             _field = _path.split(".")[-1]
-            out[_field] = round(float(params[_idx])) if _field == "stall_max_days" else float(params[_idx])
+            out[_field] = (
+                round(float(params[_idx])) if _field == "stall_max_days" else float(params[_idx])
+            )
     return out
 
 
 def _opportunity_cost_default_frozen_indices() -> set[int]:
     """Opportunity-cost slots default to frozen — unfrozen only via active_opportunity_cost."""
     _paths = {p for _, p, _ in _OC_FIELDS}
-    return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path in _paths
-    }
+    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
 
 
 # ── Append rebalance-cadence / cooldown slots 57-59 ────────────────────────
@@ -361,8 +367,8 @@ def _opportunity_cost_default_frozen_indices() -> set[int]:
 _REBAL_SLOT_OFFSET = len(PARAM_NAMES)
 _REBAL_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
-    ("rb_rebalance_frequency_days",    "backtest.rebalance_frequency_days",    (1.0, 21.0)),
-    ("rb_cooldown_days_after_sell",    "backtest.cooldown_days_after_sell",    (0.0, 15.0)),
+    ("rb_rebalance_frequency_days", "backtest.rebalance_frequency_days", (1.0, 21.0)),
+    ("rb_cooldown_days_after_sell", "backtest.cooldown_days_after_sell", (0.0, 15.0)),
     ("rb_cooldown_days_after_stopout", "backtest.cooldown_days_after_stopout", (0.0, 30.0)),
 )
 for _i, (_name, _path, _bnd) in enumerate(_REBAL_FIELDS):
@@ -393,10 +399,7 @@ def rebalance_cfg_from_params(params) -> dict:
 def _rebalance_default_frozen_indices() -> set[int]:
     """Rebalance/cooldown slots default to frozen — unfrozen only via active_rebalance_cooldown."""
     _paths = {p for _, p, _ in _REBAL_FIELDS}
-    return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path in _paths
-    }
+    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
 
 
 # ── Append per-archetype policy-switch BOOLEAN slots (a single group at the very END
@@ -427,14 +430,14 @@ for _ai, _alabel in enumerate(_ARCH_KEYS):
 _CT_SLOT_OFFSET = len(PARAM_NAMES)
 _CT_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
-    ("ct_dip_sensitivity",   "contribution_timing.multiplier.dip_sensitivity",     (0.0, 3.0)),
-    ("ct_neutral_dip_score", "contribution_timing.multiplier.neutral_dip_score",   (0.1, 0.7)),
-    ("ct_min_multiplier",    "contribution_timing.multiplier.min_multiplier",      (0.25, 1.0)),
-    ("ct_max_multiplier",    "contribution_timing.multiplier.max_multiplier",      (1.0, 3.0)),
-    ("ct_w_return_1w",       "contribution_timing.dip_signal.weights.return_1w",   (0.0, 1.0)),
-    ("ct_w_return_1m",       "contribution_timing.dip_signal.weights.return_1m",   (0.0, 1.0)),
-    ("ct_w_drawdown_20d",    "contribution_timing.dip_signal.weights.drawdown_20d", (0.0, 1.0)),
-    ("ct_w_drawdown_60d",    "contribution_timing.dip_signal.weights.drawdown_60d", (0.0, 1.0)),
+    ("ct_dip_sensitivity", "contribution_timing.multiplier.dip_sensitivity", (0.0, 3.0)),
+    ("ct_neutral_dip_score", "contribution_timing.multiplier.neutral_dip_score", (0.1, 0.7)),
+    ("ct_min_multiplier", "contribution_timing.multiplier.min_multiplier", (0.25, 1.0)),
+    ("ct_max_multiplier", "contribution_timing.multiplier.max_multiplier", (1.0, 3.0)),
+    ("ct_w_return_1w", "contribution_timing.dip_signal.weights.return_1w", (0.0, 1.0)),
+    ("ct_w_return_1m", "contribution_timing.dip_signal.weights.return_1m", (0.0, 1.0)),
+    ("ct_w_drawdown_20d", "contribution_timing.dip_signal.weights.drawdown_20d", (0.0, 1.0)),
+    ("ct_w_drawdown_60d", "contribution_timing.dip_signal.weights.drawdown_60d", (0.0, 1.0)),
 )
 for _i, (_name, _path, _bnd) in enumerate(_CT_FIELDS):
     PARAM_NAMES.append(_name)
@@ -460,7 +463,11 @@ def contribution_timing_cfg_from_params(params) -> dict:
         out[_group][_field] = float(params[_idx])
     # Degenerate tuned mapping guard: min must stay below max.
     _m = out["multiplier"]
-    if "min_multiplier" in _m and "max_multiplier" in _m and _m["min_multiplier"] > _m["max_multiplier"]:
+    if (
+        "min_multiplier" in _m
+        and "max_multiplier" in _m
+        and _m["min_multiplier"] > _m["max_multiplier"]
+    ):
         _m["min_multiplier"], _m["max_multiplier"] = _m["max_multiplier"], _m["min_multiplier"]
     return out
 
@@ -468,10 +475,7 @@ def contribution_timing_cfg_from_params(params) -> dict:
 def _contribution_timing_default_frozen_indices() -> set[int]:
     """Contribution-timing slots default to frozen — unfrozen only via the contribution_timing preset."""
     _paths = {p for _, p, _ in _CT_FIELDS}
-    return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path in _paths
-    }
+    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
 
 
 # ── ETF/core sleeve allocation slots (regime × bucket weights) ─────────────────
@@ -483,12 +487,22 @@ def _contribution_timing_default_frozen_indices() -> set[int]:
 # seed perturbation starts inside the constraint set (min_core_market 0.40, caps).
 _ETF_REGIMES: tuple[str, ...] = ("bullish", "neutral", "defensive")
 _ETF_BUCKETS: tuple[str, ...] = (
-    "core_market", "growth", "semis", "dividend_defensive",
-    "international", "real_estate", "small_cap",
+    "core_market",
+    "growth",
+    "semis",
+    "dividend_defensive",
+    "international",
+    "real_estate",
+    "small_cap",
 )
 _ETF_BUCKET_DEFAULT: dict[str, float] = {
-    "core_market": 0.40, "growth": 0.10, "semis": 0.10, "dividend_defensive": 0.10,
-    "international": 0.10, "real_estate": 0.10, "small_cap": 0.10,
+    "core_market": 0.40,
+    "growth": 0.10,
+    "semis": 0.10,
+    "dividend_defensive": 0.10,
+    "international": 0.10,
+    "real_estate": 0.10,
+    "small_cap": 0.10,
 }
 
 _ETF_ENABLED_SLOT = len(PARAM_NAMES)
@@ -534,6 +548,7 @@ def etf_alloc_params_from_params(params) -> dict | None:
     if params is None or len(params) <= _ETF_ENABLED_SLOT:
         return None
     from util import ETF_ALLOCATION_PARAMS as _BASE
+
     regime_weights: dict[str, dict[str, float]] = {r: {} for r in _ETF_REGIMES}
     for _ri, _r in enumerate(_ETF_REGIMES):
         for _bi, _b in enumerate(_ETF_BUCKETS):
@@ -553,7 +568,8 @@ def _etf_alloc_default_frozen_indices() -> set[int]:
     AND only ever active under scope == 'etf_allocation'."""
     out = {_ETF_ENABLED_SLOT}
     out |= {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
+        _idx
+        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
         if _path.startswith("etf_allocation.regime_weights.")
     }
     return out
@@ -562,7 +578,8 @@ def _etf_alloc_default_frozen_indices() -> set[int]:
 def _etf_weight_slot_indices() -> set[int]:
     """The 21 regime×bucket weight slots (NOT the enabled flag)."""
     return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
+        _idx
+        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
         if _path.startswith("etf_allocation.regime_weights.")
     }
 
@@ -588,16 +605,14 @@ def position_sizing_cfg_from_params(params) -> dict:
 def _position_sizing_default_frozen_indices() -> set[int]:
     """Sizing slots default to frozen — unfrozen only via active_position_sizing."""
     _ps_paths = {p for _, p, _ in _PS_FIELDS}
-    return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path in _ps_paths
-    }
+    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _ps_paths}
 
 
 def _candidate_filter_default_frozen_indices() -> set[int]:
     """All candidate-filter slots default to frozen — unfrozen only via active_candidate_filters preset."""
     return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
+        _idx
+        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
         if _path.startswith("candidate_selection.")
     }
 
@@ -642,7 +657,9 @@ def archetype_cfg_from_params(params) -> dict:
     return cfg
 
 
-def _effective_bounds(scope: str = "overall_strategy", preset: str | None = None) -> list[tuple[float, float]]:
+def _effective_bounds(
+    scope: str = "overall_strategy", preset: str | None = None
+) -> list[tuple[float, float]]:
     bounds = list(BOUNDS)
     for path, rng in TUNING_PARAMS.get("parameter_bounds", {}).items():
         idx = _CONFIG_PATH_TO_PARAM_IDX.get(path)
@@ -659,7 +676,8 @@ def _effective_bounds(scope: str = "overall_strategy", preset: str | None = None
 def _archetype_default_frozen_indices() -> set[int]:
     """All archetype lifecycle slots default to frozen — they unfreeze only via an archetype preset."""
     return {
-        _idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
+        _idx
+        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
         if _path.startswith("archetype_management.")
     }
 
@@ -668,8 +686,12 @@ def _regime_tilt_default_frozen_indices() -> set[int]:
     """Regime tilt + mean-reversion + low-vol + residual-momentum blend slots default
     to frozen — unfrozen via presets."""
     out: set[int] = set()
-    for path in ("regime.bullish.momentum_tilt", "regime.defensive.mean_reversion_blend",
-                 "scoring.quality_low_vol_blend", "scoring.momentum_residual_blend"):
+    for path in (
+        "regime.bullish.momentum_tilt",
+        "regime.defensive.mean_reversion_blend",
+        "scoring.quality_low_vol_blend",
+        "scoring.momentum_residual_blend",
+    ):
         idx = _CONFIG_PATH_TO_PARAM_IDX.get(path)
         if idx is not None:
             out.add(idx)
@@ -710,6 +732,7 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
     frozen |= _scoring_addon_default_frozen_indices()
     if preset is not None:
         from .presets import apply_preset_to_frozen
+
         frozen = apply_preset_to_frozen(frozen, preset)
         # Operator freezes win over preset unfreezes — see config_frozen above.
         frozen |= config_frozen
@@ -724,7 +747,7 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         # may be active. Freeze every other slot — provably leaving all active-stock
         # parameters (and the enabled flag) untouched, regardless of preset.
         _etf_weights = _etf_weight_slot_indices()
-        frozen |= (set(range(len(PARAM_NAMES))) - _etf_weights)
+        frozen |= set(range(len(PARAM_NAMES))) - _etf_weights
     return [i for i in range(len(PARAM_NAMES)) if i not in frozen]
 
 
@@ -739,15 +762,18 @@ def _current_params() -> np.ndarray:
     sw = SCORE_WEIGHTS
     mi_w = SCORING_PARAMS["momentum_inputs"]["weights"]
     mom_sub = [
-        mi_w.get("rs_3m",           0.25),
-        mi_w.get("rs_6m",           0.25),
-        mi_w.get("risk_adj_3m",     0.20),
+        mi_w.get("rs_3m", 0.25),
+        mi_w.get("rs_6m", 0.25),
+        mi_w.get("risk_adj_3m", 0.20),
         mi_w.get("trend_structure", 0.15),
-        mi_w.get("return_1m",       0.10),
-        mi_w.get("return_5d",       0.05),
+        mi_w.get("return_1m", 0.10),
+        mi_w.get("return_5d", 0.05),
     ]
     base = [
-        sw["value"], sw["quality"], sw["income"], sw["momentum"],
+        sw["value"],
+        sw["quality"],
+        sw["income"],
+        sw["momentum"],
         INDEX_PCT,
         METRIC_THRESHOLD,
         SELL_RULES["take_profit_pct"],
@@ -786,9 +812,7 @@ def _current_params() -> np.ndarray:
     # Regime-tilt slot 46 — read from live REGIME_PARAMS; default 0.0 (off).
     _tilt_default = 0.0
     try:
-        _tilt_default = float(
-            (REGIME_PARAMS or {}).get("bullish", {}).get("momentum_tilt", 0.0)
-        )
+        _tilt_default = float((REGIME_PARAMS or {}).get("bullish", {}).get("momentum_tilt", 0.0))
     except (TypeError, ValueError, AttributeError):
         _tilt_default = 0.0
     regime_tail: list[float] = [_tilt_default]
@@ -849,7 +873,9 @@ def _current_params() -> np.ndarray:
             arch_bool_tail.append(1.0 if bool(entry.get(_bfield, False)) else 0.0)
     # Contribution-timing slots — read from CONTRIBUTION_TIMING_PARAMS subtrees.
     _ct_mult = (CONTRIBUTION_TIMING_PARAMS or {}).get("multiplier", {}) or {}
-    _ct_wts  = ((CONTRIBUTION_TIMING_PARAMS or {}).get("dip_signal", {}) or {}).get("weights", {}) or {}
+    _ct_wts = ((CONTRIBUTION_TIMING_PARAMS or {}).get("dip_signal", {}) or {}).get(
+        "weights", {}
+    ) or {}
     ct_tail: list[float] = []
     for _name, _path, _bnd in _CT_FIELDS:
         _field = _path.split(".")[-1]
@@ -869,12 +895,22 @@ def _current_params() -> np.ndarray:
     addon_tail: list[float] = [
         float(mi_w.get("rel_volume", 0.0)),
         float(
-            ((SCORING_PARAMS or {}).get("factors", {}).get("value", {}) or {})
-            .get("benchmark_blend", 0.0)
+            ((SCORING_PARAMS or {}).get("factors", {}).get("value", {}) or {}).get(
+                "benchmark_blend", 0.0
+            )
         ),
     ]
     return np.array(
-        base + arch_tail + cs_tail + ps_tail + regime_tail
-        + ef_tail + oc_tail + rb_tail + arch_bool_tail + ct_tail + etf_tail
+        base
+        + arch_tail
+        + cs_tail
+        + ps_tail
+        + regime_tail
+        + ef_tail
+        + oc_tail
+        + rb_tail
+        + arch_bool_tail
+        + ct_tail
+        + etf_tail
         + addon_tail
     )

@@ -22,11 +22,11 @@ import streamlit as st
 # ---------------------------------------------------------------------------
 
 _BADGE_STYLE: dict[str, tuple[str, str]] = {
-    "SAFE EXIT":     ("#27ae60", "✓ SAFE EXIT"),
-    "RISKY EXIT":    ("#e67e22", "⚠ RISKY EXIT"),
+    "SAFE EXIT": ("#27ae60", "✓ SAFE EXIT"),
+    "RISKY EXIT": ("#e67e22", "⚠ RISKY EXIT"),
     "REVIEW NEEDED": ("#8e44ad", "🔎 REVIEW NEEDED"),
-    "TRIM":          ("#e67e22", "🔶 TRIM"),
-    "HARVEST":       ("#1abc9c", "💰 HARVEST"),
+    "TRIM": ("#e67e22", "🔶 TRIM"),
+    "HARVEST": ("#1abc9c", "💰 HARVEST"),
 }
 
 
@@ -59,9 +59,9 @@ def _mini_bar(label: str, value: float, low_good: bool = False) -> None:
         f'<div style="margin:4px 0;">'
         f'<div style="font-size:11px;color:#7f8c8d;">{label}</div>'
         f'<div style="background:#ecf0f1;border-radius:6px;height:8px;">'
-        f'<div style="background:{color};border-radius:6px;height:8px;width:{clamped*100:.0f}%;"></div></div>'
+        f'<div style="background:{color};border-radius:6px;height:8px;width:{clamped * 100:.0f}%;"></div></div>'
         f'<div style="font-size:11px;text-align:right;color:{color};font-weight:600;">{clamped:.0%}</div>'
-        f'</div>',
+        f"</div>",
         unsafe_allow_html=True,
     )
 
@@ -69,6 +69,7 @@ def _mini_bar(label: str, value: float, low_good: bool = False) -> None:
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render_decision_diagnostics(
     decision_output,
@@ -86,19 +87,19 @@ def render_decision_diagnostics(
         st.caption("No decision diagnostics available.")
         return
 
-    action   = getattr(decision_output, "action",   "—")
-    conf     = getattr(decision_output, "confidence", "—")
-    pep      = getattr(decision_output, "premature_exit_probability", None)
-    tis      = getattr(decision_output, "thesis_intact_score", None)
-    sdv      = getattr(decision_output, "signal_deterioration_velocity", None)
-    rdec     = getattr(decision_output, "rank_decay", None)
-    badges   = getattr(decision_output, "badges", [])
-    adj      = getattr(decision_output, "adjustment_applied", False)
-    adj_rsn  = getattr(decision_output, "adjustment_reason", "")
+    action = getattr(decision_output, "action", "—")
+    conf = getattr(decision_output, "confidence", "—")
+    pep = getattr(decision_output, "premature_exit_probability", None)
+    tis = getattr(decision_output, "thesis_intact_score", None)
+    sdv = getattr(decision_output, "signal_deterioration_velocity", None)
+    rdec = getattr(decision_output, "rank_decay", None)
+    badges = getattr(decision_output, "badges", [])
+    adj = getattr(decision_output, "adjustment_applied", False)
+    adj_rsn = getattr(decision_output, "adjustment_reason", "")
     raw_trig = getattr(decision_output, "raw_sell_trigger", "")
-    is_hard  = getattr(decision_output, "is_hard_exit", False)
-    is_rev   = getattr(decision_output, "is_review", False)
-    is_th    = getattr(decision_output, "is_trim_harvest", False)
+    is_hard = getattr(decision_output, "is_hard_exit", False)
+    is_rev = getattr(decision_output, "is_review", False)
+    is_th = getattr(decision_output, "is_trim_harvest", False)
     diag_sum = getattr(decision_output, "diagnostic_summary", "")
 
     # ── Required output: raw trigger + final decision + flags ─────────────────
@@ -114,21 +115,25 @@ def render_decision_diagnostics(
 
     # Final decision line
     state_color = {
-        "EXIT": "#e74c3c", "REVIEW": "#9b59b6", "TRIM": "#e67e22",
-        "HARVEST": "#1abc9c", "WATCH": "#f39c12", "HOLD": "#3498db",
+        "EXIT": "#e74c3c",
+        "REVIEW": "#9b59b6",
+        "TRIM": "#e67e22",
+        "HARVEST": "#1abc9c",
+        "WATCH": "#f39c12",
+        "HOLD": "#3498db",
     }.get(action, "#7f8c8d")
     st.markdown(
         f'<div style="font-size:13px;margin:4px 0;">Final decision: '
         f'<strong style="color:{state_color};">{action}</strong>'
-        f'{"  →  adjusted from raw EXIT" if adj else ""}</div>',
+        f"{'  →  adjusted from raw EXIT' if adj else ''}</div>",
         unsafe_allow_html=True,
     )
 
     # Flags row
     flags_html = (
-        _flag_pill("HARD EXIT",    is_hard, "#e74c3c") +
-        _flag_pill("REVIEW",       is_rev,  "#9b59b6") +
-        _flag_pill("TRIM/HARVEST", is_th,   "#1abc9c")
+        _flag_pill("HARD EXIT", is_hard, "#e74c3c")
+        + _flag_pill("REVIEW", is_rev, "#9b59b6")
+        + _flag_pill("TRIM/HARVEST", is_th, "#1abc9c")
     )
     st.markdown(f'<div style="margin:6px 0;">{flags_html}</div>', unsafe_allow_html=True)
 
@@ -163,7 +168,7 @@ def render_decision_diagnostics(
     with c4:
         if sdv is not None:
             color = "#e74c3c" if sdv < -0.003 else ("#f39c12" if sdv < 0 else "#27ae60")
-            sign  = "+" if sdv > 0 else ""
+            sign = "+" if sdv > 0 else ""
             st.markdown(
                 f'<div style="font-size:11px;color:#7f8c8d;">Signal Deterioration Velocity</div>'
                 f'<div style="font-size:13px;font-weight:600;color:{color};">{sign}{sdv:.5f} / day</div>',
@@ -174,7 +179,7 @@ def render_decision_diagnostics(
     with c5:
         if rdec is not None:
             color = "#e74c3c" if rdec > 0.20 else ("#f39c12" if rdec > 0.05 else "#27ae60")
-            sign  = "+" if rdec > 0 else ""
+            sign = "+" if rdec > 0 else ""
             st.markdown(
                 f'<div style="font-size:11px;color:#7f8c8d;">Rank Decay (since buy)</div>'
                 f'<div style="font-size:13px;font-weight:600;color:{color};">{sign}{rdec:.1%}</div>',

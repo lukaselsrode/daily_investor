@@ -13,6 +13,7 @@ and never breaks the data pipeline. Manual overrides always win (those symbols a
 skipped). Applied entirely BEFORE scoring, so a verdict flows into the PE/PB
 benchmark, peer ranking, concentration, and persistence — like a manual override.
 """
+
 from __future__ import annotations
 
 import json
@@ -35,6 +36,7 @@ ADJUDICATIONS_PATH = os.path.join(DATA_DIRECTORY, "classification_adjudications.
 # ---------------------------------------------------------------------------
 # Verdict cache (persisted, keyed by the exact disagreement inputs)
 # ---------------------------------------------------------------------------
+
 
 def _verdict_key(symbol: str, rh_sector: str, fmp_sector: str) -> str:
     return f"{symbol}|{rh_sector}|{fmp_sector}"
@@ -61,8 +63,10 @@ def _save_verdicts(verdicts: dict) -> None:
 # Material-disagreement detection (sector-level PE swing)
 # ---------------------------------------------------------------------------
 
-def _detect_material(symbol: str, rh_sector: str, rh_industry: str,
-                     profile: dict, swing_threshold: float) -> dict | None:
+
+def _detect_material(
+    symbol: str, rh_sector: str, rh_industry: str, profile: dict, swing_threshold: float
+) -> dict | None:
     """Return a disagreement record if FMP's mapped sector differs from Robinhood's
     AND the benchmark PE swings by more than swing_threshold, else None."""
     # Pooled vehicles (ETFs/funds) are excluded from active stock scoring and their
@@ -89,9 +93,15 @@ def _detect_material(symbol: str, rh_sector: str, rh_industry: str,
 
     return {
         "symbol": symbol,
-        "rh_sector": rh_sector, "rh_industry": rh_industry, "rh_key": rh_key,
-        "fmp_sector": fmp_sector, "fmp_industry": fmp_industry, "fmp_key": fmp_key,
-        "rh_pe": rh_pe, "fmp_pe": fmp_pe, "swing": round(swing, 3),
+        "rh_sector": rh_sector,
+        "rh_industry": rh_industry,
+        "rh_key": rh_key,
+        "fmp_sector": fmp_sector,
+        "fmp_industry": fmp_industry,
+        "fmp_key": fmp_key,
+        "rh_pe": rh_pe,
+        "fmp_pe": fmp_pe,
+        "swing": round(swing, 3),
         "company_name": str(profile.get("companyName") or symbol),
         "description": str(profile.get("description") or "")[:1500],
     }
@@ -101,6 +111,7 @@ def _detect_material(symbol: str, rh_sector: str, rh_industry: str,
 # LLM adjudication
 # ---------------------------------------------------------------------------
 
+
 def _adjudicate(disc: dict, model: str) -> dict | None:
     """Ask Claude which of the two candidate sectors best fits the business.
     Returns {"choice": "rh"|"fmp", "applied_sector": <key>, "reasoning": str} or None."""
@@ -109,6 +120,7 @@ def _adjudicate(disc: dict, model: str) -> dict | None:
         return None
     try:
         import anthropic
+
         client = anthropic.Anthropic()
         prompt = (
             "You are classifying a public company into ONE sector for valuation "
@@ -122,17 +134,17 @@ def _adjudicate(disc: dict, model: str) -> dict | None:
             '{"choice": "A" or "B", "reasoning": "<one sentence>"}'
         )
         resp = client.messages.create(
-            model=model, max_tokens=1024,
+            model=model,
+            max_tokens=1024,
             messages=[{"role": "user", "content": prompt}],
         )
         text = "".join(
-            getattr(b, "text", "") for b in resp.content
-            if getattr(b, "type", "") == "text"
+            getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text"
         )
         start, end = text.find("{"), text.rfind("}")
         if start < 0 or end <= start:
             return None
-        parsed = json.loads(text[start:end + 1])
+        parsed = json.loads(text[start : end + 1])
         choice = str(parsed.get("choice", "")).strip().upper()
         if choice not in ("A", "B"):
             return None
@@ -154,6 +166,7 @@ def _adjudicate(disc: dict, model: str) -> dict | None:
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
+
 
 def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
     """Cross-validate sector classification against FMP for borderline cases and
@@ -195,7 +208,11 @@ def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
 
         checked += 1
         disc = _detect_material(
-            symbol, rh_sector, str(data.get("industry") or ""), profile, swing_threshold,
+            symbol,
+            rh_sector,
+            str(data.get("industry") or ""),
+            profile,
+            swing_threshold,
         )
         if not disc:
             continue
@@ -207,10 +224,22 @@ def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
             verdict = _adjudicate(disc, model)
             if verdict is None:
                 continue
-            verdict = {**verdict, **{k: disc[k] for k in (
-                "rh_sector", "rh_industry", "fmp_sector", "fmp_industry",
-                "rh_key", "fmp_key", "swing", "company_name",
-            )}}
+            verdict = {
+                **verdict,
+                **{
+                    k: disc[k]
+                    for k in (
+                        "rh_sector",
+                        "rh_industry",
+                        "fmp_sector",
+                        "fmp_industry",
+                        "rh_key",
+                        "fmp_key",
+                        "swing",
+                        "company_name",
+                    )
+                },
+            }
             verdicts[vkey] = verdict
             _save_verdicts(verdicts)
 
@@ -218,8 +247,13 @@ def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
         if applied_sector and applied_sector != rh_sector:
             logger.info(
                 "Cross-val reclassify: %s '%s' → '%s' (FMP '%s', PE %.0f→%.0f, swing %.0f%%): %s",
-                symbol, rh_sector, applied_sector, disc["fmp_sector"],
-                disc["rh_pe"], disc["fmp_pe"], disc["swing"] * 100,
+                symbol,
+                rh_sector,
+                applied_sector,
+                disc["fmp_sector"],
+                disc["rh_pe"],
+                disc["fmp_pe"],
+                disc["swing"] * 100,
                 verdict.get("reasoning", ""),
             )
             data["sector"] = applied_sector
@@ -229,7 +263,10 @@ def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
         logger.info(
             "Cross-validation: checked %d profiles, %d material disagreements, "
             "%d reclassified (%d new FMP fetches this run).",
-            checked, flagged, applied, fetched,
+            checked,
+            flagged,
+            applied,
+            fetched,
         )
     return {"checked": checked, "flagged": flagged, "applied": applied}
 
@@ -237,6 +274,7 @@ def cross_validate(fundamentals: dict[str, dict], *, allow_fetch: bool) -> dict:
 def _resolved_sentiment_model() -> str:
     try:
         from data.sentiment import _resolve_model
+
         return _resolve_model()
     except Exception:
         return "claude-opus-4-8"

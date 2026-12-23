@@ -14,6 +14,7 @@ from backtesting.types import SimResult
 @dataclass
 class TuneResult:
     """Output of ParameterTuner.tune() — single-objective run."""
+
     params: np.ndarray
     sim: SimResult
     objective: str
@@ -38,6 +39,7 @@ class TuneResult:
 @dataclass
 class AutoTuneResult:
     """Output of ParameterTuner.auto_tune() — dual-objective averaged run."""
+
     avg_params: np.ndarray
     sharpe_params: np.ndarray
     calmar_params: np.ndarray
@@ -54,6 +56,7 @@ class AutoTuneResult:
     def param_spread(self) -> dict[str, float]:
         """Per-parameter absolute difference between Sharpe and Calmar optimized values."""
         from tuning.constants import PARAM_NAMES
+
         n = min(len(self.sharpe_params), len(self.calmar_params), len(PARAM_NAMES))
         return {
             PARAM_NAMES[i]: abs(float(self.sharpe_params[i]) - float(self.calmar_params[i]))
@@ -66,7 +69,9 @@ class AutoTuneResult:
         return [name for name, spread in self.param_spread.items() if spread > threshold]
 
     def summary(self) -> str:
-        status = "WRITTEN" if self.config_written else ("PASSED" if self.validation_passed else "FAILED")
+        status = (
+            "WRITTEN" if self.config_written else ("PASSED" if self.validation_passed else "FAILED")
+        )
         return (
             f"AutoTuneResult({self.n_days}d) val={status}: "
             f"avg ret={self.avg_result.total_return:+.1%} "
@@ -79,6 +84,7 @@ class AutoTuneResult:
 @dataclass
 class StabilityReport:
     """Output of StabilityAnalyzer.scan()."""
+
     window_results: list[dict]
     output_paths: dict[str, str]
     stability_df: object = None  # pd.DataFrame when available
@@ -94,6 +100,7 @@ class StabilityReport:
             return []
         try:
             import pandas as pd
+
             df = self.stability_df
             if isinstance(df, pd.DataFrame) and "stability_label" in df.columns:
                 return list(df[df["stability_label"] == "UNSTABLE"].index)
@@ -103,8 +110,6 @@ class StabilityReport:
 
     def summary(self) -> str:
         unstable = self.unstable_params
-        return (
-            f"StabilityReport: {self.n_windows} windows, "
-            f"{len(unstable)} unstable params"
-            + (f": {unstable}" if unstable else "")
+        return f"StabilityReport: {self.n_windows} windows, {len(unstable)} unstable params" + (
+            f": {unstable}" if unstable else ""
         )

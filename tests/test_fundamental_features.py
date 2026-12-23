@@ -219,3 +219,108 @@ def test_valuation_fill_missing_only(stmt_dir):
     assert df.loc[0, "dividend_yield"] == pytest.approx(1.0 / 40.0)  # 4 × 0.25 TTM
     assert df.loc[1, "dividend_yield"] == 0.0                        # no dividend cache → non-payer
     assert cov == 1.0
+
+
+# --- reporting cadence: half-year filers --------------------------------------
+# FMP stores semiannual reporters as Q2/Q4 rows, each carrying six months of
+# flows. Four such rows are TWO years; TTM must sum two.
+
+def _seed_semiannual(stmt_dir, symbol: str = "SEMI", n: int = 8) -> None:
+    ends = [pd.Timestamp("2025-12-31") - pd.DateOffset(months=6 * i) for i in range(n)][::-1]
+    ends = [e + pd.offsets.MonthEnd(0) for e in ends]
+    rows = []
+    for i, e in enumerate(ends):
+        rows.append({
+            "date": e.strftime("%Y-%m-%d"), "fiscalYear": e.year,
+            "period": "Q2" if e.month == 6 else "Q4",
+            "filingDate": (e + pd.Timedelta(days=50)).strftime("%Y-%m-%d"),
+            # six-month flows; shares shrink 1/half so YoY is distinguishable
+            "netIncome": 200.0, "revenue": 2000.0, "grossProfit": 800.0 + 20.0 * i,
+            "epsDiluted": 2.0, "weightedAverageShsOutDil": 100.0 - i,
+            "operatingCashFlow": 240.0, "freeCashFlow": 180.0, "commonDividendsPaid": -60.0,
+            "totalAssets": 4000.0, "totalStockholdersEquity": 2000.0, "totalDebt": 800.0,
+        })
+    for kind in ("income-statement", "cash-flow-statement", "balance-sheet-statement"):
+        _write(stmt_dir, kind, symbol, rows)
+
+
+def test_semiannual_filer_ttm_is_one_year_not_two(stmt_dir):
+    from data.fundamental_features import _feature_timeline, _periods_per_year
+
+    _seed_semiannual(stmt_dir)
+    tl = _feature_timeline("SEMI")
+    assert tl is not None
+    last = tl.iloc[-1]
+    # Two half-years = one year. The 4-row sum gave exactly double each of these.
+    assert last["ttm_ni"] == pytest.approx(400.0)
+    assert last["ttm_eps"] == pytest.approx(4.0)
+    assert last["ttm_cfo"] == pytest.approx(480.0)
+    assert last["ttm_fcf"] == pytest.approx(360.0)
+    assert last["roe_ttm"] == pytest.approx(400.0 / 2000.0)
+    assert last["fcf_to_assets"] == pytest.approx(360.0 / 4000.0)
+    assert last["neg_accruals"] == pytest.approx(-(400.0 - 480.0) / 4000.0)
+    assert last["div_fcf_coverage_ttm"] == pytest.approx(360.0 / 120.0)
+    # Year-over-year looks back two rows (one year), not four (two years).
+    assert last["share_count_shrink_yoy"] == pytest.approx(-(93.0 - 95.0) / 95.0)
+    gm_now = (800.0 + 20 * 6 + 800.0 + 20 * 7) / 4000.0
+    gm_prev = (800.0 + 20 * 4 + 800.0 + 20 * 5) / 4000.0
+    assert last["gm_trend_yoy"] == pytest.approx(gm_now - gm_prev)
+    # First TTM is available from the 2nd half-year, YoY from the 4th.
+    assert np.isnan(tl["ttm_ni"].iloc[0]) and tl["ttm_ni"].iloc[1] == pytest.approx(400.0)
+    assert tl["gm_trend_yoy"].notna().to_list() == [False] * 3 + [True] * 5
+
+    inc = pd.DataFrame({"date": ["2024-06-30", "2024-12-31", "2025-06-30", "2025-12-31"]})
+    assert _periods_per_year(inc) == 2
+
+
+def test_semiannual_filer_with_one_year_of_history_is_scored(stmt_dir):
+    from data.fundamental_features import _feature_timeline
+
+    _seed_semiannual(stmt_dir, "NEWSEMI", n=2)   # 2 rows = a full year for this filer
+    tl = _feature_timeline("NEWSEMI")
+    assert tl is not None and tl["ttm_ni"].iloc[-1] == pytest.approx(400.0)
+
+
+def test_quarterly_filer_is_bit_identical_to_four_row_windows(stmt_dir):
+    from data.fundamental_features import _feature_timeline, _periods_per_year
+
+    rng = np.random.default_rng(11)
+    ends = pd.date_range("2021-03-31", periods=16, freq="QE")
+    rows = [{
+        "date": e.strftime("%Y-%m-%d"), "fiscalYear": int(e.year), "period": f"Q{e.quarter}",
+        "filingDate": (e + pd.Timedelta(days=40)).strftime("%Y-%m-%d"),
+        "netIncome": float(rng.normal(100, 30)), "revenue": float(rng.uniform(900, 1100)),
+        "grossProfit": float(rng.uniform(300, 500)), "epsDiluted": float(rng.normal(1, 0.3)),
+        "weightedAverageShsOutDil": float(rng.uniform(95, 105)),
+        "operatingCashFlow": float(rng.normal(120, 30)), "freeCashFlow": float(rng.normal(90, 30)),
+        "commonDividendsPaid": -float(rng.uniform(20, 40)),
+        "totalAssets": 4000.0, "totalStockholdersEquity": 2000.0, "totalDebt": 800.0,
+    } for e in ends]
+    for kind in ("income-statement", "cash-flow-statement", "balance-sheet-statement"):
+        _write(stmt_dir, kind, "QTR", rows)
+
+    assert _periods_per_year(pd.DataFrame(rows)) == 4
+    tl = _feature_timeline("QTR")
+    df = pd.DataFrame(rows)
+    gm = df["grossProfit"].rolling(4).sum() / df["revenue"].rolling(4).sum()
+    shs = df["weightedAverageShsOutDil"]
+    # Exact equality, not approx: the quarterly path must not move at all.
+    np.testing.assert_array_equal(tl["ttm_ni"].to_numpy(), df["netIncome"].rolling(4).sum().to_numpy())
+    np.testing.assert_array_equal(tl["ttm_eps"].to_numpy(), df["epsDiluted"].rolling(4).sum().to_numpy())
+    np.testing.assert_array_equal(tl["ttm_fcf"].to_numpy(), df["freeCashFlow"].rolling(4).sum().to_numpy())
+    np.testing.assert_array_equal(tl["gm_trend_yoy"].to_numpy(), (gm - gm.shift(4)).to_numpy())
+    np.testing.assert_array_equal(
+        tl["share_count_shrink_yoy"].to_numpy(), (-(shs - shs.shift(4)) / shs.shift(4)).to_numpy()
+    )
+
+
+def test_cadence_detection_leaves_ambiguous_spacing_on_the_quarterly_path():
+    from data.fundamental_features import _periods_per_year
+
+    # No period-end column (older cache rows / synthetic frames) → quarterly.
+    assert _periods_per_year(pd.DataFrame({"filingDate": ["2025-01-01"]})) == 4
+    # Quarterly filer with a missing quarter: median spacing stays ~91 days.
+    gap = pd.DataFrame({"date": ["2024-03-31", "2024-06-30", "2024-12-31", "2025-03-31", "2025-06-30"]})
+    assert _periods_per_year(gap) == 4
+    # Annual-only history is not a half-year filer either.
+    assert _periods_per_year(pd.DataFrame({"date": ["2023-12-31", "2024-12-31", "2025-12-31"]})) == 4

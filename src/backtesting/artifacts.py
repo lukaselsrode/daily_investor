@@ -7,6 +7,7 @@ Saves four files per run:
   *_trades.csv    — trade_log serialized to rows
   *_meta.json     — run metadata (mode, config_hash, timestamp, etc.)
 """
+
 from __future__ import annotations
 
 import dataclasses
@@ -49,7 +50,7 @@ def save_backtest_result(
     _ensure_dir(scope_dir)
     output_dir = scope_dir
 
-    ts    = report.run_timestamp or datetime.datetime.utcnow().isoformat(timespec="seconds")
+    ts = report.run_timestamp or datetime.datetime.utcnow().isoformat(timespec="seconds")
     ts_fs = ts.replace(":", "-").replace("T", "_")[:16]
     chash = report.config_hash or "nohash"
     label = f"backtest_{ts_fs}_{chash}"
@@ -60,42 +61,44 @@ def save_backtest_result(
 
     # ── metrics.csv ──────────────────────────────────────────────────────
     train = report.train_result
-    val   = report.validation_result
+    val = report.validation_result
     row: dict = {
-        "run_label":       label,
-        "config_hash":     chash,
-        "run_timestamp":   ts,
-        "mode":            report.mode,
-        "universe":        report.universe_selection,
-        "lookahead_bias":  report.lookahead_bias_level,
-        "n_symbols":       report.n_symbols,
-        "n_days":          report.n_days,
+        "run_label": label,
+        "config_hash": chash,
+        "run_timestamp": ts,
+        "mode": report.mode,
+        "universe": report.universe_selection,
+        "lookahead_bias": report.lookahead_bias_level,
+        "n_symbols": report.n_symbols,
+        "n_days": report.n_days,
         # train metrics
-        "train_return":         train.total_return,
-        "train_sharpe":         train.sharpe,
-        "train_calmar":         train.calmar,
-        "train_max_drawdown":   train.max_drawdown,
-        "train_trades":         train.trades_made,
-        "train_turnover":       train.turnover_estimate,
-        "train_friction":       train.friction_cost,
+        "train_return": train.total_return,
+        "train_sharpe": train.sharpe,
+        "train_calmar": train.calmar,
+        "train_max_drawdown": train.max_drawdown,
+        "train_trades": train.trades_made,
+        "train_turnover": train.turnover_estimate,
+        "train_friction": train.friction_cost,
         # benchmark
-        "benchmark_return":     report.benchmark_return,
-        "benchmark_sharpe":     report.benchmark_sharpe,
-        "excess_return":        report.excess_return,
+        "benchmark_return": report.benchmark_return,
+        "benchmark_sharpe": report.benchmark_sharpe,
+        "excess_return": report.excess_return,
     }
     if val is not None:
-        row.update({
-            "val_return":       val.total_return,
-            "val_sharpe":       val.sharpe,
-            "val_max_drawdown": val.max_drawdown,
-            "val_excess":       val.total_return - report.validation_benchmark_return,
-        })
+        row.update(
+            {
+                "val_return": val.total_return,
+                "val_sharpe": val.sharpe,
+                "val_max_drawdown": val.max_drawdown,
+                "val_excess": val.total_return - report.validation_benchmark_return,
+            }
+        )
     metrics_path = os.path.join(output_dir, f"{label}_metrics.csv")
     pd.DataFrame([row]).to_csv(metrics_path, index=False)
     paths["metrics"] = metrics_path
 
     # ── equity.csv ───────────────────────────────────────────────────────
-    eq    = train.equity_curve
+    eq = train.equity_curve
     bench = train.benchmark_equity
     if len(eq) > 0:
         n = len(eq)
@@ -122,28 +125,30 @@ def save_backtest_result(
 
     # ── meta.json ────────────────────────────────────────────────────────
     meta: dict = {
-        "run_label":       label,
-        "config_hash":     chash,
-        "run_timestamp":   ts,
-        "scope":           scope,
-        "mode":            report.mode,
-        "universe":        report.universe_selection,
-        "lookahead_bias":  report.lookahead_bias_level,
-        "n_symbols":       report.n_symbols,
-        "n_days":          report.n_days,
-        "notes":           report.notes,
-        "train_return":    train.total_return,
+        "run_label": label,
+        "config_hash": chash,
+        "run_timestamp": ts,
+        "scope": scope,
+        "mode": report.mode,
+        "universe": report.universe_selection,
+        "lookahead_bias": report.lookahead_bias_level,
+        "n_symbols": report.n_symbols,
+        "n_days": report.n_days,
+        "notes": report.notes,
+        "train_return": train.total_return,
         "benchmark_return": report.benchmark_return,
-        "excess_return":   report.excess_return,
-        "files":           {k: os.path.basename(v) for k, v in paths.items()},
+        "excess_return": report.excess_return,
+        "files": {k: os.path.basename(v) for k, v in paths.items()},
     }
     if scope == "active_sleeve_compounding":
-        meta.update({
-            "active_total_return":  train.active_total_return,
-            "active_sharpe":        train.active_sharpe,
-            "active_max_drawdown":  train.active_max_drawdown,
-            "active_excess_return": train.active_excess_return,
-        })
+        meta.update(
+            {
+                "active_total_return": train.active_total_return,
+                "active_sharpe": train.active_sharpe,
+                "active_max_drawdown": train.active_max_drawdown,
+                "active_excess_return": train.active_excess_return,
+            }
+        )
     meta_path = os.path.join(output_dir, f"{label}_meta.json")
     with open(meta_path, "w") as fh:
         json.dump(meta, fh, indent=2, default=str)
@@ -169,14 +174,20 @@ def list_saved_runs(output_dir: str = BACKTESTS_DIR) -> list[dict]:
             with open(p) as fh:
                 m = json.load(fh)
             row: dict = {
-                "Timestamp":    m.get("run_timestamp", "")[:16],
-                "Hash":         m.get("config_hash", ""),
-                "Scope":        m.get("scope", "overall_strategy"),
-                "Mode":         m.get("mode", ""),
-                "N days":       m.get("n_days", ""),
-                "Train return": f"{m.get('train_return', 0):+.1%}" if isinstance(m.get("train_return"), (int, float)) else "",
-                "Benchmark":    f"{m.get('benchmark_return', 0):+.1%}" if isinstance(m.get("benchmark_return"), (int, float)) else "",
-                "Excess":       f"{m.get('excess_return', 0):+.1%}" if isinstance(m.get("excess_return"), (int, float)) else "",
+                "Timestamp": m.get("run_timestamp", "")[:16],
+                "Hash": m.get("config_hash", ""),
+                "Scope": m.get("scope", "overall_strategy"),
+                "Mode": m.get("mode", ""),
+                "N days": m.get("n_days", ""),
+                "Train return": f"{m.get('train_return', 0):+.1%}"
+                if isinstance(m.get("train_return"), (int, float))
+                else "",
+                "Benchmark": f"{m.get('benchmark_return', 0):+.1%}"
+                if isinstance(m.get("benchmark_return"), (int, float))
+                else "",
+                "Excess": f"{m.get('excess_return', 0):+.1%}"
+                if isinstance(m.get("excess_return"), (int, float))
+                else "",
             }
             if m.get("scope") == "active_sleeve_compounding":
                 a_exc = m.get("active_excess_return")

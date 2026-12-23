@@ -22,17 +22,17 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 
 DRIVER_LABELS: dict[str, str] = {
-    "stop_loss":              "Stop loss triggered",
-    "trailing_stop":          "Trailing stop triggered",
-    "take_profit":            "Take-profit triggered",
-    "yield_trap":             "Yield trap detected",
-    "quality_floor":          "Quality floor breached",
+    "stop_loss": "Stop loss triggered",
+    "trailing_stop": "Trailing stop triggered",
+    "take_profit": "Take-profit triggered",
+    "yield_trap": "Yield trap detected",
+    "quality_floor": "Quality floor breached",
     "momentum_deterioration": "Momentum deterioration",
-    "score_decay":            "Composite score decay",
-    "rank_deterioration":     "Universe rank deterioration",
-    "confidence_loss":        "Reliability / confidence collapse",
-    "sentiment_override":     "Sentiment override",
-    "harvest":                "Harvest / profit-taking logic",
+    "score_decay": "Composite score decay",
+    "rank_deterioration": "Universe rank deterioration",
+    "confidence_loss": "Reliability / confidence collapse",
+    "sentiment_override": "Sentiment override",
+    "harvest": "Harvest / profit-taking logic",
 }
 
 # Canonical ordering for display
@@ -43,19 +43,20 @@ DRIVER_ORDER: list[str] = list(DRIVER_LABELS.keys())
 # Output dataclasses
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ExitAnalysis:
     symbol: str
-    primary_driver: str            # key from DRIVER_LABELS
-    secondary_driver: str          # key from DRIVER_LABELS
-    reason_weights: dict[str, float]   # normalized, sums to 1.0
-    primary_label: str             # human-readable primary driver
-    secondary_label: str           # human-readable secondary driver
-    thesis_intact_score: float     # 0–1 (higher = thesis still looks good)
+    primary_driver: str  # key from DRIVER_LABELS
+    secondary_driver: str  # key from DRIVER_LABELS
+    reason_weights: dict[str, float]  # normalized, sums to 1.0
+    primary_label: str  # human-readable primary driver
+    secondary_label: str  # human-readable secondary driver
+    thesis_intact_score: float  # 0–1 (higher = thesis still looks good)
     is_premature: bool
     premature_reason: str
-    override_recommendation: str   # "WATCH" or "" — never "EXIT" override
-    confidence: str                # "HIGH" / "MEDIUM" / "LOW"
+    override_recommendation: str  # "WATCH" or "" — never "EXIT" override
+    confidence: str  # "HIGH" / "MEDIUM" / "LOW"
 
 
 @dataclass
@@ -73,9 +74,11 @@ class PrematureExitFlag:
 # Config / sell-rule helpers
 # ---------------------------------------------------------------------------
 
+
 def _sell_rules() -> dict:
     try:
         from util import SELL_RULES
+
         return SELL_RULES
     except Exception:
         return {
@@ -91,6 +94,7 @@ def _sell_rules() -> dict:
 def _pi_config() -> dict:
     try:
         from core.utils import load_config_raw
+
         return load_config_raw().get("portfolio_intelligence", {})
     except Exception:
         return {}
@@ -107,6 +111,7 @@ def _safe_float(val) -> float | None:
 # ---------------------------------------------------------------------------
 # Weight computation
 # ---------------------------------------------------------------------------
+
 
 def _compute_raw_weights(
     pct_change: float | None,
@@ -192,13 +197,17 @@ def _normalize(raw: dict[str, float]) -> dict[str, float]:
     total = sum(raw.values())
     if total < 1e-9:
         # No signal detected — attribute equally to score_decay and momentum
-        return {**{k: 0.0 for k in DRIVER_LABELS}, "score_decay": 0.5, "momentum_deterioration": 0.5}
+        return {
+            **{k: 0.0 for k in DRIVER_LABELS},
+            "score_decay": 0.5,
+            "momentum_deterioration": 0.5,
+        }
     return {k: round(v / total, 4) for k, v in raw.items()}
 
 
 def _top_two(weights: dict[str, float]) -> tuple[str, str]:
     ordered = sorted(weights.items(), key=lambda x: -x[1])
-    primary   = ordered[0][0] if ordered else "score_decay"
+    primary = ordered[0][0] if ordered else "score_decay"
     secondary = ordered[1][0] if len(ordered) > 1 else primary
     return primary, secondary
 
@@ -206,6 +215,7 @@ def _top_two(weights: dict[str, float]) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Thesis-intact score
 # ---------------------------------------------------------------------------
+
 
 def _thesis_intact_score(
     quality_score: float | None,
@@ -226,12 +236,20 @@ def _thesis_intact_score(
 
     if momentum_score is not None:
         # positive momentum = thesis supports holding
-        m_norm = 1.0 if momentum_score >= 0.10 else (0.6 if momentum_score >= 0 else max(0.0, 0.5 + momentum_score))
+        m_norm = (
+            1.0
+            if momentum_score >= 0.10
+            else (0.6 if momentum_score >= 0 else max(0.0, 0.5 + momentum_score))
+        )
         components.append(m_norm)
 
     if pct_change is not None:
         # positive return = thesis working
-        r_norm = 1.0 if pct_change >= 0.05 else (0.7 if pct_change >= 0 else max(0.0, 0.5 + pct_change * 2))
+        r_norm = (
+            1.0
+            if pct_change >= 0.05
+            else (0.7 if pct_change >= 0 else max(0.0, 0.5 + pct_change * 2))
+        )
         components.append(r_norm)
 
     if rank_pct_now is not None:
@@ -243,6 +261,7 @@ def _thesis_intact_score(
 # ---------------------------------------------------------------------------
 # Opportunity-cost "progress" classifier
 # ---------------------------------------------------------------------------
+
 
 def is_progress(
     price: float | None,
@@ -264,7 +283,8 @@ def is_progress(
     A missing peak / momentum contributes no progress on that term (treated like NaN).
     """
     price_term = (
-        peak is not None and peak > 0.0
+        peak is not None
+        and peak > 0.0
         and price is not None
         and price >= peak * (1.0 - reclaim_band)
     )
@@ -275,6 +295,7 @@ def is_progress(
 # ---------------------------------------------------------------------------
 # Premature-exit detection
 # ---------------------------------------------------------------------------
+
 
 def _detect_premature(
     symbol: str,
@@ -291,9 +312,9 @@ def _detect_premature(
     those are safety rules that should not be overridden.
     """
     cfg = _pi_config()
-    min_thesis_score  = float(cfg.get("premature_exit_min_thesis_score", 0.65))
-    min_quality       = float(cfg.get("premature_exit_min_quality",      0.30))
-    min_momentum      = float(cfg.get("premature_exit_min_momentum",     0.00))
+    min_thesis_score = float(cfg.get("premature_exit_min_thesis_score", 0.65))
+    min_quality = float(cfg.get("premature_exit_min_quality", 0.30))
+    min_momentum = float(cfg.get("premature_exit_min_momentum", 0.00))
 
     # Safety stops are never premature — they protect capital
     hard_stop_weight = weights.get("stop_loss", 0.0) + weights.get("trailing_stop", 0.0)
@@ -304,7 +325,7 @@ def _detect_premature(
     # Low reliability ≠ bad stock; it means we're uncertain, not that the thesis broke.
     conf_collapse_weight = weights.get("confidence_loss", 0.0)
     if conf_collapse_weight >= 0.40 and thesis_score >= 0.55:
-        quality_ok_loose  = quality_score is None or quality_score >= 0.10
+        quality_ok_loose = quality_score is None or quality_score >= 0.10
         momentum_ok_loose = momentum_score is None or momentum_score >= -0.10
         if quality_ok_loose and momentum_ok_loose:
             parts: list[str] = ["data reliability is low"]
@@ -323,9 +344,9 @@ def _detect_premature(
         return False, ""
 
     # Path B: standard premature detection — thesis clearly intact, exit trigger is soft
-    quality_ok   = quality_score is not None and quality_score >= min_quality
-    momentum_ok  = momentum_score is not None and momentum_score >= min_momentum
-    return_ok    = pct_change is None or pct_change >= 0.0
+    quality_ok = quality_score is not None and quality_score >= min_quality
+    momentum_ok = momentum_score is not None and momentum_score >= min_momentum
+    return_ok = pct_change is None or pct_change >= 0.0
 
     if quality_ok and momentum_ok and return_ok:
         reasons: list[str] = []
@@ -335,7 +356,10 @@ def _detect_premature(
             reasons.append(f"momentum_score={momentum_score:+.3f}")
         if pct_change is not None:
             reasons.append(f"return={pct_change:+.1%}")
-        return True, f"Thesis still intact — {', '.join(reasons)} — primary trigger was {DRIVER_LABELS.get(primary_driver, primary_driver)}"
+        return (
+            True,
+            f"Thesis still intact — {', '.join(reasons)} — primary trigger was {DRIVER_LABELS.get(primary_driver, primary_driver)}",
+        )
 
     return False, ""
 
@@ -343,6 +367,7 @@ def _detect_premature(
 # ---------------------------------------------------------------------------
 # Confidence assessment
 # ---------------------------------------------------------------------------
+
 
 def _confidence(
     weights: dict[str, float],
@@ -360,8 +385,8 @@ def _confidence(
       5. Multiple signals → MEDIUM.
       6. Weak single signal → LOW.
     """
-    top_weight          = max(weights.values()) if weights else 0.0
-    hard_stop_weight    = weights.get("stop_loss", 0.0) + weights.get("trailing_stop", 0.0)
+    top_weight = max(weights.values()) if weights else 0.0
+    hard_stop_weight = weights.get("stop_loss", 0.0) + weights.get("trailing_stop", 0.0)
     conf_collapse_weight = weights.get("confidence_loss", 0.0)
 
     # Hard stops are always executed with high confidence — they are safety rules
@@ -391,6 +416,7 @@ def _confidence(
 # Public API
 # ---------------------------------------------------------------------------
 
+
 def compute_exit_analysis(
     symbol: str,
     holding: dict,
@@ -415,28 +441,38 @@ def compute_exit_analysis(
         if avg and avg > 0 and cur:
             pct_change = (cur / avg) - 1.0
 
-    current_price  = _safe_float(holding.get("current_price"))
-    value_metric   = _safe_float(metrics.get("value_metric"))   if metrics is not None else None
-    quality_score  = _safe_float(metrics.get("quality_score"))  if metrics is not None else None
+    current_price = _safe_float(holding.get("current_price"))
+    value_metric = _safe_float(metrics.get("value_metric")) if metrics is not None else None
+    quality_score = _safe_float(metrics.get("quality_score")) if metrics is not None else None
     momentum_score = _safe_float(metrics.get("momentum_score")) if metrics is not None else None
-    yield_trap     = bool(metrics.get("yield_trap_flag", False)) if metrics is not None else False
-    reliability    = _safe_float(metrics.get("reliability_score")) if metrics is not None else None
+    yield_trap = bool(metrics.get("yield_trap_flag", False)) if metrics is not None else False
+    reliability = _safe_float(metrics.get("reliability_score")) if metrics is not None else None
 
-    score_at_buy  = _safe_float(buy_context.get("composite_score_at_buy"))       if buy_context else None
-    rank_at_buy   = _safe_float(buy_context.get("universe_rank_pct_at_buy"))     if buy_context else None
+    score_at_buy = _safe_float(buy_context.get("composite_score_at_buy")) if buy_context else None
+    rank_at_buy = _safe_float(buy_context.get("universe_rank_pct_at_buy")) if buy_context else None
 
-    raw     = _compute_raw_weights(
-        pct_change, current_price, peak_price,
-        momentum_score, quality_score, value_metric,
-        score_at_buy, universe_rank_pct, rank_at_buy,
-        reliability, yield_trap, sr,
+    raw = _compute_raw_weights(
+        pct_change,
+        current_price,
+        peak_price,
+        momentum_score,
+        quality_score,
+        value_metric,
+        score_at_buy,
+        universe_rank_pct,
+        rank_at_buy,
+        reliability,
+        yield_trap,
+        sr,
     )
     weights = _normalize(raw)
 
     primary, secondary = _top_two(weights)
     n_signals = sum(1 for v in raw.values() if v > 0.05)
 
-    thesis_score = _thesis_intact_score(quality_score, momentum_score, pct_change, universe_rank_pct)
+    thesis_score = _thesis_intact_score(
+        quality_score, momentum_score, pct_change, universe_rank_pct
+    )
     is_premature, premature_reason = _detect_premature(
         symbol, thesis_score, weights, quality_score, momentum_score, pct_change, primary
     )
@@ -462,6 +498,7 @@ def compute_exit_analysis(
 # ---------------------------------------------------------------------------
 # Portfolio-level premature exit rate
 # ---------------------------------------------------------------------------
+
 
 def compute_premature_exit_rate(analyses: list[ExitAnalysis]) -> float:
     """Fraction of exits flagged as potentially premature."""

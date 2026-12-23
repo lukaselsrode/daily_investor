@@ -13,6 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 from core.instruments import is_fund_instrument_type
+from core.progress import staged as _staged
 from util import (
     BACKTEST_PARAMS,
     ETFS,
@@ -106,7 +107,8 @@ def select_backtest_universe(
             liquid = liquid.loc[~fund_mask].copy()
             logger.info(
                 "Backtest active universe fund filter: excluded %d pooled vehicles: %s",
-                len(excluded), excluded[:15],
+                len(excluded),
+                excluded[:15],
             )
             if liquid.empty:
                 raise RuntimeError("No symbols remain after active-universe fund filter")
@@ -148,14 +150,14 @@ def select_backtest_universe(
             parts = []
             for s in sectors:
                 pool = liquid[liquid["sector"] == s]
-                n    = min(per_sector, len(pool))
+                n = min(per_sector, len(pool))
                 parts.append(pool.sample(n=n, random_state=random_seed))
             selected = pd.concat(parts).head(max_symbols)
         bias = "MEDIUM"
     else:
-        n        = min(max_symbols, len(liquid))
+        n = min(max_symbols, len(liquid))
         selected = liquid.sample(n=n, random_state=random_seed)
-        bias     = "MEDIUM"
+        bias = "MEDIUM"
 
     if mode == "current_universe_stress_test":
         bias = "HIGH"
@@ -170,6 +172,7 @@ def select_backtest_universe(
     return selected.reset_index(drop=True), bias
 
 
+@_staged("Load data", "Loading price history and precomputing features")
 def load_and_precompute(
     n_days: int,
     max_symbols: int | None = None,
@@ -189,17 +192,17 @@ def load_and_precompute(
     which is 0 = FULL universe — the algo's edge is breadth of selection, so backtests
     must never silently run on a subset (see select_backtest_universe).
     """
-    max_symbols        = max_symbols        if max_symbols is not None else BACKTEST_PARAMS["max_symbols"]
-    mode               = mode               or BACKTEST_PARAMS["default_mode"]
+    max_symbols = max_symbols if max_symbols is not None else BACKTEST_PARAMS["max_symbols"]
+    mode = mode or BACKTEST_PARAMS["default_mode"]
     # Back-compat: the MEDIUM-bias mode was renamed liquid_universe_sanity_test ->
     # liquid_universe_full (it now spans the full universe, not a "sanity" subset).
     # Silently upgrade any lingering old name from a stale config or saved run.
     if mode == "liquid_universe_sanity_test":
         mode = "liquid_universe_full"
     universe_selection = universe_selection or BACKTEST_PARAMS["universe_selection"]
-    min_volume         = min_volume         if min_volume is not None else BACKTEST_PARAMS["min_volume"]
-    random_seed        = random_seed        if random_seed is not None else BACKTEST_PARAMS["random_seed"]
-    benchmark_symbol   = benchmark_symbol   or BACKTEST_PARAMS["benchmark_symbol"]
+    min_volume = min_volume if min_volume is not None else BACKTEST_PARAMS["min_volume"]
+    random_seed = random_seed if random_seed is not None else BACKTEST_PARAMS["random_seed"]
+    benchmark_symbol = benchmark_symbol or BACKTEST_PARAMS["benchmark_symbol"]
     # Survivorship-free flag: explicit arg wins, else the config default (so UI/CLI/tuner/engine all
     # honour `backtest.survivorship_free` without each call site needing to pass it). Degrade to the
     # yfinance path with a warning if the FMP cache is absent, so a missing cache never hard-fails.
@@ -222,9 +225,20 @@ def load_and_precompute(
             "Run the strategy without --tune first to generate data."
         )
 
-    for col in ["value_metric", "volume", "pe_comp", "pb_comp",
-                "quality_score", "income_score", "position_52w", "return_1m",
-                "dollar_vol_5d", "dollar_vol_21d", "dollar_vol_63d", "dollar_vol_cv_63d"]:
+    for col in [
+        "value_metric",
+        "volume",
+        "pe_comp",
+        "pb_comp",
+        "quality_score",
+        "income_score",
+        "position_52w",
+        "return_1m",
+        "dollar_vol_5d",
+        "dollar_vol_21d",
+        "dollar_vol_63d",
+        "dollar_vol_cv_63d",
+    ]:
         if col in agg_df.columns:
             agg_df[col] = pd.to_numeric(agg_df[col], errors="coerce")
 
@@ -236,54 +250,65 @@ def load_and_precompute(
             import datetime as _dt
 
             from data.volume_features import add_dollar_volume_features
+
             add_dollar_volume_features(agg_df, asof=_dt.date.today(), fallback_from_adv=True)
         except Exception as _dv_exc:
-            logger.warning("dollar-volume backfill of agg_data failed (%s) — "
-                           "quality scores fall back to coverage-dropped components.", _dv_exc)
+            logger.warning(
+                "dollar-volume backfill of agg_data failed (%s) — "
+                "quality scores fall back to coverage-dropped components.",
+                _dv_exc,
+            )
 
     agg_df = agg_df.dropna(subset=["symbol"]).copy()
-    agg_df["volume"]       = agg_df["volume"].fillna(0)
+    agg_df["volume"] = agg_df["volume"].fillna(0)
     agg_df["value_metric"] = agg_df["value_metric"].fillna(0)
 
     agg_df, lookahead_bias = select_backtest_universe(
         agg_df, mode, universe_selection, max_symbols, min_volume, random_seed
     )
 
-    symbols           = agg_df["symbol"].tolist()
-    etf_list          = [e for e in ETFS if e not in set(symbols)]
-    benchmark_tickers = [benchmark_symbol] if benchmark_symbol not in set(symbols + etf_list) else []
+    symbols = agg_df["symbol"].tolist()
+    etf_list = [e for e in ETFS if e not in set(symbols)]
+    benchmark_tickers = (
+        [benchmark_symbol] if benchmark_symbol not in set(symbols + etf_list) else []
+    )
 
     _sf_dollar_vol = None  # survivorship-free causal dollar-volume (symbol-keyed DataFrame)
-    _sf_tradeable = None   # survivorship-free per-day tradeability (symbol-keyed DataFrame)
+    _sf_tradeable = None  # survivorship-free per-day tradeability (symbol-keyed DataFrame)
     if survivorship_free:
         # Survivorship-free path: split-adjusted prices from the FMP cache for the current
         # universe PLUS the liquid delisted names (prices to delisting). Replaces the yfinance
         # download; downstream array machinery is unchanged. See backtesting/survivorship.py.
         from .survivorship import assemble
+
         closes, agg_df, _sf_dollar_vol, _sf_tradeable = assemble(
             agg_df, symbols, etf_list, benchmark_symbol, n_days
         )
         symbols = agg_df["symbol"].tolist()
         # Keep the fundamentals caveat: prices are survivorship-free, but fundamentals remain
         # the static current snapshot (the original look-ahead annotation must not be erased).
-        lookahead_bias = f"SURVIVORSHIP_FREE ({lookahead_bias}: static current-snapshot fundamentals)"
+        lookahead_bias = (
+            f"SURVIVORSHIP_FREE ({lookahead_bias}: static current-snapshot fundamentals)"
+        )
         # The FMP cache spans ~2021-2026; if the caller asked for more days than exist, cap to what
         # we have (with a warning) instead of hard-failing the downstream `len(closes) < n_days` check.
         if len(closes) < n_days:
             logger.warning(
                 "survivorship_free: requested %d days but FMP cache has %d — capping to %d.",
-                n_days, len(closes), len(closes),
+                n_days,
+                len(closes),
+                len(closes),
             )
             n_days = len(closes)
         print(f"Survivorship-free load: {closes.shape[1]} symbols × {len(closes)} days (FMP cache)")
     else:
         n_cal_days = int(n_days * 1.6) + 30
-        end_date   = datetime.date.today()
+        end_date = datetime.date.today()
         start_date = end_date - datetime.timedelta(days=n_cal_days)
 
         all_tickers = symbols + etf_list + benchmark_tickers
-        yf_map      = {_yf_ticker(t): t for t in all_tickers}
-        yf_tickers  = list(yf_map.keys())
+        yf_map = {_yf_ticker(t): t for t in all_tickers}
+        yf_tickers = list(yf_map.keys())
 
         print(
             f"Downloading price history for {len(yf_tickers)} tickers "
@@ -309,17 +334,17 @@ def load_and_precompute(
 
     if len(closes) < n_days:
         raise RuntimeError(
-            f"Only {len(closes)} trading days available; requested {n_days}. "
-            "Reduce --tune window."
+            f"Only {len(closes)} trading days available; requested {n_days}. Reduce --tune window."
         )
     closes = closes.iloc[-n_days:]
 
-    stock_cols = [s for s in symbols  if s in closes.columns and closes[s].notna().any()]
+    stock_cols = [s for s in symbols if s in closes.columns and closes[s].notna().any()]
     # ETFs back the index sleeve and are routed into from day 0, so a sparse ETF that is NaN at the
     # window start (e.g. a recently-listed ETF in a survivorship-free load) would poison the portfolio
     # mark-to-market into NaN. Require ETFs to have a valid price for most of the window AND at day 0.
-    etf_cols   = [
-        e for e in etf_list
+    etf_cols = [
+        e
+        for e in etf_list
         if e in closes.columns and pd.notna(closes[e].iloc[0]) and closes[e].notna().mean() > 0.8
     ]
 
@@ -340,13 +365,16 @@ def load_and_precompute(
         _cal = [str(d)[:10] for d in closes.index]
         if survivorship_free:
             from data.fmp_client import eod_prices as _eod
+
             _vdf = _eod("^VIX", _cal[0], _cal[-1], allow_fetch=True, adjusted=False)
             if _vdf is not None and len(_vdf):
                 _vs = _vdf["close"].astype(float)
                 _vs.index = [str(d)[:10] for d in _vs.index]
                 vix_prices = _vs.reindex(_cal).ffill().to_numpy(dtype=np.float64)
         else:
-            _vraw = yf.download("^VIX", start=_cal[0], end=_cal[-1], progress=False, auto_adjust=False)
+            _vraw = yf.download(
+                "^VIX", start=_cal[0], end=_cal[-1], progress=False, auto_adjust=False
+            )
             if not _vraw.empty:
                 _vc = _vraw["Close"]
                 if hasattr(_vc, "columns"):
@@ -357,36 +385,44 @@ def load_and_precompute(
         logger.warning("VIX load failed (%s) — backtest falls back to SPY-only regime.", _vexc)
         vix_prices = None
 
-    agg_df   = agg_df[agg_df["symbol"].isin(set(stock_cols))].copy()
+    agg_df = agg_df[agg_df["symbol"].isin(set(stock_cols))].copy()
     sym_order = [s for s in stock_cols if s in agg_df["symbol"].values]
-    agg_df   = agg_df.set_index("symbol").loc[sym_order].reset_index()
+    agg_df = agg_df.set_index("symbol").loc[sym_order].reset_index()
     stock_cols = agg_df["symbol"].tolist()
 
-    stock_prices    = closes[stock_cols].values.astype(np.float64)
+    stock_prices = closes[stock_cols].values.astype(np.float64)
     # Causal daily dollar-volume aligned to the final stock order (survivorship-free path only).
     dollar_volume_daily = None
     rel_volume_daily = None
+    dollar_vol_21d_daily = None
     if _sf_dollar_vol is not None:
-        dollar_volume_daily = (
-            _sf_dollar_vol.reindex(index=closes.index, columns=stock_cols).values.astype(np.float64)
-        )
+        dollar_volume_daily = _sf_dollar_vol.reindex(
+            index=closes.index, columns=stock_cols
+        ).values.astype(np.float64)
         # peer-2 momentum confirmation input: trailing-5d / trailing-63d mean dollar
         # volume, causal (rolling windows end at each row). min_periods mirror the
         # live feature module so backtest and ETL agree on when the signal exists.
         from data.volume_features import _MIN_ROWS as _DV_MIN_ROWS
+
         _dv_frame = pd.DataFrame(dollar_volume_daily)
         _dv5 = _dv_frame.rolling(5, min_periods=_DV_MIN_ROWS["dollar_vol_5d"]).mean()
         _dv63 = _dv_frame.rolling(63, min_periods=_DV_MIN_ROWS["dollar_vol_63d"]).mean()
         rel_volume_daily = (_dv5 / _dv63.where(_dv63 > 0)).to_numpy(dtype=np.float64)
+        # Sim mirror of the live risk.min_dollar_volume gate: trailing 21d mean through
+        # d-1, built here on the FULL load so sliced windows keep their pre-window history.
+        from .simulator import trailing_dollar_volume_panel
+
+        dollar_vol_21d_daily = trailing_dollar_volume_panel(dollar_volume_daily)
     # Per-day tradeability aligned to the final stock order (survivorship-free path only):
     # True through each symbol's last NATIVE print — blocks buys past the delist date.
     tradeable_mask_daily = None
     if _sf_tradeable is not None:
         tradeable_mask_daily = (
             _sf_tradeable.reindex(index=closes.index, columns=stock_cols)
-            .fillna(False).values.astype(bool)
+            .fillna(False)
+            .values.astype(bool)
         )
-    etf_prices_arr  = (
+    etf_prices_arr = (
         closes[etf_cols].values.astype(np.float64)
         if etf_cols
         else np.zeros((n_days, 0), dtype=np.float64)
@@ -395,6 +431,7 @@ def load_and_precompute(
     # Rescore the loaded universe under the unified peer-relative engine so the
     # downstream array extraction reflects current scores.
     from strategy.scoring.composite import compute_metric
+
     compute_metric(agg_df, SCORE_WEIGHTS, SCORING_PARAMS)
 
     # Static value = the LIVE value_score (peer ranks + anchor blend + distress
@@ -403,12 +440,12 @@ def load_and_precompute(
     # the composite by ~3x and skipped every penalty/blend. Both static components
     # carry the same array, so param slot 9 (value_pe_weight) is INERT on this
     # path — tuning must use the survivorship-free PIT path, where it stays live.
-    value_scores   = _col_arr(agg_df, "value_score")
-    pe_comp        = value_scores
-    pb_comp        = value_scores
+    value_scores = _col_arr(agg_df, "value_score")
+    pe_comp = value_scores
+    pb_comp = value_scores
     quality_scores = _col_arr(agg_df, "quality_score")
-    income_scores  = _col_arr(agg_df, "income_score")
-    volume_arr     = _col_arr(agg_df, "volume")
+    income_scores = _col_arr(agg_df, "income_score")
+    volume_arr = _col_arr(agg_df, "volume")
     logger.info(
         "static value path: pe_comp/pb_comp = live value_score (slot 9 inert; "
         "PIT path keeps per-ratio tunability)"
@@ -431,6 +468,7 @@ def load_and_precompute(
     excluded_mask_arr = None
     if bool(BACKTEST_PARAMS.get("apply_discretionary_exclusions", True)):
         from util import EXCLUDED_STOCK_INDUSTRIES, EXCLUDED_STOCK_SECTORS
+
         excluded_mask_arr = np.array(
             [
                 (industry_labels[i] in EXCLUDED_STOCK_INDUSTRIES)
@@ -453,72 +491,74 @@ def load_and_precompute(
 
     pos_arr = _col_arr(agg_df, "position_52w", default=np.nan)
     pos_arr = np.where(np.isfinite(pos_arr), pos_arr, np.nan)
-    ret_arr = _col_arr(agg_df, "return_1m",    default=np.nan)
+    ret_arr = _col_arr(agg_df, "return_1m", default=np.nan)
     ret_arr = np.where(np.isfinite(ret_arr), ret_arr, np.nan)
     has_pos = np.isfinite(pos_arr)
 
-    boundaries  = np.array(_MOMENTUM_WARMUP["position_bin_boundaries"])
-    bin_indices = np.searchsorted(
-        boundaries, np.where(has_pos, pos_arr, 0.5), side="right"
-    ).astype(np.int32)
+    boundaries = np.array(_MOMENTUM_WARMUP["position_bin_boundaries"])
+    bin_indices = np.searchsorted(boundaries, np.where(has_pos, pos_arr, 0.5), side="right").astype(
+        np.int32
+    )
 
     if mode == "walk_forward_price_only_test":
-        pe_comp        = np.zeros(len(agg_df), dtype=np.float64)
-        pb_comp        = np.zeros(len(agg_df), dtype=np.float64)
+        pe_comp = np.zeros(len(agg_df), dtype=np.float64)
+        pb_comp = np.zeros(len(agg_df), dtype=np.float64)
         quality_scores = np.zeros(len(agg_df), dtype=np.float64)
-        income_scores  = np.zeros(len(agg_df), dtype=np.float64)
+        income_scores = np.zeros(len(agg_df), dtype=np.float64)
         logger.info("walk_forward_price_only_test: fundamental arrays zeroed — momentum only")
 
     # Precompute rolling daily price features for dynamic re-scoring in simulation
-    n_stocks         = len(stock_cols)
-    pos_52w_daily    = np.full((n_days, n_stocks), np.nan)
-    ret_1m_daily     = np.full((n_days, n_stocks), np.nan)
+    n_stocks = len(stock_cols)
+    pos_52w_daily = np.full((n_days, n_stocks), np.nan)
+    ret_1m_daily = np.full((n_days, n_stocks), np.nan)
     bin_indices_daily = np.zeros((n_days, n_stocks), dtype=np.int32)
 
-    ret_5d_daily       = np.full((n_days, n_stocks), np.nan)
-    ret_3m_daily       = np.full((n_days, n_stocks), np.nan)
-    ret_6m_daily       = np.full((n_days, n_stocks), np.nan)
-    rs_3m_daily        = np.full((n_days, n_stocks), np.nan)
-    rs_6m_daily        = np.full((n_days, n_stocks), np.nan)
-    vol_3m_daily       = np.full((n_days, n_stocks), np.nan)
-    above_50dma_daily  = np.zeros((n_days, n_stocks), dtype=bool)
+    ret_5d_daily = np.full((n_days, n_stocks), np.nan)
+    ret_3m_daily = np.full((n_days, n_stocks), np.nan)
+    ret_6m_daily = np.full((n_days, n_stocks), np.nan)
+    rs_3m_daily = np.full((n_days, n_stocks), np.nan)
+    rs_6m_daily = np.full((n_days, n_stocks), np.nan)
+    vol_3m_daily = np.full((n_days, n_stocks), np.nan)
+    above_50dma_daily = np.zeros((n_days, n_stocks), dtype=bool)
     above_200dma_daily = np.zeros((n_days, n_stocks), dtype=bool)
 
     for d in range(n_days):
-        curr      = stock_prices[d]
+        curr = stock_prices[d]
         win_start = max(0, d - 251)
-        window    = stock_prices[win_start: d + 1]
+        window = stock_prices[win_start : d + 1]
         with np.errstate(invalid="ignore"):
             lo = np.nanmin(window, axis=0)
             hi = np.nanmax(window, axis=0)
-        rng    = hi - lo
+        rng = hi - lo
         valid52 = np.isfinite(rng) & (rng > 0) & np.isfinite(curr)
         safe_rng = np.where(valid52, rng, 1.0)
         raw_pos = np.where(valid52, (curr - lo) / safe_rng, np.nan)
         pos_52w_daily[d] = np.clip(raw_pos, 0.0, 1.0)
 
         if d >= 21:
-            prev   = stock_prices[d - 21]
+            prev = stock_prices[d - 21]
             valid1m = (prev > 0) & np.isfinite(prev) & np.isfinite(curr)
             ret_1m_daily[d] = np.where(valid1m, curr / prev - 1.0, np.nan)
 
-        valid_pos_d       = np.where(np.isfinite(pos_52w_daily[d]), pos_52w_daily[d], 0.5)
-        bin_indices_daily[d] = np.searchsorted(boundaries, valid_pos_d, side="right").astype(np.int32)
+        valid_pos_d = np.where(np.isfinite(pos_52w_daily[d]), pos_52w_daily[d], 0.5)
+        bin_indices_daily[d] = np.searchsorted(boundaries, valid_pos_d, side="right").astype(
+            np.int32
+        )
 
         if d >= 5:
-            p5     = stock_prices[d - 5]
+            p5 = stock_prices[d - 5]
             valid5 = (p5 > 0) & np.isfinite(p5) & np.isfinite(curr)
             ret_5d_daily[d] = np.where(valid5, curr / p5 - 1.0, np.nan)
 
         if d >= 63:
-            p63    = stock_prices[d - 63]
+            p63 = stock_prices[d - 63]
             valid63 = (p63 > 0) & np.isfinite(p63) & np.isfinite(curr)
             ret_3m_daily[d] = np.where(valid63, curr / p63 - 1.0, np.nan)
 
-            w63   = stock_prices[d - 63: d + 1]
+            w63 = stock_prices[d - 63 : d + 1]
             p_prev, p_next = w63[:-1], w63[1:]
-            ok63  = (p_prev > 0) & np.isfinite(p_prev) & np.isfinite(p_next)
-            dr63  = np.where(ok63, p_next / p_prev - 1.0, np.nan)
+            ok63 = (p_prev > 0) & np.isfinite(p_prev) & np.isfinite(p_next)
+            dr63 = np.where(ok63, p_next / p_prev - 1.0, np.nan)
             with np.errstate(invalid="ignore"):
                 vol_3m_daily[d] = np.nanstd(dr63, axis=0) * np.sqrt(252)
 
@@ -526,54 +566,60 @@ def load_and_precompute(
             sp_d = bench_prices[d]
             if np.isfinite(sp63) and sp63 > 0 and np.isfinite(sp_d):
                 spy_r3m = sp_d / sp63 - 1.0
-                rs_3m_daily[d] = np.where(np.isfinite(ret_3m_daily[d]),
-                                           ret_3m_daily[d] - spy_r3m, np.nan)
+                rs_3m_daily[d] = np.where(
+                    np.isfinite(ret_3m_daily[d]), ret_3m_daily[d] - spy_r3m, np.nan
+                )
 
         if d >= 126:
-            p126   = stock_prices[d - 126]
+            p126 = stock_prices[d - 126]
             valid126 = (p126 > 0) & np.isfinite(p126) & np.isfinite(curr)
             ret_6m_daily[d] = np.where(valid126, curr / p126 - 1.0, np.nan)
 
             sp126 = bench_prices[d - 126]
             if np.isfinite(sp126) and sp126 > 0 and np.isfinite(bench_prices[d]):
                 spy_r6m = bench_prices[d] / sp126 - 1.0
-                rs_6m_daily[d] = np.where(np.isfinite(ret_6m_daily[d]),
-                                           ret_6m_daily[d] - spy_r6m, np.nan)
+                rs_6m_daily[d] = np.where(
+                    np.isfinite(ret_6m_daily[d]), ret_6m_daily[d] - spy_r6m, np.nan
+                )
 
         if d >= 50:
-            w50  = stock_prices[d - 49: d + 1]
+            w50 = stock_prices[d - 49 : d + 1]
             with np.errstate(invalid="ignore"):
                 ma50 = np.nanmean(w50, axis=0)
             above_50dma_daily[d] = np.isfinite(curr) & (curr > 0) & (curr > ma50)
 
         if d >= 200:
-            w200 = stock_prices[d - 199: d + 1]
+            w200 = stock_prices[d - 199 : d + 1]
             with np.errstate(invalid="ignore"):
                 ma200 = np.nanmean(w200, axis=0)
             above_200dma_daily[d] = np.isfinite(curr) & (curr > 0) & (curr > ma200)
 
     has_pos_daily = np.isfinite(pos_52w_daily)
 
-    cur_mbin  = np.array(_MOMENTUM_WARMUP["position_bin_scores"])
+    cur_mbin = np.array(_MOMENTUM_WARMUP["position_bin_scores"])
     _vf = SCORING_PARAMS["factors"]["value"]
-    cur_value = (
-        float(_vf["pe_weight"]) * pe_comp
-        + float(_vf["pb_weight"]) * pb_comp
+    cur_value = float(_vf["pe_weight"]) * pe_comp + float(_vf["pb_weight"]) * pb_comp
+    cur_mom = _momentum_score_warmup_vec(bin_indices, has_pos, pos_arr, ret_arr, cur_mbin)
+    sw = np.array(
+        [
+            SCORE_WEIGHTS["value"],
+            SCORE_WEIGHTS["quality"],
+            SCORE_WEIGHTS["income"],
+            SCORE_WEIGHTS["momentum"],
+        ]
     )
-    cur_mom   = _momentum_score_warmup_vec(bin_indices, has_pos, pos_arr, ret_arr, cur_mbin)
-    sw        = np.array([SCORE_WEIGHTS["value"], SCORE_WEIGHTS["quality"],
-                          SCORE_WEIGHTS["income"], SCORE_WEIGHTS["momentum"]])
-    sw        = sw / sw.sum()
+    sw = sw / sw.sum()
     baseline_scores = (
-        sw[0] * cur_value
-        + sw[1] * quality_scores
-        + sw[2] * income_scores
-        + sw[3] * cur_mom
+        sw[0] * cur_value + sw[1] * quality_scores + sw[2] * income_scores + sw[3] * cur_mom
     )
     # The unified peer engine already wrote `value_metric` in compute_metric above;
     # use that as the day-0 score so the sim's initial ranking matches.
     if "value_metric" in agg_df.columns:
-        baseline_scores = pd.to_numeric(agg_df["value_metric"], errors="coerce").fillna(0.0).values.astype(np.float64)
+        baseline_scores = (
+            pd.to_numeric(agg_df["value_metric"], errors="coerce")
+            .fillna(0.0)
+            .values.astype(np.float64)
+        )
 
     print(
         f"Precomputed: {n_stocks} stocks, {len(etf_cols)} ETFs, {n_days} trading days "
@@ -619,6 +665,7 @@ def load_and_precompute(
         momentum_scores=cur_mom,
         dollar_volume_daily=dollar_volume_daily,
         rel_volume_daily=rel_volume_daily,
+        dollar_vol_21d_daily=dollar_vol_21d_daily,
         excluded_mask=excluded_mask_arr,
         vix_prices=vix_prices,
         tradeable_mask_daily=tradeable_mask_daily,
@@ -629,6 +676,7 @@ def load_and_precompute(
     # of resetting to the day<200 "bullish" fallback at their day 0 (regime_scope warns
     # once about the genuinely history-less first 200 days of the full load).
     from .regime_scope import regime_labels
+
     precomp = precomp._replace(regime_labels_daily=regime_labels(precomp))
 
     # Point-in-time fundamentals: replace the static current-snapshot value/quality/income
@@ -637,6 +685,7 @@ def load_and_precompute(
     # explicitly allows the (look-ahead) static fallback.
     if _pit_enabled_for(mode, survivorship_free):
         from backtesting.pit_precompute import build_pit_factor_panels
+
         try:
             _panels = build_pit_factor_panels(
                 symbols=stock_cols,
@@ -657,7 +706,9 @@ def load_and_precompute(
                 quality_scores_daily=_panels["quality_scores_daily"],
                 income_scores_daily=_panels["income_scores_daily"],
             )
-            print("PIT fundamentals: per-day value/quality/income panels built (no static-snapshot look-ahead).")
+            print(
+                "PIT fundamentals: per-day value/quality/income panels built (no static-snapshot look-ahead)."
+            )
         except Exception as exc:
             if not bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False)):
                 raise RuntimeError(

@@ -15,17 +15,19 @@ def render() -> None:
 
     cfg = load_config_raw()
     regime_cfg = cfg.get("regime", {})
-    risk_cfg   = cfg.get("risk", {})
+    risk_cfg = cfg.get("risk", {})
     base_index = cfg.get("index_pct", 0.65)
 
     # ---- Current regime selector (manual, for inspection) -----------------
     st.subheader("Regime inspector")
-    st.info("The bot classifies regime live from SPY/VIX data. Use this panel to inspect what the effective config looks like under each regime.")
+    st.info(
+        "The bot classifies regime live from SPY/VIX data. Use this panel to inspect what the effective config looks like under each regime."
+    )
 
     regime = st.radio("Inspect regime", ["Bullish", "Neutral", "Defensive"], horizontal=True)
 
     # Compute effective values
-    def_cfg  = regime_cfg.get("defensive", {})
+    def_cfg = regime_cfg.get("defensive", {})
     neut_cfg = regime_cfg.get("neutral", {})
 
     def _float(val, fallback: float) -> float:
@@ -47,48 +49,62 @@ def render() -> None:
     mean_rev_blend = _float(def_cfg.get("mean_reversion_blend"), 0.0)
 
     if regime == "Bullish":
-        eff_index  = _float(base_index, 0.72)
-        max_buys   = base_buys
-        stop_adj   = 0.0
+        eff_index = _float(base_index, 0.72)
+        max_buys = base_buys
+        stop_adj = 0.0
         etf_filter = False
         scoring_note = (
             f"Momentum tilt +{momentum_tilt:.0%}: weight shifts from value/quality/income "
-            f"into momentum (alpha engine — chase winners)." if momentum_tilt > 0
+            f"into momentum (alpha engine — chase winners)."
+            if momentum_tilt > 0
             else "No scoring tilt (regime-neutral weights)."
         )
     elif regime == "Neutral":
-        eff_index  = _float(neut_cfg.get("index_pct_override"), _float(base_index, 0.72))
-        max_buys   = _int(neut_cfg.get("max_buys_override"), base_buys)
-        stop_adj   = 0.0
+        eff_index = _float(neut_cfg.get("index_pct_override"), _float(base_index, 0.72))
+        max_buys = _int(neut_cfg.get("max_buys_override"), base_buys)
+        stop_adj = 0.0
         etf_filter = False
         scoring_note = "No scoring tilt (regime-neutral weights)."
     else:  # Defensive
-        eff_index  = _float(def_cfg.get("index_pct_override"), 0.85)
-        max_buys   = _int(def_cfg.get("max_buys_override"), 3)
-        stop_adj   = _float(def_cfg.get("stop_loss_tighten"), 0.05)
+        eff_index = _float(def_cfg.get("index_pct_override"), 0.85)
+        max_buys = _int(def_cfg.get("max_buys_override"), 3)
+        stop_adj = _float(def_cfg.get("stop_loss_tighten"), 0.05)
         etf_filter = True
         scoring_note = (
             f"Mean-reversion blend {mean_rev_blend:.0%}: buy oversold names (contrarian)."
-            if mean_rev_blend > 0 else "No scoring tilt (regime-neutral weights)."
+            if mean_rev_blend > 0
+            else "No scoring tilt (regime-neutral weights)."
         )
 
     base_stop = cfg.get("sell_rules", {}).get("stop_loss_pct", -0.20)
-    eff_stop  = base_stop + stop_adj
+    eff_stop = base_stop + stop_adj
 
     st.subheader(f"Effective config — {regime}")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("ETF allocation", f"{eff_index:.0%}", f"{eff_index - base_index:+.0%} vs base" if eff_index != base_index else "base")
+    c1.metric(
+        "ETF allocation",
+        f"{eff_index:.0%}",
+        f"{eff_index - base_index:+.0%} vs base" if eff_index != base_index else "base",
+    )
     c2.metric("Max active buys", max_buys)
-    c3.metric("Stop-loss pct", f"{eff_stop:.0%}", f"{stop_adj:+.0%} vs base" if stop_adj else "base")
+    c3.metric(
+        "Stop-loss pct", f"{eff_stop:.0%}", f"{stop_adj:+.0%} vs base" if stop_adj else "base"
+    )
     c4.metric("ETF MA filter", "ACTIVE" if etf_filter else "off")
 
     # Alpha-engine scoring behaviour per regime
-    eff_momentum = min(1.0, base_momentum + momentum_tilt) if regime == "Bullish" and momentum_tilt > 0 else base_momentum
+    eff_momentum = (
+        min(1.0, base_momentum + momentum_tilt)
+        if regime == "Bullish" and momentum_tilt > 0
+        else base_momentum
+    )
     s1, s2 = st.columns([1, 3])
     s1.metric(
         "Momentum weight",
         f"{eff_momentum:.0%}",
-        f"{eff_momentum - base_momentum:+.0%} tilt" if regime == "Bullish" and momentum_tilt > 0 else "base",
+        f"{eff_momentum - base_momentum:+.0%} tilt"
+        if regime == "Bullish" and momentum_tilt > 0
+        else "base",
     )
     s2.info(f"**Scoring:** {scoring_note}")
 
@@ -115,9 +131,15 @@ def render() -> None:
     c1, c2 = st.columns(2)
     with c1:
         for k, v in {
-            "max_single_position_pct": f"{risk_cfg.get('max_single_position_pct', '—'):.0%}" if isinstance(risk_cfg.get("max_single_position_pct"), float) else "—",
-            "max_sector_pct":          f"{risk_cfg.get('max_sector_pct', '—'):.0%}" if isinstance(risk_cfg.get("max_sector_pct"), float) else "—",
-            "max_order_pct_of_cash":   f"{risk_cfg.get('max_order_pct_of_cash', '—'):.0%}" if isinstance(risk_cfg.get("max_order_pct_of_cash"), float) else "—",
+            "max_single_position_pct": f"{risk_cfg.get('max_single_position_pct', '—'):.0%}"
+            if isinstance(risk_cfg.get("max_single_position_pct"), float)
+            else "—",
+            "max_sector_pct": f"{risk_cfg.get('max_sector_pct', '—'):.0%}"
+            if isinstance(risk_cfg.get("max_sector_pct"), float)
+            else "—",
+            "max_order_pct_of_cash": f"{risk_cfg.get('max_order_pct_of_cash', '—'):.0%}"
+            if isinstance(risk_cfg.get("max_order_pct_of_cash"), float)
+            else "—",
         }.items():
             st.metric(k, v)
     with c2:

@@ -41,9 +41,10 @@ class RegimeDetector:
     def __init__(self, config=None) -> None:
         if config is None:
             from config.manager import ConfigManager
+
             config = ConfigManager.get()
         self._cfg = config
-        self._rc  = config.regime
+        self._rc = config.regime
         self._history: list[RegimeState] = []
 
     # ── Live detection ──────────────────────────────────────────────────────
@@ -52,7 +53,7 @@ class RegimeDetector:
         """Fetch live SPY + VIX data and classify the current regime."""
         spy_price: float | None = None
         spy_ma200: float | None = None
-        vix_val:   float | None = None
+        vix_val: float | None = None
 
         try:
             spy_df = yf.download(
@@ -105,8 +106,8 @@ class RegimeDetector:
         Confidence is calibrated by how far VIX is from the thresholds.
         """
         rc = self._rc
-        vix_def  = rc.vix_defensive_threshold   # e.g. 30.0
-        vix_neut = rc.vix_neutral_threshold      # e.g. 20.0
+        vix_def = rc.vix_defensive_threshold  # e.g. 30.0
+        vix_neut = rc.vix_neutral_threshold  # e.g. 20.0
         notes: list[str] = []
 
         spy_vs_200dma: float | None = None
@@ -154,9 +155,7 @@ class RegimeDetector:
             confidence = 0.50
             notes.append("Insufficient data — defaulting to neutral")
 
-        prev: RegimeLabel | None = (
-            self._history[-1].regime if self._history else None
-        )
+        prev: RegimeLabel | None = self._history[-1].regime if self._history else None
 
         state = RegimeState(
             regime=raw_regime,
@@ -207,11 +206,13 @@ class RegimeDetector:
 
         spy_closes = spy_df["Close"].squeeze().rename("spy")
         vix_closes = vix_df["Close"].squeeze().rename("vix")
-        spy_ma200  = spy_closes.rolling(200).mean().rename("ma200")
+        spy_ma200 = spy_closes.rolling(200).mean().rename("ma200")
 
-        combined = pd.DataFrame(
-            {"spy": spy_closes, "vix": vix_closes, "ma200": spy_ma200}
-        ).dropna().tail(days)
+        combined = (
+            pd.DataFrame({"spy": spy_closes, "vix": vix_closes, "ma200": spy_ma200})
+            .dropna()
+            .tail(days)
+        )
 
         result: list[RegimeHistoryEntry] = []
         # Use a fresh detector with no history to avoid contaminating self
@@ -236,6 +237,100 @@ class RegimeDetector:
         return result
 
 
-def get_current_regime() -> str:
-    """Return the current market regime string: 'bullish', 'neutral', or 'defensive'."""
-    return RegimeDetector().detect().regime
+# One label per process run. The ETL scores with the regime tilt and the manager then
+# asks again for buys, sells and sizing — each call used to re-download SPY and ^VIX,
+# so a VIX print crossing 20 mid-run (or one failed download) could score the universe
+# as bullish and trade it as neutral.
+_REGIME_CACHE_TTL_S = 6 * 3600
+_REGIME_FALLBACK_MAX_AGE_DAYS = 7
+_regime_cache: tuple[float, str] | None = None
+
+
+def _regime_state_file() -> str:
+    import os
+
+    from core.paths import DATA_DIRECTORY
+
+    return os.path.join(DATA_DIRECTORY, "regime_last.json")
+
+
+def _load_last_regime() -> str | None:
+    """Last label classified from COMPLETE data, if recent enough to trust."""
+    import datetime as _dt
+    import json
+
+    try:
+        with open(_regime_state_file()) as fh:
+            rec = json.load(fh)
+        age = (_dt.date.today() - _dt.date.fromisoformat(rec["date"])).days
+        if 0 <= age <= _REGIME_FALLBACK_MAX_AGE_DAYS and rec.get("regime") in (
+            "bullish",
+            "neutral",
+            "defensive",
+        ):
+            return str(rec["regime"])
+    except Exception:
+        pass
+    return None
+
+
+def _save_last_regime(regime: str, vix: float | None) -> None:
+    import datetime as _dt
+    import json
+
+    from core.paths import atomic_write_text
+
+    try:
+        atomic_write_text(
+            _regime_state_file(),
+            json.dumps({"date": _dt.date.today().isoformat(), "regime": regime, "vix": vix}),
+        )
+    except Exception as exc:  # best-effort; never fail a run on the fallback store
+        logger.debug("could not persist regime state: %s", exc)
+
+
+def reset_regime_cache() -> None:
+    """Forget the per-run label (tests; long-lived processes that want a re-read)."""
+    global _regime_cache
+    _regime_cache = None
+
+
+def get_current_regime(refresh: bool = False) -> str:
+    """Return the current market regime string: 'bullish', 'neutral', or 'defensive'.
+
+    Resolved once per process run (see _REGIME_CACHE_TTL_S). When the VIX download
+    fails the classifier can only see SPY-vs-200DMA — it cannot return anything but
+    bullish/neutral and cannot see a volatility spike — so the last label classified
+    from complete data is used instead while it is at most a week old.
+    """
+    import time as _time
+
+    global _regime_cache
+    if not refresh and _regime_cache is not None:
+        ts, label = _regime_cache
+        if _time.monotonic() - ts < _REGIME_CACHE_TTL_S:
+            return label
+
+    state = RegimeDetector().detect()
+    label = str(state.regime)
+    if state.vix is None:
+        last = _load_last_regime()
+        if last is not None:
+            logger.error(
+                "Regime detection degraded (VIX unavailable; SPY-only says %s) — "
+                "using last complete label %r",
+                label,
+                last,
+            )
+            label = last
+        else:
+            logger.error(
+                "Regime detection degraded (VIX unavailable) and no recent label on "
+                "file — using SPY-only label %r",
+                label,
+            )
+    else:
+        _save_last_regime(label, state.vix)
+
+    _regime_cache = (_time.monotonic(), label)
+    return label

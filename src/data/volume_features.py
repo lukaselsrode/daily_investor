@@ -62,7 +62,7 @@ class DollarVolumeCache:
         if df.empty or "close" not in df.columns or "volume" not in df.columns:
             return None
         dates = df.index.to_numpy(dtype=str)
-        dollar = (df["close"].to_numpy(dtype=float) * df["volume"].to_numpy(dtype=float))
+        dollar = df["close"].to_numpy(dtype=float) * df["volume"].to_numpy(dtype=float)
         return dates, dollar
 
 
@@ -94,10 +94,10 @@ def compute_features_asof(
         vals: list[float] = []
         for col in ("dollar_vol_5d", "dollar_vol_21d", "dollar_vol_63d"):
             n = _HORIZON_ROWS[col]
-            window = dollar[max(0, end - n):end]
+            window = dollar[max(0, end - n) : end]
             window = window[np.isfinite(window)]
             vals.append(float(window.mean()) if len(window) >= _MIN_ROWS[col] else np.nan)
-        w63 = dollar[max(0, end - 63):end]
+        w63 = dollar[max(0, end - 63) : end]
         w63 = w63[np.isfinite(w63)]
         if len(w63) >= _MIN_ROWS["dollar_vol_63d"] and w63.mean() > 0:
             vals.append(float(w63.std() / w63.mean()))
@@ -105,6 +105,31 @@ def compute_features_asof(
             vals.append(np.nan)
         rows[sym] = vals
     return pd.DataFrame.from_dict(rows, orient="index", columns=list(FEATURE_COLS))
+
+
+# The cache holds daily bars; a week of slack covers holidays and a missed run.
+_PRICE_CACHE_STALE_DAYS = 10
+
+
+def _cache_staleness_days(
+    symbols: list[str], asof: _dt.date | str, cache: DollarVolumeCache
+) -> int | None:
+    """Days between asof and the newest cached bar across symbols (None if no cache).
+
+    Negative/zero when the cache reaches asof — always the case in historical
+    rescoring, where the cache extends past the date being scored.
+    """
+    newest = ""
+    for sym in symbols:
+        loaded = cache.series(sym)
+        if loaded is None or len(loaded[0]) == 0:
+            continue
+        last = str(loaded[0][-1])[:10]
+        if last > newest:
+            newest = last
+    if not newest:
+        return None
+    return (_dt.date.fromisoformat(_asof_iso(asof)) - _dt.date.fromisoformat(newest)).days
 
 
 def add_dollar_volume_features(
@@ -135,8 +160,26 @@ def add_dollar_volume_features(
 
     coverage = float(df["dollar_vol_63d"].notna().mean())
 
+    stale_days = _cache_staleness_days(symbols, asof, cache)
+    cache_stale = stale_days is not None and stale_days > _PRICE_CACHE_STALE_DAYS
+    if cache_stale:
+        logger.error(
+            "volume_features: price cache is STALE — newest bar is %d days before "
+            "asof=%s. dollar_vol_21d (the risk.min_dollar_volume gate) falls back to "
+            "ADV x price where available. Refresh with `daily-investor fmp`.",
+            stale_days,
+            _asof_iso(asof),
+        )
+
     if fallback_from_adv and "volume" in df.columns and "current_price" in df.columns:
         missing = df["dollar_vol_21d"].isna()
+        if cache_stale:
+            # The liquidity gate must not run on months-old turnover: prefer the
+            # live ADV x price wherever it exists, keep the cache value otherwise.
+            _live = pd.to_numeric(df["volume"], errors="coerce") * pd.to_numeric(
+                df["current_price"], errors="coerce"
+            )
+            missing = missing | _live.notna()
         if missing.any():
             adv = pd.to_numeric(df["volume"], errors="coerce")
             px = pd.to_numeric(df["current_price"], errors="coerce")
@@ -145,6 +188,9 @@ def add_dollar_volume_features(
     log = logger.warning if coverage < COVERAGE_WARN_THRESHOLD else logger.info
     log(
         "volume_features: asof=%s coverage=%.1f%% (n=%d, fallback=%s)",
-        _asof_iso(asof), coverage * 100, len(df), fallback_from_adv,
+        _asof_iso(asof),
+        coverage * 100,
+        len(df),
+        fallback_from_adv,
     )
     return coverage

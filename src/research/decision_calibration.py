@@ -33,12 +33,13 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-_MIN_SAMPLE = 10   # minimum decisions before calibration is meaningful
+_MIN_SAMPLE = 10  # minimum decisions before calibration is meaningful
 
 
 # ---------------------------------------------------------------------------
 # Calibration result
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class CalibrationResult:
@@ -46,21 +47,21 @@ class CalibrationResult:
     n_with_outcomes: int
 
     # Per-state accuracy
-    exit_accuracy: float             # 0-1: % EXITs that subsequently went down
-    premature_exit_rate: float       # 0-1: % EXITs that went up ≥ 2% afterward
-    false_exit_rate: float           # 0-1: % EXITs that outperformed SPY
-    watch_recovery_rate: float       # 0-1: % WATCHes that recovered within 30d
-    review_precision: float          # 0-1: % REVIEWs eventually justified
+    exit_accuracy: float  # 0-1: % EXITs that subsequently went down
+    premature_exit_rate: float  # 0-1: % EXITs that went up ≥ 2% afterward
+    false_exit_rate: float  # 0-1: % EXITs that outperformed SPY
+    watch_recovery_rate: float  # 0-1: % WATCHes that recovered within 30d
+    review_precision: float  # 0-1: % REVIEWs eventually justified
     hold_outperformance_rate: float  # 0-1: % HOLDs that beat SPY
 
     # Threshold suggestions (these feed the DAE, not the factor engine)
-    suggested_premature_exit_threshold: float   # default 0.45
+    suggested_premature_exit_threshold: float  # default 0.45
     suggested_review_confidence_threshold: float  # default 0.50
 
     # Raw DataFrames for UI display
-    by_state: pd.DataFrame | None = None         # accuracy broken down by state
-    by_exit_driver: pd.DataFrame | None = None   # returns by primary_exit_driver
-    by_regime: pd.DataFrame | None = None        # returns by regime
+    by_state: pd.DataFrame | None = None  # accuracy broken down by state
+    by_exit_driver: pd.DataFrame | None = None  # returns by primary_exit_driver
+    by_regime: pd.DataFrame | None = None  # returns by regime
     confusion_matrix: pd.DataFrame | None = None
     calibration_curve: pd.DataFrame | None = None  # confidence vs actual accuracy
 
@@ -74,8 +75,8 @@ class CalibrationResult:
         Only decision thresholds — never factor weights.
         """
         return {
-            "premature_exit_threshold":      self.suggested_premature_exit_threshold,
-            "review_confidence_threshold":   self.suggested_review_confidence_threshold,
+            "premature_exit_threshold": self.suggested_premature_exit_threshold,
+            "review_confidence_threshold": self.suggested_review_confidence_threshold,
         }
 
 
@@ -83,9 +84,11 @@ class CalibrationResult:
 # I/O helpers
 # ---------------------------------------------------------------------------
 
+
 def _data_dir() -> Path:
     try:
         from core.paths import DATA_DIR
+
         return DATA_DIR
     except Exception:
         return Path(__file__).parent.parent.parent / "data"
@@ -106,9 +109,9 @@ def save_calibration_state(result: CalibrationResult) -> None:
     path = _data_dir() / "calibration_state.json"
     state = result.to_threshold_adjustments()
     state["last_updated"] = pd.Timestamp.now().isoformat()
-    state["n_decisions"]  = result.n_total
+    state["n_decisions"] = result.n_total
     state["premature_exit_rate"] = result.premature_exit_rate
-    state["exit_accuracy"]       = result.exit_accuracy
+    state["exit_accuracy"] = result.exit_accuracy
     try:
         path.write_text(json.dumps(state, indent=2))
     except Exception as exc:
@@ -118,6 +121,7 @@ def save_calibration_state(result: CalibrationResult) -> None:
 # ---------------------------------------------------------------------------
 # Main calibration computation
 # ---------------------------------------------------------------------------
+
 
 def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
     """
@@ -150,10 +154,10 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
             calibration_curve=None,
         )
 
-    exits   = has_30d[has_30d["decision_state"] == "EXIT"]
+    exits = has_30d[has_30d["decision_state"] == "EXIT"]
     watches = has_30d[has_30d["decision_state"] == "WATCH"]
     reviews = has_30d[has_30d["decision_state"] == "REVIEW"]
-    holds   = has_30d[has_30d["decision_state"] == "HOLD"]
+    holds = has_30d[has_30d["decision_state"] == "HOLD"]
 
     def _safe_mean(series, condition_fn) -> float:
         if series.empty:
@@ -166,10 +170,12 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
 
     # ── EXIT accuracy ─────────────────────────────────────────────────────────
     exit_30d = pd.to_numeric(exits["future_30d_return"], errors="coerce").fillna(0.0)
-    exit_accuracy       = _safe_mean(exit_30d, lambda x: x < 0.0)
+    exit_accuracy = _safe_mean(exit_30d, lambda x: x < 0.0)
     premature_exit_rate = _safe_mean(exit_30d, lambda x: x > 0.02)
     false_exit_rate_raw = exits["outperformed_spy_30d"].dropna()
-    false_exit_rate     = round(float(false_exit_rate_raw.mean()), 4) if not false_exit_rate_raw.empty else 0.0
+    false_exit_rate = (
+        round(float(false_exit_rate_raw.mean()), 4) if not false_exit_rate_raw.empty else 0.0
+    )
 
     # ── WATCH recovery ────────────────────────────────────────────────────────
     watch_30d = pd.to_numeric(watches["future_30d_return"], errors="coerce").fillna(0.0)
@@ -179,9 +185,9 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
     # A REVIEW is "precise" if the stock subsequently declined (exit would have been right)
     # OR if it recovered significantly (hold was right and the REVIEW flagged correctly)
     review_30d = pd.to_numeric(reviews["future_30d_return"], errors="coerce").fillna(0.0)
-    review_precision = round(
-        float((abs(review_30d) > 0.05).mean()), 4
-    ) if not reviews.empty else 0.0
+    review_precision = (
+        round(float((abs(review_30d) > 0.05).mean()), 4) if not reviews.empty else 0.0
+    )
 
     # ── HOLD outperformance ───────────────────────────────────────────────────
     hold_spy = holds["outperformed_spy_30d"].dropna()
@@ -191,13 +197,15 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
     by_state_rows = []
     for state, grp in has_30d.groupby("decision_state"):
         r30 = pd.to_numeric(grp["future_30d_return"], errors="coerce")
-        by_state_rows.append({
-            "state":      state,
-            "n":          len(grp),
-            "mean_30d_return":   round(float(r30.mean()), 4) if not r30.empty else None,
-            "pct_positive":      round(float((r30 > 0).mean()), 4) if not r30.empty else None,
-            "pct_negative":      round(float((r30 < 0).mean()), 4) if not r30.empty else None,
-        })
+        by_state_rows.append(
+            {
+                "state": state,
+                "n": len(grp),
+                "mean_30d_return": round(float(r30.mean()), 4) if not r30.empty else None,
+                "pct_positive": round(float((r30 > 0).mean()), 4) if not r30.empty else None,
+                "pct_negative": round(float((r30 < 0).mean()), 4) if not r30.empty else None,
+            }
+        )
     by_state = pd.DataFrame(by_state_rows) if by_state_rows else None
 
     # ── By exit driver ────────────────────────────────────────────────────────
@@ -236,6 +244,7 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
 # Threshold suggestion helpers
 # ---------------------------------------------------------------------------
 
+
 def _suggest_premature_exit_threshold(
     premature_exit_rate: float,
     false_exit_rate: float,
@@ -265,15 +274,16 @@ def _suggest_review_confidence_threshold(review_precision: float) -> float:
     """
     base = 0.50
     if review_precision < 0.30:
-        base = min(0.65, base + 0.08)   # tighten — too many unhelpful reviews
+        base = min(0.65, base + 0.08)  # tighten — too many unhelpful reviews
     elif review_precision > 0.65:
-        base = max(0.38, base - 0.05)   # loosen — reviews are useful
+        base = max(0.38, base - 0.05)  # loosen — reviews are useful
     return round(base, 3)
 
 
 # ---------------------------------------------------------------------------
 # Confusion matrix and calibration curve
 # ---------------------------------------------------------------------------
+
 
 def _compute_by_group(df: pd.DataFrame, group_col: str) -> pd.DataFrame | None:
     """
@@ -290,13 +300,15 @@ def _compute_by_group(df: pd.DataFrame, group_col: str) -> pd.DataFrame | None:
             r30 = pd.to_numeric(grp["future_30d_return"], errors="coerce").dropna()
             if r30.empty:
                 continue
-            rows.append({
-                group_col:           grp_val,
-                "n":                 len(r30),
-                "mean_30d_return":   round(float(r30.mean()), 4),
-                "pct_positive":      round(float((r30 > 0).mean()), 4),
-                "pct_negative":      round(float((r30 < 0).mean()), 4),
-            })
+            rows.append(
+                {
+                    group_col: grp_val,
+                    "n": len(r30),
+                    "mean_30d_return": round(float(r30.mean()), 4),
+                    "pct_positive": round(float((r30 > 0).mean()), 4),
+                    "pct_negative": round(float((r30 < 0).mean()), 4),
+                }
+            )
         rows.sort(key=lambda x: x["mean_30d_return"])
         return pd.DataFrame(rows) if rows else None
     except Exception:
@@ -334,12 +346,14 @@ def _compute_calibration_curve(df: pd.DataFrame) -> pd.DataFrame | None:
             grp = df[df["decision_confidence"] == conf]
             r30 = pd.to_numeric(grp["future_30d_return"], errors="coerce").dropna()
             if not r30.empty:
-                rows.append({
-                    "confidence":      conf,
-                    "n":               len(r30),
-                    "mean_30d_return": round(float(r30.mean()), 4),
-                    "pct_correct":     round(float((r30 < 0).mean()), 4),  # for EXIT decisions
-                })
+                rows.append(
+                    {
+                        "confidence": conf,
+                        "n": len(r30),
+                        "mean_30d_return": round(float(r30.mean()), 4),
+                        "pct_correct": round(float((r30 < 0).mean()), 4),  # for EXIT decisions
+                    }
+                )
         return pd.DataFrame(rows) if rows else None
     except Exception:
         return None

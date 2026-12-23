@@ -20,6 +20,7 @@ Endpoints (only the /stable ones validated on the current key):
 Read paths never hit the network — only `eod_prices(..., allow_fetch=True)` can, and only
 within quota. Safe to call from backtests: cache-only by default.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -109,8 +110,13 @@ def _read_meta(symbol: str) -> dict | None:
         return None
 
 
-def _write_meta(symbol: str, status: str, note: str = "",
-                req_start: str | None = None, req_end: str | None = None) -> None:
+def _write_meta(
+    symbol: str,
+    status: str,
+    note: str = "",
+    req_start: str | None = None,
+    req_end: str | None = None,
+) -> None:
     _ensure_dirs()
     rec = {"status": status, "note": note, "fetched": _today()}
     if req_start is not None:
@@ -191,8 +197,9 @@ def _get(url: str) -> tuple[int, object]:
     raise FMPNetworkError(f"{url.split('?')[0]}: {last_exc}")
 
 
-def eod_prices(symbol: str, start: str, end: str, allow_fetch: bool = False,
-               adjusted: bool = True) -> pd.DataFrame | None:
+def eod_prices(
+    symbol: str, start: str, end: str, allow_fetch: bool = False, adjusted: bool = True
+) -> pd.DataFrame | None:
     """Daily EOD prices for `symbol` over [start, end], cache-first.
 
     Returns a DataFrame indexed by date (columns: open/high/low/close/volume) or None when
@@ -226,9 +233,9 @@ def eod_prices(symbol: str, start: str, end: str, allow_fetch: bool = False,
             return df.loc[(df.index >= start) & (df.index <= end)]
         if fs and fe:
             cover_start, cover_end = min(start, fs), max(end, fe)
-            if start >= fs and end > fe:        # only the tail (recent days) is missing
+            if start >= fs and end > fe:  # only the tail (recent days) is missing
                 fetch_start = fe
-            elif end <= fe and start < fs:      # only the head (deeper history) is missing
+            elif end <= fe and start < fs:  # only the head (deeper history) is missing
                 fetch_end = fs
 
     if meta and meta.get("status") in ("premium", "empty", "error"):
@@ -262,7 +269,9 @@ def eod_prices(symbol: str, start: str, end: str, allow_fetch: bool = False,
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
     df = df.set_index("date").sort_index()
     if adjusted:
-        df = df.rename(columns={"adjOpen": "open", "adjHigh": "high", "adjLow": "low", "adjClose": "close"})
+        df = df.rename(
+            columns={"adjOpen": "open", "adjHigh": "high", "adjLow": "low", "adjClose": "close"}
+        )
     # else: the /full endpoint already returns open/high/low/close/volume.
     keep = [c for c in ("open", "high", "low", "close", "volume") if c in df.columns]
     df = df[keep]
@@ -285,8 +294,9 @@ def eod_prices(symbol: str, start: str, end: str, allow_fetch: bool = False,
 _PERIOD_ENDPOINTS = {"income-statement", "balance-sheet-statement", "cash-flow-statement"}
 
 
-def statement(symbol: str, kind: str, period: str = "quarter", limit: int = 44,
-              allow_fetch: bool = False) -> pd.DataFrame | None:
+def statement(
+    symbol: str, kind: str, period: str = "quarter", limit: int = 44, allow_fetch: bool = False
+) -> pd.DataFrame | None:
     """Cached raw FMP statement for point-in-time fundamentals reconstruction.
 
     kind ∈ {income-statement, balance-sheet-statement, cash-flow-statement, earnings,

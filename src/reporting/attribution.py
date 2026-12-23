@@ -26,14 +26,14 @@ logger = logging.getLogger(__name__)
 # Shared constants (imported by diagnostics.py and plots.py)
 # ---------------------------------------------------------------------------
 
-_STABLE            = "STABLE"
+_STABLE = "STABLE"
 _MODERATELY_STABLE = "MODERATELY_STABLE"
-_UNSTABLE          = "UNSTABLE"
+_UNSTABLE = "UNSTABLE"
 
 _STABILITY_PALETTE = {
-    _STABLE:            "green",
+    _STABLE: "green",
     _MODERATELY_STABLE: "orange",
-    _UNSTABLE:          "red",
+    _UNSTABLE: "red",
 }
 
 
@@ -50,8 +50,10 @@ def _try_matplotlib():
     """Import matplotlib with headless backend. Returns (plt, sns_or_None)."""
     try:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
         try:
             import seaborn as sns
         except ImportError:
@@ -66,6 +68,7 @@ def _try_matplotlib():
 # ---------------------------------------------------------------------------
 # Stability classification
 # ---------------------------------------------------------------------------
+
 
 def classify_stability(
     cv: float,
@@ -83,6 +86,7 @@ def classify_stability(
 # ---------------------------------------------------------------------------
 # Core stability analysis
 # ---------------------------------------------------------------------------
+
 
 def compute_parameter_stability(
     window_results: list[dict],
@@ -105,17 +109,17 @@ def compute_parameter_stability(
     n_windows = len(window_results)
 
     for i, name in enumerate(param_names):
-        avg_vals = np.array([
-            r["params_avg"][i] for r in window_results
-            if r.get("params_avg") is not None
-        ], dtype=float)
+        avg_vals = np.array(
+            [r["params_avg"][i] for r in window_results if r.get("params_avg") is not None],
+            dtype=float,
+        )
 
         if len(avg_vals) == 0:
             continue
 
-        mean   = float(avg_vals.mean())
-        std    = float(avg_vals.std())
-        cv     = float(std / abs(mean)) if abs(mean) > 1e-9 else 0.0
+        mean = float(avg_vals.mean())
+        std = float(avg_vals.std())
+        cv = float(std / abs(mean)) if abs(mean) > 1e-9 else 0.0
 
         sc_spreads = []
         for r in window_results:
@@ -130,22 +134,24 @@ def compute_parameter_stability(
         else:
             within_1std = 1.0
 
-        norm_cv     = min(cv     / max(cv_threshold,     1e-9), 1.0)
+        norm_cv = min(cv / max(cv_threshold, 1e-9), 1.0)
         norm_spread = min(sc_spread / max(spread_threshold, 1e-9), 1.0)
         instability = 0.50 * norm_cv + 0.50 * norm_spread
 
         stability = classify_stability(cv, sc_spread, cv_threshold, spread_threshold)
 
-        rows.append({
-            "param":                 name,
-            "mean":                  round(mean,          4),
-            "stddev":                round(std,           4),
-            "cv":                    round(cv,            4),
-            "sharpe_calmar_spread":  round(sc_spread,     4),
-            "convergence_frequency": round(within_1std,   3),
-            "instability_score":     round(instability,   3),
-            "stability":             stability,
-        })
+        rows.append(
+            {
+                "param": name,
+                "mean": round(mean, 4),
+                "stddev": round(std, 4),
+                "cv": round(cv, 4),
+                "sharpe_calmar_spread": round(sc_spread, 4),
+                "convergence_frequency": round(within_1std, 3),
+                "instability_score": round(instability, 3),
+                "stability": stability,
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -153,6 +159,7 @@ def compute_parameter_stability(
 # ---------------------------------------------------------------------------
 # AttributionReporter
 # ---------------------------------------------------------------------------
+
 
 class AttributionReporter:
     """Parameter stability attribution and (future) factor attribution."""
@@ -183,6 +190,7 @@ class AttributionReporter:
     def factor_attribution(self, trades: list[TradeRecord]) -> dict:
         """P&L breakdown by exit type for sell trades (proxy for factor attribution)."""
         from collections import defaultdict
+
         breakdown: dict = defaultdict(lambda: {"count": 0, "total_pnl": 0.0})
         for t in trades:
             if t.side == "sell":
@@ -215,7 +223,10 @@ class AttributionReporter:
     def exit_type_breakdown(self, trades: list[TradeRecord]) -> dict:
         """Count and P&L summary grouped by exit type for sell trades."""
         from collections import defaultdict
-        breakdown: dict = defaultdict(lambda: {"count": 0, "total_pnl": 0.0, "wins": 0, "losses": 0})
+
+        breakdown: dict = defaultdict(
+            lambda: {"count": 0, "total_pnl": 0.0, "wins": 0, "losses": 0}
+        )
         for t in trades:
             if t.side == "sell":
                 key = t.exit_type or "unknown"

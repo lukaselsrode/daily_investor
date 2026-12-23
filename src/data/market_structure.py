@@ -34,11 +34,18 @@ logger = logging.getLogger(__name__)
 
 STALE_DAYS = 7
 
+# Upper bound on already-cached symbols re-fetched per run (oldest first). The
+# ratings endpoint is one HTTP call PER SYMBOL, so refreshing a ~6k universe in
+# one go would add thousands of serial requests to the ETL. 1000/run still
+# cycles the whole universe inside STALE_DAYS on a daily schedule. Symbols with
+# no cache row at all are always fetched and do not count against the cap.
+MAX_STALE_REFRESH_PER_RUN = 1000
+
 _INSTRUMENT_FIELDS = [
     "maintenance_ratio",
     "day_trade_ratio",
     "country",
-    "type",           # stored as instrument_type
+    "type",  # stored as instrument_type
     "margin_initial_ratio",
 ]
 
@@ -72,6 +79,7 @@ _SCHEMA_COLS = [
 
 def _data_dir() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR
 
 
@@ -111,21 +119,48 @@ def _is_fresh(row: pd.Series) -> bool:
         return False
 
 
+def _is_null(v: object) -> bool:
+    return v is None or (isinstance(v, float) and pd.isna(v)) or str(v) in ("", "None", "nan")
+
+
+def _select_refresh(symbols: list[str], cache: pd.DataFrame) -> tuple[list[str], int]:
+    """Symbols to fetch this run: every MISSING one plus the oldest not-fresh ones.
+
+    Returns (to_fetch, n_deferred). Staleness used to be checked only when no
+    symbol was missing; with new listings arriving daily that branch never ran
+    and cached rows aged without bound (median 202 days against STALE_DAYS=7).
+    """
+    if cache.empty:
+        return list(symbols), 0
+    wanted = set(symbols)
+    sub = cache[cache["symbol"].isin(wanted)]
+    cached_syms = set(sub["symbol"].dropna())
+    missing = [s for s in symbols if s not in cached_syms]
+    not_fresh = sub[~sub.apply(_is_fresh, axis=1)] if not sub.empty else sub
+    # Oldest first; an unparseable/blank stamp sorts as oldest.
+    age_key = pd.to_datetime(not_fresh["fetched_date"], errors="coerce").fillna(pd.Timestamp.min)
+    ordered = [str(s) for s in not_fresh.assign(_k=age_key).sort_values("_k")["symbol"]]
+    ordered = list(dict.fromkeys(ordered))
+    take = ordered[:MAX_STALE_REFRESH_PER_RUN]
+    return missing + take, len(ordered) - len(take)
+
+
 def _fetch_instruments(symbols: list[str]) -> dict[str, dict]:
     """Fetch instrument-level fields for a list of symbols."""
     result: dict[str, dict] = {}
     try:
         import robin_stocks.robinhood as rb
+
         raw = rb.get_instruments_by_symbols(symbols) or []
         for item in raw:
             if not item or "symbol" not in item:
                 continue
             sym = item["symbol"]
             result[sym] = {
-                "maintenance_ratio":   item.get("maintenance_ratio"),
-                "day_trade_ratio":     item.get("day_trade_ratio"),
-                "instrument_type":     item.get("type"),
-                "country":             item.get("country"),
+                "maintenance_ratio": item.get("maintenance_ratio"),
+                "day_trade_ratio": item.get("day_trade_ratio"),
+                "instrument_type": item.get("type"),
+                "country": item.get("country"),
                 "margin_initial_ratio": item.get("margin_initial_ratio"),
             }
     except Exception as exc:
@@ -139,8 +174,9 @@ def _fetch_fundamentals(symbols: list[str]) -> dict[str, dict]:
     batch_size = 50
     try:
         import robin_stocks.robinhood as rb
+
         for i in range(0, len(symbols), batch_size):
-            batch = symbols[i:i + batch_size]
+            batch = symbols[i : i + batch_size]
             try:
                 raw = rb.get_fundamentals(batch) or []
                 for item in raw:
@@ -148,12 +184,12 @@ def _fetch_fundamentals(symbols: list[str]) -> dict[str, dict]:
                         continue
                     sym = item["symbol"]
                     result[sym] = {
-                        "market_cap":    item.get("market_cap"),
-                        "description":   item.get("description"),
+                        "market_cap": item.get("market_cap"),
+                        "description": item.get("description"),
                         "num_employees": item.get("num_employees"),
-                        "year_founded":  item.get("year_founded"),
-                        "pe_ratio":      item.get("pe_ratio"),
-                        "pb_ratio":      item.get("pb_ratio"),
+                        "year_founded": item.get("year_founded"),
+                        "pe_ratio": item.get("pe_ratio"),
+                        "pb_ratio": item.get("pb_ratio"),
                     }
             except Exception as exc:
                 logger.warning("get_fundamentals batch %d failed: %s", i, exc)
@@ -179,8 +215,14 @@ def _fetch_ratings(symbols: list[str]) -> dict[str, dict]:
     except Exception as exc:
         logger.warning("get_ratings import failed: %s", exc)
         return result
+    from core.progress import track
+
+    _bar_cm = track(len(symbols), "Analyst ratings", "symbols") if len(symbols) > 25 else None
+    _bar = _bar_cm.__enter__() if _bar_cm is not None else None
     for sym in symbols:
         try:
+            if _bar is not None:
+                _bar.advance(note=sym)
             raw = rb.get_ratings(sym) or {}
             summary = raw.get("summary") if isinstance(raw, dict) else None
             if not summary:
@@ -192,11 +234,13 @@ def _fetch_ratings(symbols: list[str]) -> dict[str, dict]:
             if tot <= 0:
                 continue
             result[sym] = {
-                "analyst_buy_pct":     round(b / tot, 4),
+                "analyst_buy_pct": round(b / tot, 4),
                 "analyst_num_ratings": tot,
             }
         except Exception as exc:
             logger.debug("get_ratings failed for %s: %s", sym, exc)
+    if _bar_cm is not None:
+        _bar_cm.__exit__(None, None, None)
     return result
 
 
@@ -209,11 +253,36 @@ def refresh_market_structure(symbols: list[str]) -> dict[str, dict]:
     if not symbols:
         return {}
 
-    instruments = _fetch_instruments(symbols)
-    fundamentals = _fetch_fundamentals(symbols)
+    from core.progress import status
+
+    with status(f"Instrument metadata for {len(symbols):,} symbols"):
+        instruments = _fetch_instruments(symbols)
+    with status(f"Cap / valuation fields for {len(symbols):,} symbols"):
+        fundamentals = _fetch_fundamentals(symbols)
     ratings = _fetch_ratings(symbols)
 
+    # get_instruments_by_symbols swallows its own errors and yields nothing when
+    # the broker is unreachable / logged out. An empty answer for a non-empty
+    # request is a FAILED fetch, not "these symbols have no data" — it must not
+    # be stamped fresh (2026-12-03: 900 rows were written with null
+    # instrument_type/country and then trusted as current).
+    instruments_ok = bool(instruments)
+    if not instruments_ok:
+        logger.warning(
+            "market_structure: instruments fetch returned nothing for %d symbols — "
+            "keeping existing rows and NOT stamping them fresh",
+            len(symbols),
+        )
+
+    existing = _load_cache()
+    prior: dict[str, dict] = {}
+    if not existing.empty:
+        hit = existing[existing["symbol"].isin(symbols)]
+        prior = {str(r["symbol"]): r.to_dict() for _, r in hit.iterrows()}
+        existing = existing[~existing["symbol"].isin(symbols)]
+
     today = datetime.date.today().isoformat()
+    value_cols = [c for c in _SCHEMA_COLS if c not in ("symbol", "fetched_date")]
     rows = []
     merged: dict[str, dict] = {}
     for sym in symbols:
@@ -222,27 +291,28 @@ def refresh_market_structure(symbols: list[str]) -> dict[str, dict]:
         rate = ratings.get(sym, {})
         combined = {**inst, **fund, **rate}
         merged[sym] = combined
-        rows.append({
-            "symbol":             sym,
-            "fetched_date":       today,
-            "maintenance_ratio":  combined.get("maintenance_ratio"),
-            "day_trade_ratio":    combined.get("day_trade_ratio"),
-            "instrument_type":    combined.get("instrument_type"),
-            "country":            combined.get("country"),
-            "margin_initial_ratio": combined.get("margin_initial_ratio"),
-            "market_cap":         combined.get("market_cap"),
-            "description":        combined.get("description"),
-            "num_employees":      combined.get("num_employees"),
-            "analyst_buy_pct":    combined.get("analyst_buy_pct"),
-            "analyst_num_ratings": combined.get("analyst_num_ratings"),
-            "year_founded":       combined.get("year_founded"),
-            "pe_ratio":           combined.get("pe_ratio"),
-            "pb_ratio":           combined.get("pb_ratio"),
-        })
-
-    existing = _load_cache()
-    if not existing.empty:
-        existing = existing[~existing["symbol"].isin(symbols)]
+        old = prior.get(sym)
+        fetched = {c: combined.get(c) for c in value_cols}
+        got_any = any(not _is_null(v) for v in fetched.values())
+        if old is None and not got_any:
+            # Nothing cached and nothing fetched. If the broker answered, it
+            # simply does not know this symbol — cache that negative so it is
+            # not re-requested every run. If the fetch failed, write no row:
+            # the symbol stays MISSING and is retried next run.
+            if instruments_ok:
+                rows.append({"symbol": sym, "fetched_date": today, **fetched})
+            continue
+        row = {"symbol": sym}
+        # Field-level merge: a null from this fetch never erases a cached value.
+        for c in value_cols:
+            new_v = fetched[c]
+            row[c] = new_v if not _is_null(new_v) else (old.get(c) if old else None)
+        # Fresh only when the fetch actually worked; otherwise keep the old
+        # stamp (or none) so the row stays stale and is retried.
+        row["fetched_date"] = (
+            today if instruments_ok else (old.get("fetched_date") if old else None)
+        )
+        rows.append(row)
 
     updated = pd.concat([existing, pd.DataFrame(rows, columns=_SCHEMA_COLS)], ignore_index=True)
     _save_cache(updated)
@@ -263,18 +333,14 @@ def load_market_structure(
     """
     cache = _load_cache()
 
-    if cache.empty:
-        stale = list(symbols)
-    else:
-        cached_syms = set(cache["symbol"].dropna())
-        stale = [s for s in symbols if s not in cached_syms]
-        if not stale:
-            # Check freshness for cached entries
-            sub = cache[cache["symbol"].isin(symbols)]
-            stale = [
-                str(r["symbol"]) for _, r in sub.iterrows()
-                if not _is_fresh(r)
-            ]
+    stale, deferred = _select_refresh(symbols, cache)
+    if deferred and auto_refresh:
+        logger.info(
+            "market_structure: %d stale symbols deferred to later runs "
+            "(cap %d per run, oldest first)",
+            deferred,
+            MAX_STALE_REFRESH_PER_RUN,
+        )
 
     if stale and auto_refresh:
         try:
@@ -311,19 +377,19 @@ def load_market_structure(
             return int(v) if v is not None else None
 
         result[sym] = {
-            "maintenance_ratio":    _f("maintenance_ratio"),
-            "day_trade_ratio":      _f("day_trade_ratio"),
-            "instrument_type":      _s("instrument_type"),
-            "country":              _s("country"),
+            "maintenance_ratio": _f("maintenance_ratio"),
+            "day_trade_ratio": _f("day_trade_ratio"),
+            "instrument_type": _s("instrument_type"),
+            "country": _s("country"),
             "margin_initial_ratio": _f("margin_initial_ratio"),
-            "market_cap":           _f("market_cap"),
-            "description":          _s("description"),
-            "num_employees":        _i("num_employees"),
-            "analyst_buy_pct":      _f("analyst_buy_pct"),
-            "analyst_num_ratings":  _i("analyst_num_ratings"),
-            "year_founded":         _i("year_founded"),
-            "pe_ratio":             _f("pe_ratio"),
-            "pb_ratio":             _f("pb_ratio"),
+            "market_cap": _f("market_cap"),
+            "description": _s("description"),
+            "num_employees": _i("num_employees"),
+            "analyst_buy_pct": _f("analyst_buy_pct"),
+            "analyst_num_ratings": _i("analyst_num_ratings"),
+            "year_founded": _i("year_founded"),
+            "pe_ratio": _f("pe_ratio"),
+            "pb_ratio": _f("pb_ratio"),
         }
 
     return result
@@ -333,9 +399,19 @@ def load_market_structure(
 # merged in during ETL (data.market.get_data) so the strategy/portfolio layer reads
 # them as columns rather than calling load_market_structure() live at decision time.
 MARKET_STRUCTURE_DF_COLS: list[str] = [
-    "maintenance_ratio", "day_trade_ratio", "instrument_type", "country",
-    "margin_initial_ratio", "market_cap", "num_employees", "description",
-    "analyst_buy_pct", "analyst_num_ratings", "year_founded", "pe_ratio", "pb_ratio",
+    "maintenance_ratio",
+    "day_trade_ratio",
+    "instrument_type",
+    "country",
+    "margin_initial_ratio",
+    "market_cap",
+    "num_employees",
+    "description",
+    "analyst_buy_pct",
+    "analyst_num_ratings",
+    "year_founded",
+    "pe_ratio",
+    "pb_ratio",
 ]
 
 

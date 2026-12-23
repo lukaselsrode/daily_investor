@@ -68,12 +68,13 @@ _MIN_DAYS_BEFORE_TAKE_PROFIT = SELL_RULES.get("minimum_days_before_take_profit",
 
 # Harvest partial exit — mirrors live HARVEST action (partial profit-taking)
 _HARVEST_PROFIT_THRESHOLD = float(EXIT_DECISION_PARAMS.get("harvest_profit_threshold", 0.30))
-_HARVEST_FRACTION         = float(EXIT_DECISION_PARAMS.get("harvest_fraction",          0.40))
+_HARVEST_FRACTION = float(EXIT_DECISION_PARAMS.get("harvest_fraction", 0.40))
 
 
 # ---------------------------------------------------------------------------
 # Public entry: default params
 # ---------------------------------------------------------------------------
+
 
 def get_default_params() -> np.ndarray:
     """
@@ -89,28 +90,34 @@ def get_default_params() -> np.ndarray:
       [9]    value_pe_weight
       [10-15] momentum input sub-weights (rs_3m, rs_6m, risk_adj_3m, trend_structure, return_1m, return_5d)
     """
-    sw  = SCORE_WEIGHTS
+    sw = SCORE_WEIGHTS
     v2w = MOMENTUM_INPUT_PARAMS.get("weights", {})
-    return np.array([
-        sw["value"], sw["quality"], sw["income"], sw["momentum"],
-        INDEX_PCT,
-        METRIC_THRESHOLD,
-        SELL_RULES["take_profit_pct"],
-        SELL_RULES["sell_weak_value_below"],
-        SELL_RULES["trailing_stop_pct"],
-        SCORING_PARAMS["factors"]["value"]["pe_weight"],
-        v2w.get("rs_3m",           0.25),
-        v2w.get("rs_6m",           0.25),
-        v2w.get("risk_adj_3m",     0.20),
-        v2w.get("trend_structure", 0.15),
-        v2w.get("return_1m",       0.10),
-        v2w.get("return_5d",       0.05),
-    ])
+    return np.array(
+        [
+            sw["value"],
+            sw["quality"],
+            sw["income"],
+            sw["momentum"],
+            INDEX_PCT,
+            METRIC_THRESHOLD,
+            SELL_RULES["take_profit_pct"],
+            SELL_RULES["sell_weak_value_below"],
+            SELL_RULES["trailing_stop_pct"],
+            SCORING_PARAMS["factors"]["value"]["pe_weight"],
+            v2w.get("rs_3m", 0.25),
+            v2w.get("rs_6m", 0.25),
+            v2w.get("risk_adj_3m", 0.20),
+            v2w.get("trend_structure", 0.15),
+            v2w.get("return_1m", 0.10),
+            v2w.get("return_5d", 0.05),
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
 
 def _col_arr(df: pd.DataFrame, name: str, default: float = 0.0) -> np.ndarray:
     if name in df.columns:
@@ -130,13 +137,13 @@ def _momentum_score_warmup_vec(
     mp = MOMENTUM_WARMUP_PARAMS
     base = np.where(has_pos, mbin_scores[bin_indices], 0.0)
 
-    has_r1m  = np.isfinite(return_1m)
-    low_pos  = has_pos & (pos_52w < mp["return_1m_low_position_cutoff"]) & has_r1m
+    has_r1m = np.isfinite(return_1m)
+    low_pos = has_pos & (pos_52w < mp["return_1m_low_position_cutoff"]) & has_r1m
     recovery = low_pos & (return_1m >= mp["return_1m_recovery_threshold"])
-    falling  = low_pos & (return_1m <= mp["return_1m_falling_knife_threshold"])
+    falling = low_pos & (return_1m <= mp["return_1m_falling_knife_threshold"])
 
-    base = base + np.where(recovery, mp["return_1m_recovery_bonus"],        0.0)
-    base = base - np.where(falling,  mp["return_1m_falling_knife_penalty"], 0.0)
+    base = base + np.where(recovery, mp["return_1m_recovery_bonus"], 0.0)
+    base = base - np.where(falling, mp["return_1m_falling_knife_penalty"], 0.0)
     return base
 
 
@@ -146,7 +153,7 @@ def _pct_rank_vec(arr: np.ndarray) -> np.ndarray:
     finite = np.isfinite(arr)
     if finite.sum() < 2:
         return out
-    vals  = arr[finite]
+    vals = arr[finite]
     ranks = (vals.argsort().argsort() + 1) / (finite.sum() + 1)
     out[finite] = ranks * 2 - 1
     return out
@@ -165,28 +172,26 @@ def _thesis_intact_vec(
     quality/momentum in [-1, 1]; pnl is fractional P/L; rank01 is the universe
     percentile rank in [0, 1].
     """
-    acc   = np.zeros_like(pnl, dtype=np.float64)
+    acc = np.zeros_like(pnl, dtype=np.float64)
     denom = np.zeros_like(pnl, dtype=np.float64)
 
     q_fin = np.isfinite(qual)
     q_norm = np.clip((qual + 0.5) / 1.5, 0.0, 1.0)
-    acc   += np.where(q_fin, q_norm, 0.0)
+    acc += np.where(q_fin, q_norm, 0.0)
     denom += q_fin
 
     m_fin = np.isfinite(mom)
-    m_norm = np.where(mom >= 0.10, 1.0,
-              np.where(mom >= 0.0, 0.6, np.maximum(0.0, 0.5 + mom)))
-    acc   += np.where(m_fin, m_norm, 0.0)
+    m_norm = np.where(mom >= 0.10, 1.0, np.where(mom >= 0.0, 0.6, np.maximum(0.0, 0.5 + mom)))
+    acc += np.where(m_fin, m_norm, 0.0)
     denom += m_fin
 
     p_fin = np.isfinite(pnl)
-    r_norm = np.where(pnl >= 0.05, 1.0,
-              np.where(pnl >= 0.0, 0.7, np.maximum(0.0, 0.5 + pnl * 2.0)))
-    acc   += np.where(p_fin, r_norm, 0.0)
+    r_norm = np.where(pnl >= 0.05, 1.0, np.where(pnl >= 0.0, 0.7, np.maximum(0.0, 0.5 + pnl * 2.0)))
+    acc += np.where(p_fin, r_norm, 0.0)
     denom += p_fin
 
     k_fin = np.isfinite(rank01)
-    acc   += np.where(k_fin, rank01, 0.0)
+    acc += np.where(k_fin, rank01, 0.0)
     denom += k_fin
 
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -210,7 +215,7 @@ def _progress_vec(
     """
     with np.errstate(invalid="ignore"):
         price_term = (peak > 0.0) & np.isfinite(prices) & (prices >= peak * (1.0 - reclaim_band))
-        mom_term   = mom >= mom_floor
+        mom_term = mom >= mom_floor
     return price_term | mom_term
 
 
@@ -243,43 +248,43 @@ def _dae_soft_exit_full_exit(
     and are treated as absent (False / 0), which can only make exits *more* likely.
     """
     hard_score_floor = floors["hard_exit_score_below"]
-    tis_hard_floor   = floors["thesis_intact_hard_exit_below"]
-    harvest_pct      = floors["harvest_profit_threshold"]
-    trim_pct         = floors["trim_profit_threshold"]
-    pnl_floor        = floors["positive_pnl_review_floor"]
-    mom_floor        = floors["positive_momentum_review_floor"]
-    qual_floor       = floors["strong_quality_review_floor"]
-    tis_floor        = floors["thesis_intact_review_floor"]
-    pnl_dg           = floors["positive_pnl_exit_downgrade"]
-    mom_dg           = floors["positive_momentum_exit_downgrade"]
-    qual_dg          = floors["strong_quality_exit_downgrade"]
+    tis_hard_floor = floors["thesis_intact_hard_exit_below"]
+    harvest_pct = floors["harvest_profit_threshold"]
+    trim_pct = floors["trim_profit_threshold"]
+    pnl_floor = floors["positive_pnl_review_floor"]
+    mom_floor = floors["positive_momentum_review_floor"]
+    qual_floor = floors["strong_quality_review_floor"]
+    tis_floor = floors["thesis_intact_review_floor"]
+    pnl_dg = floors["positive_pnl_exit_downgrade"]
+    mom_dg = floors["positive_momentum_exit_downgrade"]
+    qual_dg = floors["strong_quality_exit_downgrade"]
 
-    positive_pnl = (pnl >= pnl_floor)   & pnl_dg
-    positive_mom = (mom >= mom_floor)   & mom_dg
-    strong_qual  = (qual >= qual_floor) & qual_dg
-    thesis_ok    = tis >= tis_floor
+    positive_pnl = (pnl >= pnl_floor) & pnl_dg
+    positive_mom = (mom >= mom_floor) & mom_dg
+    strong_qual = (qual >= qual_floor) & qual_dg
+    thesis_ok = tis >= tis_floor
 
-    mom_bad  = mom  < -0.20
+    mom_bad = mom < -0.20
     qual_bad = qual < -0.20
     score_collapsed = snw < hard_score_floor
-    thesis_broken   = tis < tis_hard_floor
+    thesis_broken = tis < tis_hard_floor
 
     confirmed_breakdown = score_collapsed & thesis_broken & mom_bad & qual_bad
     harvest_q = (pnl >= harvest_pct) & pnl_dg & (positive_mom | thesis_ok)
-    trim_q    = (pnl >= trim_pct)    & pnl_dg & positive_mom & ~harvest_q
+    trim_q = (pnl >= trim_pct) & pnl_dg & positive_mom & ~harvest_q
     has_any_positive = positive_pnl | positive_mom | strong_qual | thesis_ok
     all_negative = mom_bad & qual_bad & (pnl < -0.05)
 
     # Resolve the tree precedence into a single full-exit mask.
     full_exit = confirmed_breakdown.copy()
     remaining = cand & ~confirmed_breakdown
-    remaining = remaining & ~harvest_q          # HARVEST downgrade — not a full exit
-    remaining = remaining & ~trim_q             # TRIM downgrade — not a full exit
-    remaining = remaining & ~has_any_positive   # REVIEW — hold
+    remaining = remaining & ~harvest_q  # HARVEST downgrade — not a full exit
+    remaining = remaining & ~trim_q  # TRIM downgrade — not a full exit
+    remaining = remaining & ~has_any_positive  # REVIEW — hold
     full_exit |= remaining & all_negative
     remaining = remaining & ~all_negative
-    remaining = remaining & score_collapsed     # WATCH (~collapsed) holds; collapsed falls through
-    full_exit |= remaining                       # EXIT — score collapsed, no positives
+    remaining = remaining & score_collapsed  # WATCH (~collapsed) holds; collapsed falls through
+    full_exit |= remaining  # EXIT — score collapsed, no positives
     return cand & full_exit
 
 
@@ -306,7 +311,7 @@ def _momentum_score_multifactor_vec(
     optional peer-2 rel_volume confirmation input (7th weight, 0.0 = off)."""
     cfg = MOMENTUM_INPUT_PARAMS
     pen = cfg["penalties"]
-    n   = precomp.prices.shape[1]
+    n = precomp.prices.shape[1]
     zeros = np.zeros(n)
 
     def _get(arr, default_val=0.0):
@@ -319,8 +324,8 @@ def _momentum_score_multifactor_vec(
             return np.full(n, default_val)
         return arr[day]
 
-    rs3m  = _get(precomp.rs_3m_daily)
-    rs6m  = _get(precomp.rs_6m_daily)
+    rs3m = _get(precomp.rs_3m_daily)
+    rs6m = _get(precomp.rs_6m_daily)
     ret3m = _get(precomp.ret_3m_daily)
     vol3m = _get(precomp.vol_3m_daily, 0.20)
     ret1m = precomp.return_1m_daily[day]
@@ -333,25 +338,29 @@ def _momentum_score_multifactor_vec(
     with np.errstate(invalid="ignore"):
         risk_adj = ret3m / safe_vol
 
-    a50  = (precomp.above_50dma_daily[day]  if precomp.above_50dma_daily  is not None else zeros).astype(bool)
-    a200 = (precomp.above_200dma_daily[day] if precomp.above_200dma_daily is not None else zeros).astype(bool)
+    a50 = (
+        precomp.above_50dma_daily[day] if precomp.above_50dma_daily is not None else zeros
+    ).astype(bool)
+    a200 = (
+        precomp.above_200dma_daily[day] if precomp.above_200dma_daily is not None else zeros
+    ).astype(bool)
     trend = np.select([a50 & a200, a50 & ~a200, ~a50 & a200], [0.5, 0.1, -0.1], default=-0.5)
 
     raw = np.abs(np.asarray(mom_weights_raw, dtype=float))
     raw_w = np.zeros(7)
-    raw_w[:min(7, raw.size)] = raw[:7]
+    raw_w[: min(7, raw.size)] = raw[:7]
     total = raw_w.sum()
     if total < 1e-9:
         total = 1.0
     w = raw_w / total
 
     score = (
-        w[0] * _pct_rank_vec(rs3m)     +
-        w[1] * _pct_rank_vec(rs6m)     +
-        w[2] * _pct_rank_vec(risk_adj) +
-        w[3] * trend                    +
-        w[4] * _pct_rank_vec(ret1m)    +
-        w[5] * _pct_rank_vec(ret5d)
+        w[0] * _pct_rank_vec(rs3m)
+        + w[1] * _pct_rank_vec(rs6m)
+        + w[2] * _pct_rank_vec(risk_adj)
+        + w[3] * trend
+        + w[4] * _pct_rank_vec(ret1m)
+        + w[5] * _pct_rank_vec(ret5d)
     )
     if w[6] > 0.0:
         # rel_volume: NaN (no dollar-volume panel) ranks neutral 0.0, matching the
@@ -360,9 +369,9 @@ def _momentum_score_multifactor_vec(
         rel = _get(precomp.rel_volume_daily, np.nan)
         score = score + w[6] * _pct_rank_vec(rel)
 
-    score -= np.where(ret3m < pen["falling_knife_3m_threshold"],  pen["falling_knife_penalty"],  0.0)
-    score -= np.where(pos52  > pen["overextension_52w_threshold"], pen["overextension_penalty"],  0.0)
-    score -= np.where(vol3m  > pen["high_vol_annual_threshold"],    pen["high_vol_penalty"],       0.0)
+    score -= np.where(ret3m < pen["falling_knife_3m_threshold"], pen["falling_knife_penalty"], 0.0)
+    score -= np.where(pos52 > pen["overextension_52w_threshold"], pen["overextension_penalty"], 0.0)
+    score -= np.where(vol3m > pen["high_vol_annual_threshold"], pen["high_vol_penalty"], 0.0)
 
     return np.clip(score, cfg["clamp_low"], cfg["clamp_high"])
 
@@ -370,6 +379,7 @@ def _momentum_score_multifactor_vec(
 # ---------------------------------------------------------------------------
 # Window split
 # ---------------------------------------------------------------------------
+
 
 def split_price_window(n_days: int, train_pct: float) -> tuple[slice, slice]:
     """Split n_days into train and validation slices."""
@@ -380,6 +390,7 @@ def split_price_window(n_days: int, train_pct: float) -> tuple[slice, slice]:
 # ---------------------------------------------------------------------------
 # Performance metrics
 # ---------------------------------------------------------------------------
+
 
 def compute_performance_metrics(daily_values: np.ndarray) -> dict:
     """Return sharpe, calmar, max_drawdown, total_return for a daily-value series."""
@@ -395,7 +406,7 @@ def compute_performance_metrics(daily_values: np.ndarray) -> dict:
     if len(daily_rets) > 2 and daily_rets.std() > 0:
         sharpe = float((daily_rets.mean() / daily_rets.std()) * np.sqrt(252))
 
-    cum      = daily_values / daily_values[0]
+    cum = daily_values / daily_values[0]
     roll_max = np.maximum.accumulate(cum)
     drawdowns = np.where(roll_max > 0, cum / roll_max - 1.0, 0.0)
     max_drawdown = float(drawdowns.min())
@@ -404,7 +415,12 @@ def compute_performance_metrics(daily_values: np.ndarray) -> dict:
     if max_drawdown < -0.001:
         calmar = float(total_return / abs(max_drawdown))
 
-    return {"sharpe": sharpe, "calmar": calmar, "max_drawdown": max_drawdown, "total_return": total_return}
+    return {
+        "sharpe": sharpe,
+        "calmar": calmar,
+        "max_drawdown": max_drawdown,
+        "total_return": total_return,
+    }
 
 
 def information_ratio(active_values: np.ndarray, bench_values: np.ndarray) -> float:
@@ -434,6 +450,7 @@ def information_ratio(active_values: np.ndarray, bench_values: np.ndarray) -> fl
 # Scoring
 # ---------------------------------------------------------------------------
 
+
 def score_stocks(precomp: PrecomputedData, params: np.ndarray) -> np.ndarray:
     """Compute per-stock scores. Uses day-0 snapshot — prefer score_stocks_at_day for simulation."""
     return score_stocks_at_day(precomp, params, 0)
@@ -452,7 +469,7 @@ def _oversold_score_at_day(precomp: PrecomputedData, day: int, ma_window: int = 
     n_stocks = precomp.prices.shape[1]
     if day < ma_window:
         return np.zeros(n_stocks)
-    window = precomp.prices[day - ma_window:day]
+    window = precomp.prices[day - ma_window : day]
     with np.errstate(invalid="ignore", divide="ignore"):
         ma = np.nanmean(window, axis=0)
         px = precomp.prices[day]
@@ -482,9 +499,9 @@ def _low_vol_score_at_day(precomp: PrecomputedData, day: int) -> np.ndarray:
     return _pct_rank_vec(-vol)
 
 
-def _residmom_score_at_day(precomp: PrecomputedData, day: int,
-                           beta_win: int = 252, form_lo: int = 252,
-                           skip: int = 21) -> np.ndarray:
+def _residmom_score_at_day(
+    precomp: PrecomputedData, day: int, beta_win: int = 252, form_lo: int = 252, skip: int = 21
+) -> np.ndarray:
     """Cross-sectional RESIDUAL-momentum score (Blitz-Huij-Martens 2011), causal.
 
     For each stock: estimate beta vs SPY over a trailing `beta_win`-day window, strip
@@ -505,8 +522,8 @@ def _residmom_score_at_day(precomp: PrecomputedData, day: int,
     # daily simple returns within the beta window
     lo_b = day - beta_win
     with np.errstate(invalid="ignore", divide="ignore"):
-        stk_b = prices[lo_b + 1:day + 1] / prices[lo_b:day] - 1.0      # (beta_win, N)
-        spy_full = spy[lo_b + 1:day + 1] / spy[lo_b:day] - 1.0          # (beta_win,)
+        stk_b = prices[lo_b + 1 : day + 1] / prices[lo_b:day] - 1.0  # (beta_win, N)
+        spy_full = spy[lo_b + 1 : day + 1] / spy[lo_b:day] - 1.0  # (beta_win,)
     bmask = np.isfinite(spy_full)
     spy_b = spy_full[bmask]
     var = np.var(spy_b) if spy_b.size else 0.0
@@ -515,7 +532,7 @@ def _residmom_score_at_day(precomp: PrecomputedData, day: int,
     # formation-window market returns (a sub-slice of the beta window)
     f0, f1 = day - form_lo, day - skip
     with np.errstate(invalid="ignore", divide="ignore"):
-        spy_form = spy[f0 + 1:f1 + 1] / spy[f0:f1] - 1.0
+        spy_form = spy[f0 + 1 : f1 + 1] / spy[f0:f1] - 1.0
     fmask = np.isfinite(spy_form)
     out = np.full(n_stocks, np.nan)
     for j in range(n_stocks):
@@ -525,7 +542,7 @@ def _residmom_score_at_day(precomp: PrecomputedData, day: int,
         cov = np.cov(rj_b[bmask], spy_b)[0, 1]
         beta = cov / var
         with np.errstate(invalid="ignore", divide="ignore"):
-            rj_form = prices[f0 + 1:f1 + 1, j] / prices[f0:f1, j] - 1.0
+            rj_form = prices[f0 + 1 : f1 + 1, j] / prices[f0:f1, j] - 1.0
         resid = rj_form - beta * spy_form
         rr = resid[fmask & np.isfinite(rj_form)]
         if rr.size < 30:
@@ -535,8 +552,9 @@ def _residmom_score_at_day(precomp: PrecomputedData, day: int,
     return _pct_rank_vec(out)
 
 
-def _regime_tilted_weights(raw_sw: np.ndarray, params: np.ndarray,
-                           precomp: PrecomputedData, day: int) -> np.ndarray:
+def _regime_tilted_weights(
+    raw_sw: np.ndarray, params: np.ndarray, precomp: PrecomputedData, day: int
+) -> np.ndarray:
     """Apply a regime-conditional momentum tilt to the raw score weights.
 
     Slot 46 (`regime.bullish.momentum_tilt`) is frozen-by-default (0.0 →
@@ -576,6 +594,55 @@ _VALUE_CLAMP = (
 )
 
 
+# Trailing window / minimum finite rows of the live `dollar_vol_21d` feature
+# (data.volume_features._HORIZON_ROWS / _MIN_ROWS). Duplicated rather than imported so
+# the simulator keeps no dependency on the ETL module; tests/test_sim_liquidity_gate.py
+# pins them to the live values.
+_DV21_WINDOW = 21
+_DV21_MIN_ROWS = 12
+
+
+def trailing_dollar_volume_panel(dollar_volume_daily: np.ndarray) -> np.ndarray:
+    """(n_days, n_stocks) trailing-21-row mean dollar volume through day d-1.
+
+    Row d averages rows [d-21, d-1] — it never sees day d, so gating a day-d buy on it
+    is not same-day lookahead. NaN where fewer than `_DV21_MIN_ROWS` finite rows exist
+    (the live feature's min_periods). Build it ONCE on the full load and slice it with
+    the window, so a window at offset k keeps the history that precedes its day 0.
+    """
+    frame = pd.DataFrame(np.asarray(dollar_volume_daily, dtype=np.float64))
+    return (
+        frame.rolling(_DV21_WINDOW, min_periods=_DV21_MIN_ROWS)
+        .mean()
+        .shift(1)
+        .to_numpy(dtype=np.float64)
+    )
+
+
+def _liquidity_gate(precomp: PrecomputedData, day: int, n: int) -> np.ndarray:
+    """Mirror of the live `risk.min_dollar_volume` buy gate (portfolio/manager pre-filter
+    + portfolio/risk): True where trailing 21d dollar volume through day-1 clears the floor.
+
+    Tradability stays a hard GATE, never a score input. No-op when the floor is 0 or the
+    precomp carries no dollar-volume panel (default yfinance loader).
+
+    Where the trailing mean is undefined (the first rows of a full load, or a name with
+    too few prints) it falls back to static ADV x the latest prior close — the same
+    ADV x price fallback the live ETL applies to a missing dollar_vol_21d. Without it the
+    day-0 deployment of starting capital, the largest buy of a run, would go ungated.
+    A name with neither figure fails closed, as live does.
+    """
+    min_dv = float(RISK_LIMITS.get("min_dollar_volume", 0.0))
+    panel = getattr(precomp, "dollar_vol_21d_daily", None)
+    if min_dv <= 0 or panel is None:
+        return np.ones(n, dtype=bool)
+    dv = panel[day]
+    missing = ~np.isfinite(dv)
+    if missing.any():
+        dv = np.where(missing, precomp.volume_arr * precomp.prices[max(day - 1, 0)], dv)
+    return np.isfinite(dv) & (np.nan_to_num(dv, nan=0.0) >= min_dv)
+
+
 def _pit_or_static(precomp: PrecomputedData, day: int):
     """Return (pe_comp, pb_comp, value_penalty, quality, income) factor arrays for `day`.
 
@@ -586,8 +653,7 @@ def _pit_or_static(precomp: PrecomputedData, day: int):
     gates so no look-ahead leaks through the gate even when the composite is PIT.
     """
     if precomp.pe_comp_daily is not None:
-        pen = (precomp.value_penalty_daily[day]
-               if precomp.value_penalty_daily is not None else None)
+        pen = precomp.value_penalty_daily[day] if precomp.value_penalty_daily is not None else None
         return (
             precomp.pe_comp_daily[day],
             precomp.pb_comp_daily[day],
@@ -595,8 +661,7 @@ def _pit_or_static(precomp: PrecomputedData, day: int):
             precomp.quality_scores_daily[day],
             precomp.income_scores_daily[day],
         )
-    return (precomp.pe_comp, precomp.pb_comp, None,
-            precomp.quality_scores, precomp.income_scores)
+    return (precomp.pe_comp, precomp.pb_comp, None, precomp.quality_scores, precomp.income_scores)
 
 
 def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) -> np.ndarray:
@@ -608,7 +673,7 @@ def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) 
     """
     raw_sw = params[:4]
     sw = _regime_tilted_weights(raw_sw, params, precomp, day)
-    value_pe_w  = params[9]
+    value_pe_w = params[9]
     _pe_c, _pb_c, _val_pen, _qual_c, _inc_c = _pit_or_static(precomp, day)
     value_score = value_pe_w * _pe_c + (1.0 - value_pe_w) * _pb_c
     if _val_pen is not None:
@@ -652,10 +717,7 @@ def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) 
             quality_component = (1.0 - lv_blend) * quality_component + lv_blend * low_vol
 
     composite = (
-        sw[0] * value_score
-        + sw[1] * quality_component
-        + sw[2] * _inc_c
-        + sw[3] * momentum_score
+        sw[0] * value_score + sw[1] * quality_component + sw[2] * _inc_c + sw[3] * momentum_score
     )
 
     # Regime-conditional mean-reversion blend (slot 47, frozen-by-default = 0.0).
@@ -674,9 +736,7 @@ def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) 
 
 def _momentum_score_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) -> np.ndarray:
     if precomp.ret_3m_daily is not None:
-        return _momentum_score_multifactor_vec(
-            day, precomp, _mom_weights_with_rel_volume(params)
-        )
+        return _momentum_score_multifactor_vec(day, precomp, _mom_weights_with_rel_volume(params))
     return _momentum_score_warmup_vec(
         precomp.bin_indices_daily[day],
         precomp.has_position_52w_daily[day],
@@ -695,11 +755,12 @@ def _detect_regime(precomp: PrecomputedData, day: int) -> str:
     bench = precomp.benchmark_prices
     if day < 200 or not (np.isfinite(bench[day]) and bench[day] > 0):
         return "bullish"
-    ma200 = float(np.nanmean(bench[max(0, day - 199): day + 1]))
+    ma200 = float(np.nanmean(bench[max(0, day - 199) : day + 1]))
     # VIX present → the SHARED VIX-primary classifier, so backtest regime == live regime.
     vix_arr = getattr(precomp, "vix_prices", None)
     if vix_arr is not None and day < len(vix_arr) and np.isfinite(vix_arr[day]):
         from strategy.regimes.classifier import classify_regime
+
         return classify_regime(float(bench[day]), ma200, float(vix_arr[day]))
     # No VIX → legacy SPY-vs-200DMA rule (byte-identical to pre-VIX backtests).
     if bench[day] < ma200 * 0.95:
@@ -712,6 +773,7 @@ def _detect_regime(precomp: PrecomputedData, day: int) -> str:
 # ---------------------------------------------------------------------------
 # Candidate selection
 # ---------------------------------------------------------------------------
+
 
 def select_candidates(
     day: int,
@@ -732,8 +794,8 @@ def select_candidates(
     # take precedence over the live config for this run.
     if params is not None and len(params) > 40:
         cs_params = dict(cs_params)
-        cs_params["top_percentile"]     = float(params[40])
-        cs_params["min_quality_score"]  = float(params[41])
+        cs_params["top_percentile"] = float(params[40])
+        cs_params["min_quality_score"] = float(params[41])
         cs_params["min_momentum_score"] = float(params[42])
         if len(params) > 45:
             cs_params["max_candidates"] = round(float(params[45]))
@@ -742,20 +804,24 @@ def select_candidates(
     # quality/income the composite used, else look-ahead leaks through the gate.
     _pe_c, _pb_c, _val_pen, _qual_c, _inc_c = _pit_or_static(precomp, day)
 
-    n            = len(composite_scores)
-    mode         = cs_params["mode"]
-    max_cands    = cs_params["max_candidates"]
-    min_qual     = cs_params["min_quality_score"]
-    min_mom      = cs_params["min_momentum_score"]
+    n = len(composite_scores)
+    mode = cs_params["mode"]
+    max_cands = cs_params["max_candidates"]
+    min_qual = cs_params["min_quality_score"]
+    min_mom = cs_params["min_momentum_score"]
     min_cond_mom = cs_params["min_conditional_momentum_score"]
-    allow_def    = cs_params["allow_income_defensive_exception"]
+    allow_def = cs_params["allow_income_defensive_exception"]
     is_defensive = _detect_regime(precomp, day) == "defensive"
 
     valid = np.isfinite(composite_scores)
     if mode == "percentile":
         top_pct = cs_params["top_percentile"]
         valid_scores = composite_scores[valid]
-        cutoff = float(np.percentile(valid_scores, (1.0 - top_pct) * 100.0)) if len(valid_scores) else float(params[5])
+        cutoff = (
+            float(np.percentile(valid_scores, (1.0 - top_pct) * 100.0))
+            if len(valid_scores)
+            else float(params[5])
+        )
     else:
         cutoff = float(params[5])
 
@@ -763,19 +829,19 @@ def select_candidates(
 
     floor_excluded = 0
     if cs_params.get("use_absolute_score_floor", True):
-        floor       = cs_params["absolute_score_floor"]
-        floor_gate  = composite_scores >= floor
+        floor = cs_params["absolute_score_floor"]
+        floor_gate = composite_scores >= floor
         floor_excluded = int((score_mask & ~floor_gate).sum())
-        score_mask  = score_mask & floor_gate
+        score_mask = score_mask & floor_gate
 
     quality_gate = _qual_c >= min_qual
     qual_excluded = int((score_mask & ~quality_gate).sum())
 
-    mom_scores  = _momentum_score_at_day(precomp, params, day)
-    mom_gate    = mom_scores >= min_mom
+    mom_scores = _momentum_score_at_day(precomp, params, day)
+    mom_gate = mom_scores >= min_mom
     mom_excluded = int((score_mask & quality_gate & ~mom_gate).sum())
 
-    has_income    = _inc_c > 0.0
+    has_income = _inc_c > 0.0
     cond_mom_weak = mom_scores < min_cond_mom
     income_at_risk = has_income & cond_mom_weak & ~precomp.yield_trap_mask
     income_trap_gate = ~income_at_risk | (allow_def & is_defensive)
@@ -792,25 +858,33 @@ def select_candidates(
     _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
     alive_gate = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
 
-    final_mask = score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & alive_gate
+    # Live liquidity gate (risk.min_dollar_volume). Applied BEFORE the max_candidates
+    # truncation below, like the live pre-filter, so thin names cannot occupy slots.
+    liq_gate = _liquidity_gate(precomp, day, n)
+
+    final_mask = (
+        score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & alive_gate & liq_gate
+    )
 
     n_sel = int(final_mask.sum())
     if n_sel > max_cands:
-        top_indices = sorted(np.where(final_mask)[0], key=lambda i: -composite_scores[i])[:max_cands]
+        top_indices = sorted(np.where(final_mask)[0], key=lambda i: -composite_scores[i])[
+            :max_cands
+        ]
         final_mask = np.zeros(n, dtype=bool)
         for i in top_indices:
             final_mask[i] = True
 
     selected = np.where(final_mask)[0]
-    n_sel    = len(selected)
+    n_sel = len(selected)
 
-    value_pe_w  = float(params[9])
+    value_pe_w = float(params[9])
     value_scores_diag = value_pe_w * _pe_c + (1.0 - value_pe_w) * _pb_c
 
-    avg_quality  = float(_qual_c[selected].mean()) if n_sel else 0.0
-    avg_momentum = float(mom_scores[selected].mean())              if n_sel else 0.0
-    avg_income   = float(_inc_c[selected].mean())   if n_sel else 0.0
-    avg_value    = float(value_scores_diag[selected].mean())       if n_sel else 0.0
+    avg_quality = float(_qual_c[selected].mean()) if n_sel else 0.0
+    avg_momentum = float(mom_scores[selected].mean()) if n_sel else 0.0
+    avg_income = float(_inc_c[selected].mean()) if n_sel else 0.0
+    avg_value = float(value_scores_diag[selected].mean()) if n_sel else 0.0
 
     sector_counts: dict = {}
     for i in selected:
@@ -844,6 +918,7 @@ def select_candidates(
 # Benchmark TWR
 # ---------------------------------------------------------------------------
 
+
 def _contrib_at(weekly_contribution: float | np.ndarray, d: int) -> float:
     """Contribution amount on day d — scalar legacy schedule or per-day array
     (contribution-timing overlay). Arrays carry the amount at index d directly."""
@@ -859,30 +934,30 @@ def _bench_twr(
     rebalance_freq: int,
 ) -> float:
     """Contribution-adjusted TWR for a buy-and-hold benchmark receiving the same cash schedule."""
-    n      = len(bench_prices)
+    n = len(bench_prices)
     shares = 0.0
-    cash   = starting_capital
-    ca     = np.zeros(n)
+    cash = starting_capital
+    ca = np.zeros(n)
     for d in range(n):
-        p      = bench_prices[d]
+        p = bench_prices[d]
         contrib = 0.0
         if d == 0 and p > 0:
             shares = cash / p
-            cash   = 0.0
+            cash = 0.0
         elif d > 0 and d % rebalance_freq == 0 and p > 0:
-            contrib      = _contrib_at(weekly_contribution, d)
-            prev_shares  = shares          # capture pre-contribution shares for TWR
-            shares      += contrib / p
-            cash         = 0.0
+            contrib = _contrib_at(weekly_contribution, d)
+            prev_shares = shares  # capture pre-contribution shares for TWR
+            shares += contrib / p
+            cash = 0.0
         else:
             prev_shares = shares
         val = shares * p + cash
         if d == 0:
             ca[0] = val
         else:
-            prev   = prev_shares * bench_prices[d - 1]
+            prev = prev_shares * bench_prices[d - 1]
             factor = (val - contrib) / max(prev, 1e-9)
-            ca[d]  = ca[d - 1] * factor
+            ca[d] = ca[d - 1] * factor
     return compute_performance_metrics(ca)["total_return"]
 
 
@@ -893,9 +968,9 @@ def _bench_daily_equity(
     rebalance_freq: int,
 ) -> np.ndarray:
     """Daily benchmark portfolio values matching the same contribution schedule as the strategy."""
-    n      = len(bench_prices)
+    n = len(bench_prices)
     shares = 0.0
-    vals   = np.zeros(n)
+    vals = np.zeros(n)
     for d in range(n):
         p = bench_prices[d]
         if not np.isfinite(p) or p <= 0:
@@ -916,36 +991,37 @@ def _bench_daily_ca_equity(
     rebalance_freq: int,
 ) -> np.ndarray:
     """Contribution-adjusted daily benchmark series (same TWR basis as _bench_twr)."""
-    n      = len(bench_prices)
+    n = len(bench_prices)
     shares = 0.0
-    cash   = starting_capital
-    ca     = np.zeros(n)
+    cash = starting_capital
+    ca = np.zeros(n)
     for d in range(n):
-        p      = bench_prices[d]
+        p = bench_prices[d]
         contrib = 0.0
         if d == 0 and p > 0:
             shares = cash / p
-            cash   = 0.0
+            cash = 0.0
         elif d > 0 and d % rebalance_freq == 0 and p > 0:
-            contrib     = _contrib_at(weekly_contribution, d)
+            contrib = _contrib_at(weekly_contribution, d)
             prev_shares = shares
-            shares     += contrib / p
-            cash        = 0.0
+            shares += contrib / p
+            cash = 0.0
         else:
             prev_shares = shares
         val = shares * p + cash
         if d == 0:
             ca[0] = val
         else:
-            prev   = prev_shares * bench_prices[d - 1]
+            prev = prev_shares * bench_prices[d - 1]
             factor = (val - contrib) / max(prev, 1e-9)
-            ca[d]  = ca[d - 1] * factor
+            ca[d] = ca[d - 1] * factor
     return ca
 
 
 # ---------------------------------------------------------------------------
 # Main simulation
 # ---------------------------------------------------------------------------
+
 
 def _build_archetype_thresholds(
     precomp: PrecomputedData,
@@ -972,19 +1048,19 @@ def _build_archetype_thresholds(
     )
 
     n = precomp.quality_scores.shape[0]
-    tp_arr        = np.full(n, default_take_profit,    dtype=np.float64)
-    stop_arr      = np.full(n, default_trailing_stop,  dtype=np.float64)
-    harvest_arr   = np.full(n, default_take_profit,    dtype=np.float64)
-    min_hold_arr  = np.full(n, default_min_hold,       dtype=np.int32)
-    enabled_arr   = np.ones(n,                         dtype=bool)
-    score_mult_arr= np.ones(n,                         dtype=np.float64)
-    pos_mult_arr  = np.ones(n,                         dtype=np.float64)
-    max_sleeve_arr= np.full(n, np.nan,                 dtype=np.float64)
-    min_score_arr = np.full(n, np.nan,                 dtype=np.float64)
-    confirm_arr   = np.zeros(n,                        dtype=bool)   # thesis_exit_requires_confirmation
-    deepdd_arr    = np.zeros(n,                        dtype=bool)   # allow_deeper_drawdown
-    labels        = [""] * n
-    buckets       = [""] * n   # confidence bucket per stock (for attribution rollups)
+    tp_arr = np.full(n, default_take_profit, dtype=np.float64)
+    stop_arr = np.full(n, default_trailing_stop, dtype=np.float64)
+    harvest_arr = np.full(n, default_take_profit, dtype=np.float64)
+    min_hold_arr = np.full(n, default_min_hold, dtype=np.int32)
+    enabled_arr = np.ones(n, dtype=bool)
+    score_mult_arr = np.ones(n, dtype=np.float64)
+    pos_mult_arr = np.ones(n, dtype=np.float64)
+    max_sleeve_arr = np.full(n, np.nan, dtype=np.float64)
+    min_score_arr = np.full(n, np.nan, dtype=np.float64)
+    confirm_arr = np.zeros(n, dtype=bool)  # thesis_exit_requires_confirmation
+    deepdd_arr = np.zeros(n, dtype=bool)  # allow_deeper_drawdown
+    labels = [""] * n
+    buckets = [""] * n  # confidence bucket per stock (for attribution rollups)
 
     if arch_cfg_override is not None and arch_cfg_override:
         arch_cfg = arch_cfg_override
@@ -992,25 +1068,39 @@ def _build_archetype_thresholds(
         arch_cfg = ARCHETYPE_PARAMS if ARCHETYPE_PARAMS.get("enabled", False) else None
     if arch_cfg is None:
         return {
-            "tp": tp_arr, "stop": stop_arr, "harvest": harvest_arr, "min_hold": min_hold_arr,
-            "enabled": enabled_arr, "score_mult": score_mult_arr, "pos_mult": pos_mult_arr,
-            "max_sleeve": max_sleeve_arr, "min_score": min_score_arr,
-            "confirm": confirm_arr, "deepdd": deepdd_arr, "labels": labels,
+            "tp": tp_arr,
+            "stop": stop_arr,
+            "harvest": harvest_arr,
+            "min_hold": min_hold_arr,
+            "enabled": enabled_arr,
+            "score_mult": score_mult_arr,
+            "pos_mult": pos_mult_arr,
+            "max_sleeve": max_sleeve_arr,
+            "min_score": min_score_arr,
+            "confirm": confirm_arr,
+            "deepdd": deepdd_arr,
+            "labels": labels,
             "buckets": buckets,
         }
 
-    yt_mask = precomp.yield_trap_mask if precomp.yield_trap_mask is not None else np.zeros(n, dtype=bool)
+    yt_mask = (
+        precomp.yield_trap_mask if precomp.yield_trap_mask is not None else np.zeros(n, dtype=bool)
+    )
 
     # Archetype classification feeds per-archetype caps / exits / min_score_to_buy — the
     # TRADE path — so it must use the CAUSAL day-0 PIT quality/income when present, not the
     # static current-snapshot (which would leak look-ahead through the archetype policy).
     # Falls back to the static 1D arrays when PIT is off (byte-identical).
-    _q0 = (precomp.quality_scores_daily[0]
-           if getattr(precomp, "quality_scores_daily", None) is not None
-           else precomp.quality_scores)
-    _inc0 = (precomp.income_scores_daily[0]
-             if getattr(precomp, "income_scores_daily", None) is not None
-             else precomp.income_scores)
+    _q0 = (
+        precomp.quality_scores_daily[0]
+        if getattr(precomp, "quality_scores_daily", None) is not None
+        else precomp.quality_scores
+    )
+    _inc0 = (
+        precomp.income_scores_daily[0]
+        if getattr(precomp, "income_scores_daily", None) is not None
+        else precomp.income_scores
+    )
 
     # Augment signals: pass sector/industry/market_cap from precomp so the
     # backtest classifier sees ~6 signals instead of 4 (closes most of the
@@ -1023,47 +1113,61 @@ def _build_archetype_thresholds(
         try:
             _sec = _sec_labels[i] if i < len(_sec_labels) else None
             _ind = _ind_labels[i] if i < len(_ind_labels) else None
-            _mc  = float(_mkt_caps[i]) if (_mkt_caps is not None
-                                           and i < len(_mkt_caps)
-                                           and np.isfinite(_mkt_caps[i])) else None
-            _mom = float(_mom_scores[i]) if (_mom_scores is not None
-                                             and i < len(_mom_scores)
-                                             and np.isfinite(_mom_scores[i])) else 0.0
+            _mc = (
+                float(_mkt_caps[i])
+                if (_mkt_caps is not None and i < len(_mkt_caps) and np.isfinite(_mkt_caps[i]))
+                else None
+            )
+            _mom = (
+                float(_mom_scores[i])
+                if (
+                    _mom_scores is not None and i < len(_mom_scores) and np.isfinite(_mom_scores[i])
+                )
+                else 0.0
+            )
             # Use the full classifier to also capture confidence_bucket for attribution.
             _full = classify_archetype_full_from_scores(
-                quality_score  = float(_q0[i]),
-                momentum_score = _mom,
-                income_score   = float(_inc0[i]),
-                yield_trap     = bool(yt_mask[i]),
-                archetype_cfg  = arch_cfg,
-                sector         = _sec,
-                industry       = _ind,
-                market_cap     = _mc,
+                quality_score=float(_q0[i]),
+                momentum_score=_mom,
+                income_score=float(_inc0[i]),
+                yield_trap=bool(yt_mask[i]),
+                archetype_cfg=arch_cfg,
+                sector=_sec,
+                industry=_ind,
+                market_cap=_mc,
             )
             policy = _full.policy
             buckets[i] = _full.confidence_bucket
-            tp_arr[i]        = policy.harvest_profit_threshold
-            stop_arr[i]      = policy.trailing_stop_pct
-            harvest_arr[i]   = policy.harvest_profit_threshold
-            min_hold_arr[i]  = int(policy.minimum_hold_days)
-            enabled_arr[i]   = bool(policy.enabled)
-            score_mult_arr[i]= float(policy.score_multiplier)
-            pos_mult_arr[i]  = float(policy.max_position_multiplier)
+            tp_arr[i] = policy.harvest_profit_threshold
+            stop_arr[i] = policy.trailing_stop_pct
+            harvest_arr[i] = policy.harvest_profit_threshold
+            min_hold_arr[i] = int(policy.minimum_hold_days)
+            enabled_arr[i] = bool(policy.enabled)
+            score_mult_arr[i] = float(policy.score_multiplier)
+            pos_mult_arr[i] = float(policy.max_position_multiplier)
             if policy.max_active_weight is not None:
                 max_sleeve_arr[i] = float(policy.max_active_weight)
             if policy.min_score_to_buy is not None:
                 min_score_arr[i] = float(policy.min_score_to_buy)
-            confirm_arr[i]   = bool(policy.thesis_exit_requires_confirmation)
-            deepdd_arr[i]    = bool(policy.allow_deeper_drawdown)
-            labels[i]        = policy.archetype
+            confirm_arr[i] = bool(policy.thesis_exit_requires_confirmation)
+            deepdd_arr[i] = bool(policy.allow_deeper_drawdown)
+            labels[i] = policy.archetype
         except Exception:
             pass
 
     return {
-        "tp": tp_arr, "stop": stop_arr, "harvest": harvest_arr, "min_hold": min_hold_arr,
-        "enabled": enabled_arr, "score_mult": score_mult_arr, "pos_mult": pos_mult_arr,
-        "max_sleeve": max_sleeve_arr, "min_score": min_score_arr,
-        "confirm": confirm_arr, "deepdd": deepdd_arr, "labels": labels,
+        "tp": tp_arr,
+        "stop": stop_arr,
+        "harvest": harvest_arr,
+        "min_hold": min_hold_arr,
+        "enabled": enabled_arr,
+        "score_mult": score_mult_arr,
+        "pos_mult": pos_mult_arr,
+        "max_sleeve": max_sleeve_arr,
+        "min_score": min_score_arr,
+        "confirm": confirm_arr,
+        "deepdd": deepdd_arr,
+        "labels": labels,
         "buckets": buckets,
     }
 
@@ -1109,39 +1213,49 @@ def run_simulation(
       [10-14] momentum input sub-weights (rs_3m, rs_6m, risk_adj_3m, trend, return_1m)
     """
     n_days, n_stocks = precomp.prices.shape
-    n_etfs           = precomp.etf_prices.shape[1]
-    archetype_aware  = resolve_archetype_aware(archetype_aware)
+    n_etfs = precomp.etf_prices.shape[1]
+    archetype_aware = resolve_archetype_aware(archetype_aware)
 
-    index_pct        = float(params[4])
+    index_pct = float(params[4])
     metric_threshold = float(params[5])
-    take_profit_pct  = float(params[6])
-    sell_weak_below  = float(params[7])
-    trailing_stop    = float(params[8])
+    take_profit_pct = float(params[6])
+    sell_weak_below = float(params[7])
+    trailing_stop = float(params[8])
 
-    _trim_cfg            = EXIT_DECISION_PARAMS
-    _trim_enabled        = bool(_trim_cfg.get("trim_enabled", True))
-    _trim_fraction       = float(_trim_cfg.get("trim_fraction", 0.33))
-    _trim_min_gain       = float(_trim_cfg.get("trim_min_gain_pct", 0.08))
-    _trim_score_below    = float(_trim_cfg.get("trim_score_below",
-                               metric_threshold * (1.0 + float(_trim_cfg.get("trim_score_delta_threshold", -0.15)))))
-    _trim_to_etfs_pct    = float(_trim_cfg.get("trim_to_etfs_pct", 0.85))
+    _trim_cfg = EXIT_DECISION_PARAMS
+    _trim_enabled = bool(_trim_cfg.get("trim_enabled", True))
+    _trim_fraction = float(_trim_cfg.get("trim_fraction", 0.33))
+    _trim_min_gain = float(_trim_cfg.get("trim_min_gain_pct", 0.08))
+    _trim_score_below = float(
+        _trim_cfg.get(
+            "trim_score_below",
+            metric_threshold * (1.0 + float(_trim_cfg.get("trim_score_delta_threshold", -0.15))),
+        )
+    )
+    _trim_to_etfs_pct = float(_trim_cfg.get("trim_to_etfs_pct", 0.85))
     _harvest_to_etfs_pct = float(HARVEST_PARAMS.get("harvest_to_etfs_pct", 1.0))
     # ── DAE soft-exit floors (mirror DecisionAdjustmentEngine._evaluate_soft_exit) ─
     # The faithful exit/hold/downgrade tree below is keyed on these floors. They are
     # now load-bearing in the backtest (previously the simulator only consulted
     # review_score_below + positive P/L, so these floors were inert).
     _dae_floors = {
-        "hard_exit_score_below":          float(_trim_cfg.get("hard_exit_score_below",          0.20)),
-        "thesis_intact_hard_exit_below":  float(_trim_cfg.get("thesis_intact_hard_exit_below",  0.35)),
-        "harvest_profit_threshold":       _HARVEST_PROFIT_THRESHOLD,
-        "trim_profit_threshold":          float(_trim_cfg.get("trim_profit_threshold",          0.08)),
-        "positive_pnl_review_floor":      float(_trim_cfg.get("positive_pnl_review_floor",       0.00)),
-        "positive_momentum_review_floor": float(_trim_cfg.get("positive_momentum_review_floor",  0.10)),
-        "strong_quality_review_floor":    float(_trim_cfg.get("strong_quality_review_floor",     0.70)),
-        "thesis_intact_review_floor":     float(_trim_cfg.get("thesis_intact_review_floor",      0.60)),
-        "positive_pnl_exit_downgrade":    bool(_trim_cfg.get("positive_pnl_exit_downgrade",      True)),
-        "positive_momentum_exit_downgrade": bool(_trim_cfg.get("positive_momentum_exit_downgrade", True)),
-        "strong_quality_exit_downgrade":  bool(_trim_cfg.get("strong_quality_exit_downgrade",    True)),
+        "hard_exit_score_below": float(_trim_cfg.get("hard_exit_score_below", 0.20)),
+        "thesis_intact_hard_exit_below": float(
+            _trim_cfg.get("thesis_intact_hard_exit_below", 0.35)
+        ),
+        "harvest_profit_threshold": _HARVEST_PROFIT_THRESHOLD,
+        "trim_profit_threshold": float(_trim_cfg.get("trim_profit_threshold", 0.08)),
+        "positive_pnl_review_floor": float(_trim_cfg.get("positive_pnl_review_floor", 0.00)),
+        "positive_momentum_review_floor": float(
+            _trim_cfg.get("positive_momentum_review_floor", 0.10)
+        ),
+        "strong_quality_review_floor": float(_trim_cfg.get("strong_quality_review_floor", 0.70)),
+        "thesis_intact_review_floor": float(_trim_cfg.get("thesis_intact_review_floor", 0.60)),
+        "positive_pnl_exit_downgrade": bool(_trim_cfg.get("positive_pnl_exit_downgrade", True)),
+        "positive_momentum_exit_downgrade": bool(
+            _trim_cfg.get("positive_momentum_exit_downgrade", True)
+        ),
+        "strong_quality_exit_downgrade": bool(_trim_cfg.get("strong_quality_exit_downgrade", True)),
     }
     # When the tuner appends exit-floor slots (active_exit_floors preset), let the
     # optimizer move the floors; otherwise they stay at the config values above.
@@ -1151,6 +1265,7 @@ def run_simulation(
         opportunity_cost_cfg_from_params,
         rebalance_cfg_from_params,
     )
+
     # Rebalance cadence + post-sell/stopout cooldowns (active_rebalance_cooldown preset).
     # Overrides the rebalance_frequency_days arg and the cooldown_sell/stop locals (read
     # below) when the slots are present; otherwise config/arg values are used. NOTE:
@@ -1178,9 +1293,11 @@ def run_simulation(
         build_contribution_schedule,
         summarize_decisions,
     )
+
     _ct_cfg = None
     if CONTRIBUTION_TIMING_PARAMS.get("enabled", False):
         import copy as _ct_copy
+
         _ct_cfg = _ct_copy.deepcopy(CONTRIBUTION_TIMING_PARAMS)
         _ct_over = contribution_timing_cfg_from_params(params)
         if _ct_over:
@@ -1195,12 +1312,17 @@ def run_simulation(
             # live in sims, not just in the live path.
             try:
                 from backtesting.regime_scope import regime_labels as _ct_rl
+
                 _ct_regimes = _ct_rl(precomp)
             except Exception:
                 _ct_regimes = None
     _contrib_amounts, _ct_decisions = build_contribution_schedule(
-        precomp.benchmark_prices, n_days, rebalance_frequency_days,
-        weekly_contribution, _ct_cfg, regime_labels=_ct_regimes,
+        precomp.benchmark_prices,
+        n_days,
+        rebalance_frequency_days,
+        weekly_contribution,
+        _ct_cfg,
+        regime_labels=_ct_regimes,
     )
 
     # ── Opportunity-cost ("max hold without progress") exit ───────────────────
@@ -1212,16 +1334,16 @@ def run_simulation(
     # the full 57-slot vector). The active_opportunity_cost preset tunes the three
     # thresholds below; it takes effect only when opportunity_cost.enabled is true
     # in config (set it for the tuning run).
-    _oc_cfg            = _trim_cfg.get("opportunity_cost", {}) or {}
-    _oc_enabled        = bool(_oc_cfg.get("enabled", False))
+    _oc_cfg = _trim_cfg.get("opportunity_cost", {}) or {}
+    _oc_enabled = bool(_oc_cfg.get("enabled", False))
     _oc_stall_max_days = int(_oc_cfg.get("stall_max_days", 120))
-    _oc_reclaim_band   = float(_oc_cfg.get("reclaim_band", 0.03))
-    _oc_mom_floor      = float(_oc_cfg.get("progress_momentum_floor", 0.10))
+    _oc_reclaim_band = float(_oc_cfg.get("reclaim_band", 0.03))
+    _oc_mom_floor = float(_oc_cfg.get("progress_momentum_floor", 0.10))
     _oc_overrides = opportunity_cost_cfg_from_params(params)
     if _oc_overrides:
-        _oc_stall_max_days = _oc_overrides["stall_max_days"]   # already int-rounded
-        _oc_reclaim_band   = float(_oc_overrides["reclaim_band"])
-        _oc_mom_floor      = float(_oc_overrides["progress_momentum_floor"])
+        _oc_stall_max_days = _oc_overrides["stall_max_days"]  # already int-rounded
+        _oc_reclaim_band = float(_oc_overrides["reclaim_band"])
+        _oc_mom_floor = float(_oc_overrides["progress_momentum_floor"])
     # Momentum veto (frozen default off => behavior-preserving). When enabled, a
     # winner still trending up is NOT trimmed even if its cross-sectional score
     # decayed — converts "cut winners" into "cut only STALLED winners". Validated
@@ -1231,7 +1353,7 @@ def run_simulation(
     # Reuses the formerly-dead `trim_requires_positive_momentum` config key.
     # Signal: a `trim_veto_ret1m_above` threshold (spare names whose trailing 1m
     # return >= thr) if set, else coarse price>=50DMA. See .session_tmp/trim_veto*.py.
-    _trim_mom_veto       = bool(_trim_cfg.get("trim_requires_positive_momentum", False))
+    _trim_mom_veto = bool(_trim_cfg.get("trim_requires_positive_momentum", False))
     if scope == "active_sleeve_compounding":
         _trim_to_etfs_pct = 0.0
         _harvest_to_etfs_pct = 0.0
@@ -1239,39 +1361,56 @@ def run_simulation(
     # ── Barroso–Santa-Clara vol-scaling overlay (frozen by default)
     # Scope-independent: scales the stock book's exposure by clip(tv/realized_vol).
     # No-op unless explicitly enabled in config. See util.SLEEVE_VOL_OVERLAY.
-    _svo_cfg     = SLEEVE_VOL_OVERLAY
+    _svo_cfg = SLEEVE_VOL_OVERLAY
     _svo_enabled = bool(_svo_cfg.get("enabled", False))
-    _svo_tv      = float(_svo_cfg.get("target_vol", 0.15))
-    _svo_lb      = int(_svo_cfg.get("lookback", 63))
-    _svo_wmax    = float(_svo_cfg.get("w_max", 1.0))
-    _svo_band    = float(_svo_cfg.get("deadband", 0.08))
+    _svo_tv = float(_svo_cfg.get("target_vol", 0.15))
+    _svo_lb = int(_svo_cfg.get("lookback", 63))
+    _svo_wmax = float(_svo_cfg.get("w_max", 1.0))
+    _svo_band = float(_svo_cfg.get("deadband", 0.08))
     _svo_minhist = int(_svo_cfg.get("min_history", 63))
-    _svo_switch  = float(_svo_cfg.get("switch_bps", 20.0)) / 10_000.0
-    _svo_cur_w   = _svo_wmax  # current applied exposure weight (starts fully invested)
+    _svo_switch = float(_svo_cfg.get("switch_bps", 20.0)) / 10_000.0
+    _svo_cur_w = _svo_wmax  # current applied exposure weight (starts fully invested)
 
-    base_slippage   = slippage_bps / 10_000.0
-    bp_cfg          = BACKTEST_PARAMS
-    use_vol_slip    = bp_cfg.get("vol_slippage_scaling", True)
-    vol_slip_mult   = bp_cfg.get("vol_slippage_multiplier", 2.0)
-    cooldown_sell   = int(_rebal_override.get("cooldown_days_after_sell",    bp_cfg.get("cooldown_days_after_sell", 3)))
-    cooldown_stop   = int(_rebal_override.get("cooldown_days_after_stopout", bp_cfg.get("cooldown_days_after_stopout", 7)))
+    base_slippage = slippage_bps / 10_000.0
+    bp_cfg = BACKTEST_PARAMS
+    use_vol_slip = bp_cfg.get("vol_slippage_scaling", True)
+    vol_slip_mult = bp_cfg.get("vol_slippage_multiplier", 2.0)
+    cooldown_sell = int(
+        _rebal_override.get("cooldown_days_after_sell", bp_cfg.get("cooldown_days_after_sell", 3))
+    )
+    cooldown_stop = int(
+        _rebal_override.get(
+            "cooldown_days_after_stopout", bp_cfg.get("cooldown_days_after_stopout", 7)
+        )
+    )
     max_trades_week = bp_cfg.get("max_trades_per_week", 10)
 
-    min_order      = RISK_LIMITS["min_order_amount"]
+    min_order = RISK_LIMITS["min_order_amount"]
     max_single_pct = RISK_LIMITS["max_single_position_pct"]
     max_sector_pct = RISK_LIMITS["max_sector_pct"]
-    max_order_pct  = RISK_LIMITS["max_order_pct_of_cash"]
-    max_buys       = RISK_LIMITS["max_buys_per_rebalance"]
+    max_order_pct = RISK_LIMITS["max_order_pct_of_cash"]
+    max_buys = RISK_LIMITS["max_buys_per_rebalance"]
     # Cap-proxy sizing: when on, budget is allocated ∝ dollar-volume (size) instead of ∝ score.
     # Ranking still by score (momentum-dominant); only the WEIGHTING changes. The per-name/sector/
     # cluster caps still bind, so this is a size-TILT within diversification, not concentration.
-    _size_by_dv    = bool(RISK_LIMITS.get("size_by_dollar_volume", False))
+    _size_by_dv = bool(RISK_LIMITS.get("size_by_dollar_volume", False))
+    # Live-liquidity-gate panel: the loader builds it on the full load. A precomp that
+    # carries raw dollar volume but no panel (hand-built / older fixtures) derives it
+    # ONCE per run here.
+    if (
+        precomp.dollar_vol_21d_daily is None
+        and precomp.dollar_volume_daily is not None
+        and float(RISK_LIMITS.get("min_dollar_volume", 0.0)) > 0
+    ):
+        precomp = precomp._replace(
+            dollar_vol_21d_daily=trailing_dollar_volume_panel(precomp.dollar_volume_daily)
+        )
 
     # Position-sizing override: the active_position_sizing preset appends sizing
     # slots 43-45; when present they take precedence over live RISK_LIMITS.
     if len(params) > 45:
         max_single_pct = float(params[43])
-        max_buys       = round(float(params[44]))
+        max_buys = round(float(params[44]))
 
     # Per-stock archetype thresholds + controls (used when archetype_aware=True)
     # Build a config override from the params tail (slots 15-38) so the tuner's
@@ -1280,27 +1419,31 @@ def run_simulation(
     if len(params) > 15:
         try:
             from tuning.constants import archetype_cfg_from_params
+
             _arch_cfg_override = archetype_cfg_from_params(params)
         except Exception:
             _arch_cfg_override = None
     if archetype_aware:
         _arch = _build_archetype_thresholds(
-            precomp, take_profit_pct, trailing_stop, _MIN_HOLD_DAYS,
+            precomp,
+            take_profit_pct,
+            trailing_stop,
+            _MIN_HOLD_DAYS,
             arch_cfg_override=_arch_cfg_override,
         )
-        _arch_take_profit_arr   = _arch["tp"]
+        _arch_take_profit_arr = _arch["tp"]
         _arch_trailing_stop_arr = _arch["stop"]
-        _arch_harvest_arr       = _arch["harvest"]
-        _arch_min_hold_arr      = _arch["min_hold"]
-        _arch_enabled_arr       = _arch["enabled"]
-        _arch_score_mult_arr    = _arch["score_mult"]
-        _arch_pos_mult_arr      = _arch["pos_mult"]
-        _arch_max_sleeve_arr    = _arch["max_sleeve"]
-        _arch_min_score_arr     = _arch["min_score"]
-        _arch_confirm_arr       = _arch["confirm"]
-        _arch_deepdd_arr        = _arch["deepdd"]
-        _arch_labels            = _arch["labels"]
-        _arch_buckets           = _arch.get("buckets", [""] * len(_arch_labels))
+        _arch_harvest_arr = _arch["harvest"]
+        _arch_min_hold_arr = _arch["min_hold"]
+        _arch_enabled_arr = _arch["enabled"]
+        _arch_score_mult_arr = _arch["score_mult"]
+        _arch_pos_mult_arr = _arch["pos_mult"]
+        _arch_max_sleeve_arr = _arch["max_sleeve"]
+        _arch_min_score_arr = _arch["min_score"]
+        _arch_confirm_arr = _arch["confirm"]
+        _arch_deepdd_arr = _arch["deepdd"]
+        _arch_labels = _arch["labels"]
+        _arch_buckets = _arch.get("buckets", [""] * len(_arch_labels))
     else:
         _arch_take_profit_arr = None
         _arch_trailing_stop_arr = None
@@ -1322,7 +1465,7 @@ def run_simulation(
     _arch_trade_counts: dict = {}
     _arch_exit_breakdown: dict = {}
     # Extended rollups
-    _arch_buy_archetype: dict[int, str] = {}   # idx → archetype at last buy
+    _arch_buy_archetype: dict[int, str] = {}  # idx → archetype at last buy
     _arch_buy_cost_basis: dict[int, float] = {}  # idx → cost basis at last buy
     _arch_win_count: dict[str, int] = {}
     _arch_completed_sells: dict[str, int] = {}
@@ -1331,6 +1474,7 @@ def run_simulation(
     _arch_daily_value: dict[str, np.ndarray] = {}
     if archetype_aware:
         from portfolio.position_archetypes import ARCHETYPE_LABELS as _AL
+
         for _label in _AL:
             _arch_daily_value[_label] = np.zeros(n_days, dtype=np.float64)
 
@@ -1341,7 +1485,7 @@ def run_simulation(
     _cluster_trade_counts: dict[str, int] = {}
     _cluster_win_count: dict[str, int] = {}
     _cluster_hold_days_sum: dict[str, float] = {}
-    _cluster_buy_cluster: dict[int, str] = {}   # idx → cluster at last buy
+    _cluster_buy_cluster: dict[int, str] = {}  # idx → cluster at last buy
     _cluster_decision_counts: dict[str, int] = {"allowed": 0, "downsized": 0, "blocked": 0}
     _cluster_violations_count: int = 0
     _conc_limits = ARCHETYPE_PARAMS  # fallback; we use concentration_limits separately
@@ -1350,7 +1494,7 @@ def run_simulation(
     except Exception:
         _CLP = {}
     _max_cluster_w = float(_CLP.get("max_cluster_weight", 0.35))
-    _max_sector_w  = float(_CLP.get("max_sector_weight", 0.40))
+    _max_sector_w = float(_CLP.get("max_sector_weight", 0.40))
     _n_clusters_ct = int(_CLP.get("n_clusters", 6))
 
     # Cluster cap enforcement (no-op when warn_only=true, the default).
@@ -1369,34 +1513,39 @@ def run_simulation(
     if cluster_tracking:
         try:
             from .cluster_tracker import precompute_cluster_labels
+
             _rebal_days_for_ct = [d for d in range(0, n_days, rebalance_frequency_days)]
             _cluster_labels_by_day = precompute_cluster_labels(
-                precomp, _rebal_days_for_ct, n_clusters=_n_clusters_ct,
+                precomp,
+                _rebal_days_for_ct,
+                n_clusters=_n_clusters_ct,
             )
-            logger.debug("Cluster labels precomputed for %d rebalance days", len(_rebal_days_for_ct))
+            logger.debug(
+                "Cluster labels precomputed for %d rebalance days", len(_rebal_days_for_ct)
+            )
         except Exception as exc:
             logger.warning("Cluster precomputation failed — tracking disabled: %s", exc)
             cluster_tracking = False
 
-    _cs_params     = cs_params if cs_params is not None else CANDIDATE_SELECTION_PARAMS
+    _cs_params = cs_params if cs_params is not None else CANDIDATE_SELECTION_PARAMS
     current_scores = score_stocks_at_day(precomp, params, 0)
     # Per-day momentum, cached on the same cadence as current_scores (recomputed on
     # contribution days). Feeds the faithful DAE soft-exit tree. Quality is static
     # (precomp.quality_scores), mirroring how the live composite consumes quality.
-    current_mom    = _momentum_score_at_day(precomp, params, 0)
+    current_mom = _momentum_score_at_day(precomp, params, 0)
     candidate_mask, _init_diag = select_candidates(0, current_scores, precomp, params, _cs_params)
 
-    stock_shares    = np.zeros(n_stocks)
-    stock_avg_cost  = np.zeros(n_stocks)
-    stock_peak      = np.zeros(n_stocks)
+    stock_shares = np.zeros(n_stocks)
+    stock_avg_cost = np.zeros(n_stocks)
+    stock_peak = np.zeros(n_stocks)
     # Last valid traded price per symbol (finite & > 0), updated every day a price
     # prints and seeded from the fill price at buy. Used to mark NaN-priced positions
     # and to fill forced exits — marking/filling at cost basis erased losses and let
     # zero-liquidity names exit at cost. NaN until a symbol has ever printed.
     stock_last_price = np.full(n_stocks, np.nan)
-    stock_day_bought= np.full(n_stocks, -1, dtype=np.int32)
-    stock_day_sold  = np.full(n_stocks, -99, dtype=np.int32)
-    stock_stopout   = np.zeros(n_stocks, dtype=bool)
+    stock_day_bought = np.full(n_stocks, -1, dtype=np.int32)
+    stock_day_sold = np.full(n_stocks, -99, dtype=np.int32)
+    stock_stopout = np.zeros(n_stocks, dtype=bool)
     # Day index of the last time each position made progress (fresh high or strong
     # momentum). Drives the opportunity-cost stall clock. -1 = not held / no record.
     stock_last_progress_day = np.full(n_stocks, -1, dtype=np.int32)
@@ -1404,7 +1553,23 @@ def run_simulation(
     # Drives archetype `thesis_exit_requires_confirmation`. Resets to 0 whenever the
     # weak signal is absent (incl. when not held), so a sold/rebought name starts fresh.
     stock_weak_streak = np.zeros(n_stocks, dtype=np.int32)
-    etf_shares      = np.zeros(n_etfs)
+    etf_shares = np.zeros(n_etfs)
+
+    def _clear_flat_positions(idx: np.ndarray) -> None:
+        """Reset per-position state for names in `idx` that an overlay just sold to zero.
+
+        The de-risk overlays decrement shares directly (they are not the exit ladder),
+        so a full rotation-out (frac 1.0) used to leave the old peak behind. The rebuy
+        path keeps `max(stock_peak, p)`, so a name rebought well below that stale peak
+        was instantly trail-armed and stopped out. Mirrors the normal sell-path reset.
+        """
+        flat = idx[stock_shares[idx] <= 0]
+        if len(flat):
+            stock_shares[flat] = 0.0
+            stock_avg_cost[flat] = 0.0
+            stock_peak[flat] = 0.0
+            stock_day_bought[flat] = -1
+            stock_last_progress_day[flat] = -1
 
     # ── Regime de-risk overlay (frozen off by default) ────────────────────────
     # On entry into a defensive regime (SPY > 5% below its 200DMA, optionally
@@ -1417,52 +1582,52 @@ def run_simulation(
     # (.session_tmp/regime_real_pinned.py). This closes a live-vs-backtest gap:
     # the LIVE path already de-risks defensively via regime.defensive
     # .index_pct_override, but the backtest historically ignored it.
-    _ro_cfg       = REGIME_PARAMS.get("defensive", {}) if REGIME_PARAMS else {}
-    _ro_frac      = float(_ro_cfg.get("backtest_derisk_frac", 0.0))
-    _ro_switch    = float(_ro_cfg.get("backtest_derisk_switch_bps", 20.0)) / 10000.0
-    _ro_lag       = int(_ro_cfg.get("backtest_derisk_lag", 0))
-    _ro_enabled   = _ro_frac > 0.0
-    _overlay_units = 0.0      # benchmark units held by the overlay
-    _ro_active     = False    # currently de-risked?
-    _ro_days_active = 0       # telemetry: # days held in de-risked state
-    _ro_rotations   = 0       # telemetry: # of enter-defensive rotations
-    _ro_switch_cost = 0.0     # telemetry: $ switch cost attributable to overlay
-    _ro_max_value   = 0.0     # telemetry: peak overlay bucket mark-to-market
+    _ro_cfg = REGIME_PARAMS.get("defensive", {}) if REGIME_PARAMS else {}
+    _ro_frac = float(_ro_cfg.get("backtest_derisk_frac", 0.0))
+    _ro_switch = float(_ro_cfg.get("backtest_derisk_switch_bps", 20.0)) / 10000.0
+    _ro_lag = int(_ro_cfg.get("backtest_derisk_lag", 0))
+    _ro_enabled = _ro_frac > 0.0
+    _overlay_units = 0.0  # benchmark units held by the overlay
+    _ro_active = False  # currently de-risked?
+    _ro_days_active = 0  # telemetry: # days held in de-risked state
+    _ro_rotations = 0  # telemetry: # of enter-defensive rotations
+    _ro_switch_cost = 0.0  # telemetry: $ switch cost attributable to overlay
+    _ro_max_value = 0.0  # telemetry: peak overlay bucket mark-to-market
 
-    cash                = float(starting_capital)
-    daily_values        = np.zeros(n_days)
-    ca_daily_values     = np.zeros(n_days)
-    _active_daily       = np.zeros(n_days) if scope == "active_sleeve_compounding" else None
-    _ca_active_daily    = np.zeros(n_days) if scope == "active_sleeve_compounding" else None
+    cash = float(starting_capital)
+    daily_values = np.zeros(n_days)
+    ca_daily_values = np.zeros(n_days)
+    _active_daily = np.zeros(n_days) if scope == "active_sleeve_compounding" else None
+    _ca_active_daily = np.zeros(n_days) if scope == "active_sleeve_compounding" else None
     # Flow-free daily mark-to-market return of the held stock book, used by the
     # vol-scaling overlay. Scope-independent (works in overall_strategy too).
-    _svo_rets           = np.full(n_days, np.nan)
+    _svo_rets = np.full(n_days, np.nan)
     total_contributions = float(starting_capital)
 
-    trades_made          = 0
-    sells_made           = 0
-    trim_count           = 0
-    harvest_count        = 0
-    skipped_buys         = 0
-    cap_reductions       = 0
-    cooldown_skips       = 0
-    stopout_count        = 0
-    trades_this_week     = 0
-    week_start_day       = 0
-    total_positions_sum  = 0
-    max_positions        = 0
-    total_cash_pct_sum   = 0.0
-    total_friction       = 0.0
-    total_traded_notional= 0.0
-    regime_days          = {"bullish": 0, "neutral": 0, "defensive": 0}
-    trade_log: list      = []
+    trades_made = 0
+    sells_made = 0
+    trim_count = 0
+    harvest_count = 0
+    skipped_buys = 0
+    cap_reductions = 0
+    cooldown_skips = 0
+    stopout_count = 0
+    trades_this_week = 0
+    week_start_day = 0
+    total_positions_sum = 0
+    max_positions = 0
+    total_cash_pct_sum = 0.0
+    total_friction = 0.0
+    total_traded_notional = 0.0
+    regime_days = {"bullish": 0, "neutral": 0, "defensive": 0}
+    trade_log: list = []
 
     _cur_day = 0
 
     def _effective_slippage(stock_idx: int) -> float:
         if not use_vol_slip or precomp.vol_3m_daily is None:
             return base_slippage
-        v   = precomp.vol_3m_daily[max(0, min(n_days - 1, _cur_day))]
+        v = precomp.vol_3m_daily[max(0, min(n_days - 1, _cur_day))]
         vol = float(v[stock_idx]) if np.isfinite(v[stock_idx]) else 0.20
         return base_slippage * (1.0 + vol_slip_mult * vol)
 
@@ -1484,17 +1649,17 @@ def run_simulation(
 
     def _current_portfolio_value(day: int) -> float:
         prices_d = precomp.prices[day]
-        valid    = np.isfinite(prices_d) & (prices_d > 0)
+        valid = np.isfinite(prices_d) & (prices_d > 0)
         sv = float(np.sum(stock_shares * _mark_prices(prices_d, valid)))
         ev = float(np.sum(etf_shares * precomp.etf_prices[day])) if n_etfs > 0 else 0.0
         return cash + sv + ev
 
     def _sector_exposures(day: int) -> dict:
         prices_d = precomp.prices[day]
-        valid    = np.isfinite(prices_d) & (prices_d > 0)
+        valid = np.isfinite(prices_d) & (prices_d > 0)
         exposure: dict = {}
         for i in np.where(stock_shares > 0)[0]:
-            s   = precomp.sector_labels[i] if i < len(precomp.sector_labels) else "Unknown"
+            s = precomp.sector_labels[i] if i < len(precomp.sector_labels) else "Unknown"
             val = float(stock_shares[i]) * _mark_price_i(i, prices_d, valid)
             exposure[s] = exposure.get(s, 0.0) + val
         return exposure
@@ -1504,7 +1669,7 @@ def run_simulation(
         if not label or not _arch_labels:
             return 0.0
         prices_d = precomp.prices[day]
-        valid    = np.isfinite(prices_d) & (prices_d > 0)
+        valid = np.isfinite(prices_d) & (prices_d > 0)
         total = 0.0
         for k in range(len(_arch_labels)):
             if _arch_labels[k] == label and stock_shares[k] > 0:
@@ -1555,25 +1720,27 @@ def run_simulation(
                 # CAUSAL trailing 21-day dollar-volume — the honest size proxy (no look-ahead).
                 _w0 = max(0, day - 20)
                 with np.errstate(invalid="ignore"):
-                    _dv = np.nanmean(precomp.dollar_volume_daily[_w0:day + 1], axis=0)
+                    _dv = np.nanmean(precomp.dollar_volume_daily[_w0 : day + 1], axis=0)
                 _dv = np.where(np.isfinite(_dv) & (_dv > 0), _dv, 0.0)
             else:
                 # Fallback (default loader has no daily volume): static volume × day price.
                 _pd_day = precomp.prices[day]
-                _dv = np.where(np.isfinite(_pd_day) & (_pd_day > 0), precomp.volume_arr * _pd_day, 0.0)
+                _dv = np.where(
+                    np.isfinite(_pd_day) & (_pd_day > 0), precomp.volume_arr * _pd_day, 0.0
+                )
             _total_dv = _dv[eligible].sum()
         else:
             _dv = None
             _total_dv = 0.0
 
         portfolio_value = _current_portfolio_value(day)
-        sector_exp      = _sector_exposures(day)
+        sector_exp = _sector_exposures(day)
         # Active-sleeve target value — concentration caps bind the active sleeve, not
         # total PV. Mirrors portfolio/manager.buy_cycle (active_sleeve_value).
         _active_sleeve_val = max((1.0 - index_pct) * portfolio_value, 0.0)
-        spent           = 0.0
+        spent = 0.0
         commission_paid = 0.0
-        buys_this_pass  = 0
+        buys_this_pass = 0
 
         candidate_indices = sorted(np.where(eligible)[0], key=lambda i: -eff_scores[i])
 
@@ -1610,7 +1777,7 @@ def run_simulation(
                 continue
 
             days_since_sell = day - int(stock_day_sold[i])
-            required_cd     = cooldown_stop if stock_stopout[i] else cooldown_sell
+            required_cd = cooldown_stop if stock_stopout[i] else cooldown_sell
             if days_since_sell < required_cd:
                 cooldown_skips += 1
                 continue
@@ -1653,7 +1820,7 @@ def run_simulation(
                     cap_reductions += 1
 
             if portfolio_value > 0:
-                sector     = precomp.sector_labels[i] if i < len(precomp.sector_labels) else "Unknown"
+                sector = precomp.sector_labels[i] if i < len(precomp.sector_labels) else "Unknown"
                 cur_sector = sector_exp.get(sector, 0.0)
                 sector_room = portfolio_value * max_sector_pct - cur_sector
                 if sector_room <= 0:
@@ -1669,14 +1836,12 @@ def run_simulation(
             # Mirrors manager.buy_cycle: enforce max_sector_weight against the active
             # sleeve so one sector can't dominate the stock book. Only when cluster
             # enforcement is active (same config switch). "Unknown" sectors skipped.
-            if (
-                _cluster_cap_enabled
-                and _active_sleeve_val > 0
-                and sector and sector != "Unknown"
-            ):
+            if _cluster_cap_enabled and _active_sleeve_val > 0 and sector and sector != "Unknown":
                 _cur_sec_w = sector_exp.get(sector, 0.0) / _active_sleeve_val
                 if _cur_sec_w + (alloc / _active_sleeve_val) > _max_sector_w:
-                    _sec_fit = max(0.0, _max_sector_w * _active_sleeve_val - sector_exp.get(sector, 0.0))
+                    _sec_fit = max(
+                        0.0, _max_sector_w * _active_sleeve_val - sector_exp.get(sector, 0.0)
+                    )
                     if _cluster_cap_downsize and _sec_fit >= min_order:
                         alloc = _sec_fit
                         cap_reductions += 1
@@ -1702,8 +1867,14 @@ def run_simulation(
                         if _k >= _cluster_labels_by_day.shape[1]:
                             continue
                         if str(_cluster_labels_by_day[_rebal_idx][_k]) == _cls:
-                            _p_k = prices_d[_k] if np.isfinite(prices_d[_k]) and prices_d[_k] > 0 else (
-                                stock_last_price[_k] if np.isfinite(stock_last_price[_k]) else stock_avg_cost[_k]
+                            _p_k = (
+                                prices_d[_k]
+                                if np.isfinite(prices_d[_k]) and prices_d[_k] > 0
+                                else (
+                                    stock_last_price[_k]
+                                    if np.isfinite(stock_last_price[_k])
+                                    else stock_avg_cost[_k]
+                                )
                             )
                             _cur_cw += float(stock_shares[_k] * _p_k)
                     # Active-sleeve denominator (not total PV) — see _active_sleeve_val.
@@ -1738,8 +1909,10 @@ def run_simulation(
                 and portfolio_value > 0
             ):
                 base_sleeve = _archetype_sleeve_value(_al_i, day)
-                running     = sleeve_consumed.get(_al_i, 0.0)
-                sleeve_cap_room = portfolio_value * float(_arch_max_sleeve_arr[i]) - (base_sleeve + running)
+                running = sleeve_consumed.get(_al_i, 0.0)
+                sleeve_cap_room = portfolio_value * float(_arch_max_sleeve_arr[i]) - (
+                    base_sleeve + running
+                )
                 if sleeve_cap_room <= 0:
                     skipped_buys += 1
                     continue
@@ -1751,26 +1924,26 @@ def run_simulation(
                 skipped_buys += 1
                 continue
 
-            p               = prices_d[i]
-            slip            = _effective_slippage(i)
+            p = prices_d[i]
+            slip = _effective_slippage(i)
             effective_price = p * (1.0 + slip)
-            shares          = alloc / effective_price
-            friction        = alloc * slip + commission_per_trade
+            shares = alloc / effective_price
+            friction = alloc * slip + commission_per_trade
             total_friction += friction
             commission_paid += commission_per_trade
             stock_last_price[i] = p  # seed/refresh last traded price at the fill
 
             if stock_shares[i] > 0:
-                old_cost          = stock_avg_cost[i] * stock_shares[i]
+                old_cost = stock_avg_cost[i] * stock_shares[i]
                 stock_avg_cost[i] = (old_cost + alloc) / (stock_shares[i] + shares)
             else:
-                stock_avg_cost[i]  = effective_price
-                stock_day_bought[i]= day
+                stock_avg_cost[i] = effective_price
+                stock_day_bought[i] = day
                 # A freshly bought name is "making progress" by definition (just
                 # selected as a top candidate) — seed its stall clock at buy.
                 stock_last_progress_day[i] = day
-                trades_made       += 1
-                trades_this_week  += 1
+                trades_made += 1
+                trades_this_week += 1
                 sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                 _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
                 _arch_buy_archetype[i] = _al
@@ -1782,23 +1955,30 @@ def run_simulation(
                 # Capture cluster label at buy so sell-side rollups can attribute pnl
                 if _cls_for_buy is not None:
                     _cluster_buy_cluster[i] = _cls_for_buy
-                trade_log.append(TradeRecord(
-                    date=str(day), symbol=sym, side="buy",
-                    quantity=shares, price=effective_price, amount=alloc, reason="buy",
-                    archetype=_al,
-                    archetype_at_entry=_al,
-                    archetype_at_exit="",
-                    decision_source=("archetype_rule" if _al else "global_rule"),
-                    cluster_id=(_cls_for_buy or ""),
-                ))
+                trade_log.append(
+                    TradeRecord(
+                        date=str(day),
+                        symbol=sym,
+                        side="buy",
+                        quantity=shares,
+                        price=effective_price,
+                        amount=alloc,
+                        reason="buy",
+                        archetype=_al,
+                        archetype_at_entry=_al,
+                        archetype_at_exit="",
+                        decision_source=("archetype_rule" if _al else "global_rule"),
+                        cluster_id=(_cls_for_buy or ""),
+                    )
+                )
             stock_shares[i] += shares
-            stock_peak[i]    = max(stock_peak[i], p)
+            stock_peak[i] = max(stock_peak[i], p)
             sector_exp[sector] = sector_exp.get(sector, 0.0) + alloc
             if _al_i:
                 sleeve_consumed[_al_i] = sleeve_consumed.get(_al_i, 0.0) + alloc
-            spent                 += alloc
+            spent += alloc
             total_traded_notional += alloc
-            buys_this_pass        += 1
+            buys_this_pass += 1
 
         cash -= spent + commission_paid
         return spent
@@ -1809,27 +1989,32 @@ def run_simulation(
     # exactly (the weighted path collapses to 1/n_valid). Mirrors live buy_cycle.
     from portfolio.etf_allocation import etf_target_weights as _etf_tw
     from portfolio.etf_allocation import rebalance_plan as _etf_rebal_plan
+
     if scope == "etf_allocation":
         # ETF-allocation tuning: read the ETF bucket-weight slots from the param vector
         # (tuning.constants owns the slot layout). Lets every existing gate run an ETF
         # candidate just by passing its vector through — no gate plumbing changes.
         from tuning.constants import etf_alloc_params_from_params as _etf_from_vec
+
         _slot_p = _etf_from_vec(params)
-        _etf_alloc_p = _slot_p if _slot_p is not None else (
-            etf_alloc_params if etf_alloc_params is not None else ETF_ALLOCATION_PARAMS
+        _etf_alloc_p = (
+            _slot_p
+            if _slot_p is not None
+            else (etf_alloc_params if etf_alloc_params is not None else ETF_ALLOCATION_PARAMS)
         )
     else:
         _etf_alloc_p = etf_alloc_params if etf_alloc_params is not None else ETF_ALLOCATION_PARAMS
-    _etf_syms      = list(getattr(precomp, "etf_symbols", []) or [])
-    _etf_alloc_on  = (
+    _etf_syms = list(getattr(precomp, "etf_symbols", []) or [])
+    _etf_alloc_on = (
         bool(_etf_alloc_p.get("enabled", False))
         and _etf_alloc_p.get("mode") != "equal_weight"
-        and n_etfs > 0 and len(_etf_syms) == n_etfs
+        and n_etfs > 0
+        and len(_etf_syms) == n_etfs
     )
-    etf_turnover_notional = 0.0          # one-way $ traded in band-breach rebalances
-    _etf_inflow  = np.zeros(n_days)      # net $ added to ETF sleeve per day (for sleeve TWR)
-    _etf_daily   = np.zeros(n_days)      # ETF sleeve $ value per day
-    _etf_alloc_frac_sum = 0.0            # Σ etf_value/port_val (for avg allocation)
+    etf_turnover_notional = 0.0  # one-way $ traded in band-breach rebalances
+    _etf_inflow = np.zeros(n_days)  # net $ added to ETF sleeve per day (for sleeve TWR)
+    _etf_daily = np.zeros(n_days)  # ETF sleeve $ value per day
+    _etf_alloc_frac_sum = 0.0  # Σ etf_value/port_val (for avg allocation)
     _etf_alloc_frac_cnt = 0
 
     def _etf_weight_arr(day: int, valid_mask: np.ndarray) -> np.ndarray:
@@ -1839,9 +2024,9 @@ def run_simulation(
             w = valid_mask.astype(np.float64)
             s = w.sum()
             return w / s if s > 0 else w
-        regime     = _detect_regime(precomp, day)
+        regime = _detect_regime(precomp, day)
         valid_syms = [_etf_syms[j] for j in range(n_etfs) if valid_mask[j]]
-        wd  = _etf_tw(regime, valid_syms, params=_etf_alloc_p)
+        wd = _etf_tw(regime, valid_syms, params=_etf_alloc_p)
         arr = np.array([wd.get(_etf_syms[j], 0.0) for j in range(n_etfs)], dtype=np.float64)
         s = arr.sum()
         if s > 0:
@@ -1876,8 +2061,8 @@ def run_simulation(
 
     for d in range(n_days):
         _cur_day = d
-        prices   = precomp.prices[d]
-        held     = stock_shares > 0
+        prices = precomp.prices[d]
+        held = stock_shares > 0
 
         # Flow-free book return: mark-to-market change of the CURRENTLY held shares
         # from yesterday's close to today's, computed BEFORE any trades today (so no
@@ -1888,30 +2073,32 @@ def run_simulation(
             _vp = np.isfinite(prices) & (prices > 0) & np.isfinite(_pp) & (_pp > 0) & held
             if _vp.any():
                 _v_prev = float(np.sum(stock_shares[_vp] * _pp[_vp]))
-                _v_now  = float(np.sum(stock_shares[_vp] * prices[_vp]))
+                _v_now = float(np.sum(stock_shares[_vp] * prices[_vp]))
                 if _v_prev > 0:
                     _svo_rets[d] = _v_now / _v_prev - 1.0
 
         if d > 0 and (d - week_start_day) >= rebalance_frequency_days:
             trades_this_week = 0
-            week_start_day   = d
+            week_start_day = d
 
         valid_price = np.isfinite(prices) & (prices > 0)
         # Record today's print as the last valid traded price (in-place so closures see it).
         np.copyto(stock_last_price, prices, where=valid_price)
-        stock_peak  = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
+        stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
         with np.errstate(invalid="ignore", divide="ignore"):
-            pct_from_avg  = np.where(
+            pct_from_avg = np.where(
                 held & (stock_avg_cost > 0) & valid_price,
-                prices / stock_avg_cost - 1.0, 0.0,
+                prices / stock_avg_cost - 1.0,
+                0.0,
             )
             pct_from_peak = np.where(
                 held & (stock_peak > 0) & valid_price,
-                prices / stock_peak - 1.0, 0.0,
+                prices / stock_peak - 1.0,
+                0.0,
             )
 
-        days_held      = np.where(stock_day_bought >= 0, d - stock_day_bought, 0)
+        days_held = np.where(stock_day_bought >= 0, d - stock_day_bought, 0)
         take_profit_ok = current_scores < metric_threshold * _TAKE_PROFIT_FLOOR_MULTIPLIER
 
         # Exits fire only on exit-check days (live sells happen on the weekly
@@ -1919,16 +2106,18 @@ def run_simulation(
         # terminal mark is never an artificial hold. Observational state (peaks,
         # stall clocks, streaks) still updates daily above/below.
         _exits_today = (
-            exit_check_frequency_days <= 1
-            or d % exit_check_frequency_days == 0
-            or d == n_days - 1
+            exit_check_frequency_days <= 1 or d % exit_check_frequency_days == 0 or d == n_days - 1
         )
         _exit_held = held & _exits_today
 
-        _eff_tp      = _arch_take_profit_arr   if _arch_take_profit_arr   is not None else take_profit_pct
-        _eff_stop    = _arch_trailing_stop_arr if _arch_trailing_stop_arr is not None else trailing_stop
-        _eff_harvest = _arch_harvest_arr       if _arch_harvest_arr       is not None else _HARVEST_PROFIT_THRESHOLD
-        _eff_minhold = _arch_min_hold_arr      if _arch_min_hold_arr      is not None else _MIN_HOLD_DAYS
+        _eff_tp = _arch_take_profit_arr if _arch_take_profit_arr is not None else take_profit_pct
+        _eff_stop = (
+            _arch_trailing_stop_arr if _arch_trailing_stop_arr is not None else trailing_stop
+        )
+        _eff_harvest = (
+            _arch_harvest_arr if _arch_harvest_arr is not None else _HARVEST_PROFIT_THRESHOLD
+        )
+        _eff_minhold = _arch_min_hold_arr if _arch_min_hold_arr is not None else _MIN_HOLD_DAYS
 
         # Opportunity-cost stall clock: a position making progress today (fresh high
         # within band OR momentum >= floor) resets its clock; the rest accrue stall
@@ -1936,7 +2125,11 @@ def run_simulation(
         # stock_peak already includes today's price, so a fresh high counts as progress.
         if _oc_enabled:
             progress_mask = held & _progress_vec(
-                prices, stock_peak, current_mom, _oc_reclaim_band, _oc_mom_floor,
+                prices,
+                stock_peak,
+                current_mom,
+                _oc_reclaim_band,
+                _oc_mom_floor,
             )
             stock_last_progress_day = np.where(progress_mask, d, stock_last_progress_day)
             stall_days = np.where(stock_last_progress_day >= 0, d - stock_last_progress_day, 0)
@@ -1953,23 +2146,34 @@ def run_simulation(
         # archetypes so high-conviction names get room before a failure exit.
         _eff_stoploss: np.ndarray | float
         if _arch_deepdd_arr is not None:
-            _eff_stoploss = np.where(_arch_deepdd_arr, _STOP_LOSS_PCT * _DEEPER_DD_FACTOR, _STOP_LOSS_PCT)
+            _eff_stoploss = np.where(
+                _arch_deepdd_arr, _STOP_LOSS_PCT * _DEEPER_DD_FACTOR, _STOP_LOSS_PCT
+            )
         else:
             _eff_stoploss = _STOP_LOSS_PCT
         # Defensive-regime stop tightening — same knob the live SellDecisionEngine
         # applies (regime.defensive.stop_loss_tighten), e.g. -0.30 → -0.25.
         if _STOP_TIGHTEN > 0 and _detect_regime(precomp, d) == "defensive":
             _eff_stoploss = _eff_stoploss + _STOP_TIGHTEN
-        stop_loss_mask = _exit_held & (pct_from_avg  <= _eff_stoploss)
+        stop_loss_mask = _exit_held & (pct_from_avg <= _eff_stoploss)
         # Profit-armed trail: inert until the peak has cleared cost * (1 + arm_gain).
         if _TRAIL_ARM_GAIN > 0:
-            trail_armed = held & (stock_avg_cost > 0) & (
-                stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN)
+            trail_armed = (
+                held
+                & (stock_avg_cost > 0)
+                & (stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN))
             )
         else:
             trail_armed = held
-        trail_mask     = _exit_held & trail_armed & (pct_from_peak <= _eff_stop) & (days_held >= _eff_minhold)
-        tp_mask        = _exit_held & (pct_from_avg  >= _eff_tp)          & take_profit_ok & (days_held >= _MIN_DAYS_BEFORE_TAKE_PROFIT)
+        trail_mask = (
+            _exit_held & trail_armed & (pct_from_peak <= _eff_stop) & (days_held >= _eff_minhold)
+        )
+        tp_mask = (
+            _exit_held
+            & (pct_from_avg >= _eff_tp)
+            & take_profit_ok
+            & (days_held >= _MIN_DAYS_BEFORE_TAKE_PROFIT)
+        )
         # Score-below-threshold soft-exit candidates. The live SellDecisionEngine
         # raises a soft EXIT here; the DecisionAdjustmentEngine then runs its full
         # tree (confirmed-breakdown / harvest / trim / review / watch / exit) before
@@ -1984,7 +2188,7 @@ def run_simulation(
         if _weak_cand.any():
             _qual_d = _pit_or_static(precomp, d)[3]  # day-d quality (PIT or static)
             _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
-            _tis    = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
+            _tis = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
             weak_val_mask = _dae_soft_exit_full_exit(
                 _weak_cand,
                 snw=current_scores,
@@ -2007,73 +2211,90 @@ def run_simulation(
                 stock_weak_streak = np.where(weak_val_mask, stock_weak_streak + 1, 0)
             _confirmed_exit = (~_arch_confirm_arr) | (stock_weak_streak >= _THESIS_CONFIRM_EVALS)
             weak_val_mask = weak_val_mask & _confirmed_exit
-        sell_mask      = stop_loss_mask | trail_mask | tp_mask | weak_val_mask | oc_mask
+        sell_mask = stop_loss_mask | trail_mask | tp_mask | weak_val_mask | oc_mask
 
         if sell_mask.any():
-            sell_prices   = _mark_prices(prices, valid_price)
+            sell_prices = _mark_prices(prices, valid_price)
             sell_notional = float(np.sum(stock_shares[sell_mask] * sell_prices[sell_mask]))
-            sell_indices  = np.where(sell_mask)[0]
+            sell_indices = np.where(sell_mask)[0]
             for i in sell_indices:
-                slip       = _effective_slippage(i)
+                slip = _effective_slippage(i)
                 proceeds_i = float(stock_shares[i] * sell_prices[i] * (1.0 - slip))
-                total_friction += float(stock_shares[i] * sell_prices[i] * slip) + commission_per_trade
+                total_friction += (
+                    float(stock_shares[i] * sell_prices[i] * slip) + commission_per_trade
+                )
                 cash += proceeds_i - commission_per_trade
-                is_stopout          = bool(stop_loss_mask[i] or trail_mask[i])
-                stock_day_sold[i]   = d
-                stock_stopout[i]    = is_stopout
+                is_stopout = bool(stop_loss_mask[i] or trail_mask[i])
+                stock_day_sold[i] = d
+                stock_stopout[i] = is_stopout
                 if is_stopout:
                     stopout_count += 1
                 cost_basis = float(stock_avg_cost[i] * stock_shares[i])
                 if stop_loss_mask[i]:
                     _exit = "stop_loss"
-                    _src  = "global_rule"
+                    _src = "global_rule"
                 elif trail_mask[i]:
                     _exit = "trailing_stop"
-                    _src  = "archetype_rule" if _arch_trailing_stop_arr is not None else "global_rule"
+                    _src = (
+                        "archetype_rule" if _arch_trailing_stop_arr is not None else "global_rule"
+                    )
                 elif tp_mask[i]:
                     _exit = "take_profit"
-                    _src  = "archetype_rule" if _arch_take_profit_arr is not None else "global_rule"
+                    _src = "archetype_rule" if _arch_take_profit_arr is not None else "global_rule"
                 elif weak_val_mask[i]:
                     _exit = "weak_value"
-                    _src  = "global_rule"
+                    _src = "global_rule"
                 elif oc_mask[i]:
                     # Opportunity-cost cull — stalled, no progress for long enough.
                     _exit = "opportunity_cost"
-                    _src  = "global_rule"
+                    _src = "global_rule"
                 else:
                     _exit = "weak_value"
-                    _src  = "global_rule"
+                    _src = "global_rule"
                 sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                 _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
                 _al_entry = _arch_buy_archetype.get(int(i), _al)
                 _cls_entry = _cluster_buy_cluster.get(int(i), "")
                 _pnl_i = proceeds_i - cost_basis
-                trade_log.append(TradeRecord(
-                    date=str(d), symbol=sym, side="sell",
-                    quantity=float(stock_shares[i]), price=float(sell_prices[i]),
-                    amount=proceeds_i, exit_type=_exit,  # type: ignore[arg-type]
-                    pnl=_pnl_i, hold_days=int(days_held[i]),
-                    archetype=_al,
-                    archetype_at_entry=_al_entry,
-                    archetype_at_exit=_al,
-                    decision_source=_src,
-                    cluster_id=_cls_entry,
-                ))
+                trade_log.append(
+                    TradeRecord(
+                        date=str(d),
+                        symbol=sym,
+                        side="sell",
+                        quantity=float(stock_shares[i]),
+                        price=float(sell_prices[i]),
+                        amount=proceeds_i,
+                        exit_type=_exit,  # type: ignore[arg-type]
+                        pnl=_pnl_i,
+                        hold_days=int(days_held[i]),
+                        archetype=_al,
+                        archetype_at_entry=_al_entry,
+                        archetype_at_exit=_al,
+                        decision_source=_src,
+                        cluster_id=_cls_entry,
+                    )
+                )
                 if _al:
                     _arch_pnl[_al] = _arch_pnl.get(_al, 0.0) + _pnl_i
                     _arch_trade_counts[_al] = _arch_trade_counts.get(_al, 0) + 1
                     _arch_exit_breakdown.setdefault(_al, {})
                     _arch_exit_breakdown[_al][_exit] = _arch_exit_breakdown[_al].get(_exit, 0) + 1
                     _arch_completed_sells[_al] = _arch_completed_sells.get(_al, 0) + 1
-                    _arch_hold_days_sum[_al] = _arch_hold_days_sum.get(_al, 0.0) + float(days_held[i])
+                    _arch_hold_days_sum[_al] = _arch_hold_days_sum.get(_al, 0.0) + float(
+                        days_held[i]
+                    )
                     if _pnl_i > 0:
                         _arch_win_count[_al] = _arch_win_count.get(_al, 0) + 1
                     _arch_decision_source_counts.setdefault(_al, {})
-                    _arch_decision_source_counts[_al][_src] = _arch_decision_source_counts[_al].get(_src, 0) + 1
+                    _arch_decision_source_counts[_al][_src] = (
+                        _arch_decision_source_counts[_al].get(_src, 0) + 1
+                    )
                 if _cls_entry:
                     _cluster_pnl[_cls_entry] = _cluster_pnl.get(_cls_entry, 0.0) + _pnl_i
                     _cluster_trade_counts[_cls_entry] = _cluster_trade_counts.get(_cls_entry, 0) + 1
-                    _cluster_hold_days_sum[_cls_entry] = _cluster_hold_days_sum.get(_cls_entry, 0.0) + float(days_held[i])
+                    _cluster_hold_days_sum[_cls_entry] = _cluster_hold_days_sum.get(
+                        _cls_entry, 0.0
+                    ) + float(days_held[i])
                     if _pnl_i > 0:
                         _cluster_win_count[_cls_entry] = _cluster_win_count.get(_cls_entry, 0) + 1
                 # Per-archetype, per-confidence-bucket attribution
@@ -2081,18 +2302,20 @@ def run_simulation(
                 if _al and _bucket:
                     _key = f"{_al}|{_bucket}"
                     _arch_pnl_by_confidence[_key] = _arch_pnl_by_confidence.get(_key, 0.0) + _pnl_i
-                    _arch_trade_counts_by_confidence[_key] = _arch_trade_counts_by_confidence.get(_key, 0) + 1
+                    _arch_trade_counts_by_confidence[_key] = (
+                        _arch_trade_counts_by_confidence.get(_key, 0) + 1
+                    )
                 # Clear per-position entry tracking
                 if int(i) in _arch_buy_archetype:
                     del _arch_buy_archetype[int(i)]
                 if int(i) in _arch_buy_cost_basis:
                     del _arch_buy_cost_basis[int(i)]
             total_traded_notional += sell_notional
-            sells_made            += int(sell_mask.sum())
-            stock_shares[sell_mask]    = 0.0
-            stock_avg_cost[sell_mask]  = 0.0
-            stock_peak[sell_mask]      = 0.0
-            stock_day_bought[sell_mask]= -1
+            sells_made += int(sell_mask.sum())
+            stock_shares[sell_mask] = 0.0
+            stock_avg_cost[sell_mask] = 0.0
+            stock_peak[sell_mask] = 0.0
+            stock_day_bought[sell_mask] = -1
             stock_last_progress_day[sell_mask] = -1
 
         # ── Harvest exits (partial profit-taking — mirrors live HARVEST action) ─
@@ -2100,51 +2323,62 @@ def run_simulation(
         # Sells harvest_fraction (default 40%) of the position and routes
         # proceeds to ETFs, matching the live HarvestManager behaviour.
         harvest_mask = (
-            _exit_held
-            & ~sell_mask
-            & (pct_from_avg >= _eff_harvest)
-            & (days_held >= _eff_minhold)
+            _exit_held & ~sell_mask & (pct_from_avg >= _eff_harvest) & (days_held >= _eff_minhold)
         )
         if harvest_mask.any():
-            harv_prices   = _mark_prices(prices, valid_price)
-            harv_indices  = np.where(harvest_mask)[0]
+            harv_prices = _mark_prices(prices, valid_price)
+            harv_indices = np.where(harvest_mask)[0]
             harv_notional = 0.0
             _harv_src = "archetype_rule" if _arch_harvest_arr is not None else "global_rule"
             for i in harv_indices:
                 shares_to_sell = stock_shares[i] * _HARVEST_FRACTION
                 if shares_to_sell <= 0:
                     continue
-                slip       = _effective_slippage(i)
+                slip = _effective_slippage(i)
                 proceeds_i = float(shares_to_sell * harv_prices[i] * (1.0 - slip))
-                total_friction += float(shares_to_sell * harv_prices[i] * slip) + commission_per_trade
-                harv_notional  += proceeds_i
-                cash           += proceeds_i - commission_per_trade
+                total_friction += (
+                    float(shares_to_sell * harv_prices[i] * slip) + commission_per_trade
+                )
+                harv_notional += proceeds_i
+                cash += proceeds_i - commission_per_trade
                 stock_shares[i] -= shares_to_sell
                 sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                 cost_basis_i = float(stock_avg_cost[i] * shares_to_sell)
                 _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
                 _al_entry = _arch_buy_archetype.get(int(i), _al)
                 _pnl_i = proceeds_i - cost_basis_i
-                trade_log.append(TradeRecord(
-                    date=str(d), symbol=sym, side="sell",
-                    quantity=shares_to_sell, price=float(harv_prices[i]),
-                    amount=proceeds_i, exit_type="harvest_exit",
-                    pnl=_pnl_i, hold_days=int(days_held[i]), is_partial=True,
-                    archetype=_al,
-                    archetype_at_entry=_al_entry,
-                    archetype_at_exit=_al,
-                    decision_source=_harv_src,
-                ))
+                trade_log.append(
+                    TradeRecord(
+                        date=str(d),
+                        symbol=sym,
+                        side="sell",
+                        quantity=shares_to_sell,
+                        price=float(harv_prices[i]),
+                        amount=proceeds_i,
+                        exit_type="harvest_exit",
+                        pnl=_pnl_i,
+                        hold_days=int(days_held[i]),
+                        is_partial=True,
+                        archetype=_al,
+                        archetype_at_entry=_al_entry,
+                        archetype_at_exit=_al,
+                        decision_source=_harv_src,
+                    )
+                )
                 if _al:
                     _arch_pnl[_al] = _arch_pnl.get(_al, 0.0) + _pnl_i
                     _arch_trade_counts[_al] = _arch_trade_counts.get(_al, 0) + 1
                     _arch_exit_breakdown.setdefault(_al, {})
-                    _arch_exit_breakdown[_al]["harvest_exit"] = _arch_exit_breakdown[_al].get("harvest_exit", 0) + 1
+                    _arch_exit_breakdown[_al]["harvest_exit"] = (
+                        _arch_exit_breakdown[_al].get("harvest_exit", 0) + 1
+                    )
                     _arch_decision_source_counts.setdefault(_al, {})
-                    _arch_decision_source_counts[_al][_harv_src] = _arch_decision_source_counts[_al].get(_harv_src, 0) + 1
-            harvest_count         += int(harvest_mask.sum())
+                    _arch_decision_source_counts[_al][_harv_src] = (
+                        _arch_decision_source_counts[_al].get(_harv_src, 0) + 1
+                    )
+            harvest_count += int(harvest_mask.sum())
             total_traded_notional += harv_notional
-            sells_made            += int(harvest_mask.sum())
+            sells_made += int(harvest_mask.sum())
             # Route harvest proceeds to ETF sleeve (same as live HarvestManager)
             etf_portion = harv_notional * _harvest_to_etfs_pct
             if n_etfs > 0 and etf_portion > 0:
@@ -2175,43 +2409,57 @@ def run_simulation(
                     trim_mask = trim_mask & ~_still_up
             if trim_mask.any():
                 sell_prices_t = _mark_prices(prices, valid_price)
-                trim_indices  = np.where(trim_mask)[0]
+                trim_indices = np.where(trim_mask)[0]
                 trim_notional = 0.0
                 for i in trim_indices:
                     shares_to_sell = stock_shares[i] * _trim_fraction
                     if shares_to_sell <= 0:
                         continue
-                    slip        = _effective_slippage(i)
-                    proceeds_i  = float(shares_to_sell * sell_prices_t[i] * (1.0 - slip))
-                    total_friction += float(shares_to_sell * sell_prices_t[i] * slip) + commission_per_trade
-                    trim_notional  += proceeds_i
-                    cash           += proceeds_i - commission_per_trade
+                    slip = _effective_slippage(i)
+                    proceeds_i = float(shares_to_sell * sell_prices_t[i] * (1.0 - slip))
+                    total_friction += (
+                        float(shares_to_sell * sell_prices_t[i] * slip) + commission_per_trade
+                    )
+                    trim_notional += proceeds_i
+                    cash += proceeds_i - commission_per_trade
                     stock_shares[i] -= shares_to_sell
                     sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                     cost_basis_i = float(stock_avg_cost[i] * shares_to_sell)
                     _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
                     _al_entry = _arch_buy_archetype.get(int(i), _al)
                     _pnl_i = proceeds_i - cost_basis_i
-                    trade_log.append(TradeRecord(
-                        date=str(d), symbol=sym, side="sell",
-                        quantity=shares_to_sell, price=float(sell_prices_t[i]),
-                        amount=proceeds_i, exit_type="trim_exit",
-                        pnl=_pnl_i, hold_days=int(days_held[i]), is_partial=True,
-                        archetype=_al,
-                        archetype_at_entry=_al_entry,
-                        archetype_at_exit=_al,
-                        decision_source="global_rule",
-                    ))
+                    trade_log.append(
+                        TradeRecord(
+                            date=str(d),
+                            symbol=sym,
+                            side="sell",
+                            quantity=shares_to_sell,
+                            price=float(sell_prices_t[i]),
+                            amount=proceeds_i,
+                            exit_type="trim_exit",
+                            pnl=_pnl_i,
+                            hold_days=int(days_held[i]),
+                            is_partial=True,
+                            archetype=_al,
+                            archetype_at_entry=_al_entry,
+                            archetype_at_exit=_al,
+                            decision_source="global_rule",
+                        )
+                    )
                     if _al:
                         _arch_pnl[_al] = _arch_pnl.get(_al, 0.0) + _pnl_i
                         _arch_trade_counts[_al] = _arch_trade_counts.get(_al, 0) + 1
                         _arch_exit_breakdown.setdefault(_al, {})
-                        _arch_exit_breakdown[_al]["trim_exit"] = _arch_exit_breakdown[_al].get("trim_exit", 0) + 1
+                        _arch_exit_breakdown[_al]["trim_exit"] = (
+                            _arch_exit_breakdown[_al].get("trim_exit", 0) + 1
+                        )
                         _arch_decision_source_counts.setdefault(_al, {})
-                        _arch_decision_source_counts[_al]["global_rule"] = _arch_decision_source_counts[_al].get("global_rule", 0) + 1
-                trim_count            += int(trim_mask.sum())
+                        _arch_decision_source_counts[_al]["global_rule"] = (
+                            _arch_decision_source_counts[_al].get("global_rule", 0) + 1
+                        )
+                trim_count += int(trim_mask.sum())
                 total_traded_notional += trim_notional
-                sells_made            += int(trim_mask.sum())
+                sells_made += int(trim_mask.sum())
                 # Route trim proceeds to ETF sleeve
                 etf_portion = trim_notional * _trim_to_etfs_pct
                 if n_etfs > 0 and etf_portion > 0:
@@ -2221,10 +2469,12 @@ def run_simulation(
         # Frozen off unless regime.defensive.backtest_derisk_frac > 0. The overlay
         # bucket (_overlay_units of the benchmark instrument) is part of the ACTIVE
         # sleeve, so its mark-to-market rides the benchmark return while de-risked.
-        _bench_px_d = precomp.benchmark_prices[d] if precomp.benchmark_prices is not None else float("nan")
+        _bench_px_d = (
+            precomp.benchmark_prices[d] if precomp.benchmark_prices is not None else float("nan")
+        )
         if _ro_enabled and np.isfinite(_bench_px_d) and _bench_px_d > 0:
             _sig_day = max(0, d - _ro_lag)
-            _is_def  = _detect_regime(precomp, _sig_day) == "defensive"
+            _is_def = _detect_regime(precomp, _sig_day) == "defensive"
             if _is_def and not _ro_active:
                 # ENTER defensive: rotate _ro_frac of the held book into benchmark.
                 _rot_notional = 0.0
@@ -2233,18 +2483,19 @@ def run_simulation(
                     _sh = stock_shares[i] * _ro_frac
                     if _sh <= 0:
                         continue
-                    _p_i  = _mark_price_i(i, prices, valid_price)
+                    _p_i = _mark_price_i(i, prices, valid_price)
                     _slip = _effective_slippage(i)
                     _proceeds = float(_sh * _p_i * (1.0 - _slip))
-                    total_friction   += float(_sh * _p_i * _slip)
-                    _rot_notional    += _proceeds
-                    stock_shares[i]  -= _sh
+                    total_friction += float(_sh * _p_i * _slip)
+                    _rot_notional += _proceeds
+                    stock_shares[i] -= _sh
+                _clear_flat_positions(_held_idx)
                 if _rot_notional > 0:
                     _rot_net = _rot_notional * (1.0 - _ro_switch)
                     _overlay_units += _rot_net / _bench_px_d
-                    total_friction        += _rot_notional * _ro_switch
+                    total_friction += _rot_notional * _ro_switch
                     total_traded_notional += _rot_notional
-                    _ro_switch_cost       += _rot_notional * _ro_switch
+                    _ro_switch_cost += _rot_notional * _ro_switch
                 _ro_rotations += 1
                 _ro_active = True
             elif (not _is_def) and _ro_active:
@@ -2252,15 +2503,15 @@ def run_simulation(
                 _unwind = _overlay_units * _bench_px_d
                 if _unwind > 0:
                     _unwind_net = _unwind * (1.0 - _ro_switch)
-                    cash                  += _unwind_net
-                    total_friction        += _unwind * _ro_switch
+                    cash += _unwind_net
+                    total_friction += _unwind * _ro_switch
                     total_traded_notional += _unwind
-                    _ro_switch_cost       += _unwind * _ro_switch
+                    _ro_switch_cost += _unwind * _ro_switch
                 _overlay_units = 0.0
                 _ro_active = False
 
-        is_contrib_day       = d > 0 and d % rebalance_frequency_days == 0
-        contrib_today        = float(_contrib_amounts[d]) if is_contrib_day else 0.0
+        is_contrib_day = d > 0 and d % rebalance_frequency_days == 0
+        contrib_today = float(_contrib_amounts[d]) if is_contrib_day else 0.0
         active_contrib_today = (
             contrib_today * (1.0 - index_pct)
             if (is_contrib_day and _ca_active_daily is not None)
@@ -2269,6 +2520,7 @@ def run_simulation(
         if cluster_tracking and is_contrib_day and _cluster_labels_by_day is not None:
             try:
                 from .cluster_tracker import record_cluster_snapshot
+
                 _rebal_idx = d // rebalance_frequency_days
                 if _rebal_idx < _cluster_labels_by_day.shape[0]:
                     _cls_labels_d = _cluster_labels_by_day[_rebal_idx]
@@ -2286,9 +2538,9 @@ def run_simulation(
                 logger.debug("Cluster snapshot failed at day %d: %s", d, exc)
         if is_contrib_day:
             current_scores = score_stocks_at_day(precomp, params, d)
-            current_mom    = _momentum_score_at_day(precomp, params, d)
+            current_mom = _momentum_score_at_day(precomp, params, d)
             candidate_mask, _ = select_candidates(d, current_scores, precomp, params, _cs_params)
-            cash              += contrib_today
+            cash += contrib_today
             total_contributions += contrib_today
 
             if index_pct > 0 and n_etfs > 0:
@@ -2303,12 +2555,15 @@ def run_simulation(
                         _etf_syms[j]: float(etf_shares[j] * p_etf[j])
                         for j in np.where(valid_etfs)[0]
                     }
-                    tgt = _etf_tw(_detect_regime(precomp, d),
-                                  [_etf_syms[j] for j in np.where(valid_etfs)[0]],
-                                  params=_etf_alloc_p)
+                    tgt = _etf_tw(
+                        _detect_regime(precomp, d),
+                        [_etf_syms[j] for j in np.where(valid_etfs)[0]],
+                        params=_etf_alloc_p,
+                    )
                     _cons = _etf_alloc_p["constraints"]
                     deltas = _etf_rebal_plan(
-                        cur_dollars, tgt,
+                        cur_dollars,
+                        tgt,
                         float(_cons["rebalance_band"]),
                         float(_cons["max_turnover_per_rebalance"]),
                     )
@@ -2319,7 +2574,7 @@ def run_simulation(
                         if j is None or not (np.isfinite(p_etf[j]) and p_etf[j] > 0):
                             continue
                         etf_shares[j] += _d / p_etf[j]
-                        cash          -= _d
+                        cash -= _d
                         etf_turnover_notional += abs(_d) * 0.5
 
             # ── BSC vol-scaling overlay: set target exposure, de-risk pro-rata,
@@ -2327,7 +2582,7 @@ def run_simulation(
             # and (1-w) in cash. Scope-independent. No-op unless enabled (frozen).
             _svo_budget_cap = None
             if _svo_enabled and d > _svo_minhist:
-                _hist = _svo_rets[max(0, d - _svo_lb):d]
+                _hist = _svo_rets[max(0, d - _svo_lb) : d]
                 _hist = _hist[np.isfinite(_hist)]
                 if len(_hist) > max(5, _svo_lb // 2):
                     _rv = float(np.std(_hist)) * np.sqrt(252.0)
@@ -2342,18 +2597,20 @@ def run_simulation(
                     _f = min(1.0, max(0.0, 1.0 - (_target_sv / _cur_sv)))
                     if _f > 0:
                         _derisk_notional = 0.0
-                        for _i in np.where(stock_shares > 0)[0]:
+                        _svo_held_idx = np.where(stock_shares > 0)[0]
+                        for _i in _svo_held_idx:
                             _sh = stock_shares[_i] * _f
                             if _sh <= 0:
                                 continue
-                            _p_i  = _mark_price_i(_i, prices, valid_price)
+                            _p_i = _mark_price_i(_i, prices, valid_price)
                             _slip = _effective_slippage(_i)
                             _proceeds = float(_sh * _p_i * (1.0 - _slip))
-                            total_friction   += float(_sh * _p_i * _slip)
+                            total_friction += float(_sh * _p_i * _slip)
                             _derisk_notional += _proceeds
-                            cash             += _proceeds
+                            cash += _proceeds
                             stock_shares[_i] -= _sh
-                        cash                  -= _derisk_notional * _svo_switch
+                        _clear_flat_positions(_svo_held_idx)
+                        cash -= _derisk_notional * _svo_switch
                         total_traded_notional += _derisk_notional
                 _cur_sv2 = float(np.sum(stock_shares * _mark_prices(prices, valid_price)))
                 _svo_budget_cap = max(0.0, _target_sv - _cur_sv2)
@@ -2366,25 +2623,29 @@ def run_simulation(
                 _sweep = cash * _ro_frac
                 if _sweep >= min_order:
                     _sweep_net = _sweep * (1.0 - _ro_switch)
-                    _overlay_units        += _sweep_net / _bench_px_d
-                    total_friction        += _sweep * _ro_switch
+                    _overlay_units += _sweep_net / _bench_px_d
+                    total_friction += _sweep * _ro_switch
                     total_traded_notional += _sweep
-                    cash                  -= _sweep
-                    _ro_switch_cost       += _sweep * _ro_switch
+                    cash -= _sweep
+                    _ro_switch_cost += _sweep * _ro_switch
 
             if cash >= min_order:
                 _buy_budget = cash if _svo_budget_cap is None else min(cash, _svo_budget_cap)
                 if _buy_budget >= min_order:
                     _do_buy(d, _buy_budget)
 
-        _overlay_value = _overlay_units * _bench_px_d if (_ro_enabled and np.isfinite(_bench_px_d) and _bench_px_d > 0) else 0.0
+        _overlay_value = (
+            _overlay_units * _bench_px_d
+            if (_ro_enabled and np.isfinite(_bench_px_d) and _bench_px_d > 0)
+            else 0.0
+        )
         if _ro_active:
             _ro_days_active += 1
         if _overlay_value > _ro_max_value:
             _ro_max_value = _overlay_value
-        etf_value   = float(np.sum(etf_shares * precomp.etf_prices[d])) if n_etfs > 0 else 0.0
+        etf_value = float(np.sum(etf_shares * precomp.etf_prices[d])) if n_etfs > 0 else 0.0
         stock_value = float(np.sum(stock_shares * _mark_prices(prices, valid_price)))
-        port_val    = cash + stock_value + etf_value + _overlay_value
+        port_val = cash + stock_value + etf_value + _overlay_value
         daily_values[d] = port_val
         _etf_daily[d] = etf_value
         if port_val > 0:
@@ -2397,33 +2658,35 @@ def run_simulation(
             _active_daily[d] = port_val - etf_value
 
         if accounting_trace is not None:
-            accounting_trace.append({
-                "d": d,
-                "cash": cash,
-                "stock_value": stock_value,
-                "etf_value": etf_value,
-                "overlay_value": _overlay_value,
-                "port_val": port_val,
-                "active_equity": port_val - etf_value,
-            })
+            accounting_trace.append(
+                {
+                    "d": d,
+                    "cash": cash,
+                    "stock_value": stock_value,
+                    "etf_value": etf_value,
+                    "overlay_value": _overlay_value,
+                    "port_val": port_val,
+                    "active_equity": port_val - etf_value,
+                }
+            )
 
         if d == 0:
             ca_daily_values[0] = port_val
             if _ca_active_daily is not None:
                 _ca_active_daily[0] = port_val - etf_value
         else:
-            prev_port          = daily_values[d - 1]
-            factor             = (port_val - contrib_today) / max(prev_port, 1e-9)
+            prev_port = daily_values[d - 1]
+            factor = (port_val - contrib_today) / max(prev_port, 1e-9)
             ca_daily_values[d] = ca_daily_values[d - 1] * factor
             if _ca_active_daily is not None:
-                prev_active        = _active_daily[d - 1]
-                active_equity_d    = port_val - etf_value
-                a_factor           = (active_equity_d - active_contrib_today) / max(prev_active, 1e-9)
+                prev_active = _active_daily[d - 1]
+                active_equity_d = port_val - etf_value
+                a_factor = (active_equity_d - active_contrib_today) / max(prev_active, 1e-9)
                 _ca_active_daily[d] = _ca_active_daily[d - 1] * a_factor
 
         bench_p = precomp.benchmark_prices
         if d >= 200 and np.isfinite(bench_p[d]) and bench_p[d] > 0:
-            ma200 = float(np.nanmean(bench_p[max(0, d - 199): d + 1]))
+            ma200 = float(np.nanmean(bench_p[max(0, d - 199) : d + 1]))
             if bench_p[d] < ma200 * 0.95:
                 regime_days["defensive"] += 1
             elif bench_p[d] < ma200:
@@ -2435,8 +2698,8 @@ def run_simulation(
 
         n_pos = int((stock_shares > 0).sum())
         total_positions_sum += n_pos
-        max_positions        = max(max_positions, n_pos)
-        total_cash_pct_sum  += (cash / max(port_val, 1e-9))
+        max_positions = max(max_positions, n_pos)
+        total_cash_pct_sum += cash / max(port_val, 1e-9)
 
         # Per-archetype daily sleeve value (used for max DD + final sleeve weight)
         if archetype_aware and _arch_labels:
@@ -2448,29 +2711,37 @@ def run_simulation(
                 _arch_daily_value[_ak][d] += float(stock_shares[k] * _p)
 
     final_value = float(daily_values[-1])
-    metrics     = compute_performance_metrics(ca_daily_values)
-    avg_port    = float(daily_values[daily_values > 0].mean()) if daily_values.any() else starting_capital
-    turnover    = total_traded_notional / max(avg_port, 1.0)
-    profit      = final_value - total_contributions
+    metrics = compute_performance_metrics(ca_daily_values)
+    avg_port = (
+        float(daily_values[daily_values > 0].mean()) if daily_values.any() else starting_capital
+    )
+    turnover = total_traded_notional / max(avg_port, 1.0)
+    profit = final_value - total_contributions
 
-    bench_twr_val  = 0.0
-    bench_equity   = np.array([])
+    bench_twr_val = 0.0
+    bench_equity = np.array([])
     bench_ca_equity = np.array([])
     if np.isfinite(precomp.benchmark_prices).all() and precomp.benchmark_prices[0] > 0:
         # The benchmark receives the SAME schedule the strategy did (varied when
         # the contribution-timing overlay is on), so excess comparisons isolate
         # stock selection rather than contribution timing.
         bench_twr_val = _bench_twr(
-            precomp.benchmark_prices, starting_capital,
-            _contrib_amounts, rebalance_frequency_days,
+            precomp.benchmark_prices,
+            starting_capital,
+            _contrib_amounts,
+            rebalance_frequency_days,
         )
         bench_equity = _bench_daily_equity(
-            precomp.benchmark_prices, starting_capital,
-            _contrib_amounts, rebalance_frequency_days,
+            precomp.benchmark_prices,
+            starting_capital,
+            _contrib_amounts,
+            rebalance_frequency_days,
         )
         bench_ca_equity = _bench_daily_ca_equity(
-            precomp.benchmark_prices, starting_capital,
-            _contrib_amounts, rebalance_frequency_days,
+            precomp.benchmark_prices,
+            starting_capital,
+            _contrib_amounts,
+            rebalance_frequency_days,
         )
 
     # ── Per-archetype rollups ───────────────────────────────────────────
@@ -2563,7 +2834,9 @@ def run_simulation(
                     if _arch_labels and k < len(_arch_labels) and _arch_labels[k]:
                         _arl = _arch_labels[k]
                         _per_cluster_archetypes.setdefault(cls, {})
-                        _per_cluster_archetypes[cls][_arl] = _per_cluster_archetypes[cls].get(_arl, 0) + 1
+                        _per_cluster_archetypes[cls][_arl] = (
+                            _per_cluster_archetypes[cls].get(_arl, 0) + 1
+                        )
                 for cls, v in _per_cluster_value.items():
                     _cluster_sleeve_weight[cls] = float(v / last_port_val)
                 for cls, sects in _per_cluster_sectors.items():
@@ -2581,7 +2854,9 @@ def run_simulation(
         # Approximate per-cluster active excess: realized pnl / avg deployed - bench_twr
         for cls, pnl in _cluster_pnl.items():
             # Crude avg deployed: end-of-sim sleeve value (close enough for diagnostics)
-            avg_deployed = _cluster_sleeve_weight.get(cls, 0.0) * (float(daily_values[-1]) if n_days else 0.0)
+            avg_deployed = _cluster_sleeve_weight.get(cls, 0.0) * (
+                float(daily_values[-1]) if n_days else 0.0
+            )
             if avg_deployed > 0:
                 sleeve_return = pnl / avg_deployed
             else:
@@ -2589,19 +2864,19 @@ def run_simulation(
             _cluster_active_excess[cls] = float(sleeve_return - bench_twr_val)
 
     _active_total_return: float | None = None
-    _active_sharpe:       float | None = None
-    _active_calmar:       float | None = None
+    _active_sharpe: float | None = None
+    _active_calmar: float | None = None
     _active_max_drawdown: float | None = None
     _active_excess_return: float | None = None
     _active_information_ratio: float | None = None
     _active_equity_curve: np.ndarray | None = None
     if _active_daily is not None and _active_daily[0] > 0:
         _am = compute_performance_metrics(_ca_active_daily)
-        _active_equity_curve  = _ca_active_daily.copy()
-        _active_total_return  = _am["total_return"]
-        _active_sharpe        = _am["sharpe"]
-        _active_calmar        = _am["calmar"]
-        _active_max_drawdown  = _am["max_drawdown"]
+        _active_equity_curve = _ca_active_daily.copy()
+        _active_total_return = _am["total_return"]
+        _active_sharpe = _am["sharpe"]
+        _active_calmar = _am["calmar"]
+        _active_max_drawdown = _am["max_drawdown"]
         _active_excess_return = _active_total_return - bench_twr_val
         # Information ratio vs the SAME-basis (contribution-adjusted) benchmark series.
         if bench_ca_equity is not None and len(bench_ca_equity) >= 3:
@@ -2613,7 +2888,7 @@ def run_simulation(
     # / mean sleeve value), and final per-ETF weights for the current-vs-proposed diff.
     _etf_sleeve_return: float | None = None
     _etf_excess_return: float | None = None
-    _etf_turnover:      float | None = None
+    _etf_turnover: float | None = None
     _etf_allocation_avg: float | None = None
     _etf_final_weights: dict[str, float] | None = None
     if n_etfs > 0 and _etf_daily.any():
@@ -2623,7 +2898,7 @@ def run_simulation(
             _etf_ca[_first] = _etf_daily[_first]
             for _i in range(_first + 1, n_days):
                 _prev = _etf_daily[_i - 1]
-                _fac  = (_etf_daily[_i] - _etf_inflow[_i]) / _prev if _prev > 1e-9 else 1.0
+                _fac = (_etf_daily[_i] - _etf_inflow[_i]) / _prev if _prev > 1e-9 else 1.0
                 _etf_ca[_i] = _etf_ca[_i - 1] * _fac
             _etf_sleeve_return = float(_etf_ca[-1] / _etf_ca[_first] - 1.0)
             _etf_excess_return = _etf_sleeve_return - bench_twr_val
@@ -2664,15 +2939,19 @@ def run_simulation(
         harvest_count=harvest_count,
         cooldown_skips=cooldown_skips,
         regime_days=regime_days,
-        overlay_telemetry=({
-            "enabled": True,
-            "frac": _ro_frac,
-            "lag": _ro_lag,
-            "days_active": _ro_days_active,
-            "rotations": _ro_rotations,
-            "switch_cost": float(_ro_switch_cost),
-            "max_overlay_value": float(_ro_max_value),
-        } if _ro_enabled else None),
+        overlay_telemetry=(
+            {
+                "enabled": True,
+                "frac": _ro_frac,
+                "lag": _ro_lag,
+                "days_active": _ro_days_active,
+                "rotations": _ro_rotations,
+                "switch_cost": float(_ro_switch_cost),
+                "max_overlay_value": float(_ro_max_value),
+            }
+            if _ro_enabled
+            else None
+        ),
         benchmark_twr=bench_twr_val,
         contribution_timing=(
             {
@@ -2689,7 +2968,8 @@ def run_simulation(
                     for dec in _ct_decisions
                 ],
             }
-            if _ct_cfg is not None and _ct_decisions else None
+            if _ct_cfg is not None and _ct_decisions
+            else None
         ),
         pool_diagnostics=_init_diag,
         trade_log=trade_log,
@@ -2707,9 +2987,9 @@ def run_simulation(
         archetype_realized_pnl=_arch_realized_pnl,
         archetype_unrealized_pnl=_arch_unrealized_pnl,
         archetype_decision_source_counts=_arch_decision_source_counts,
-        cluster_result=_build_cluster_result_if_needed(
-            _cluster_snapshots, _n_clusters_ct
-        ) if cluster_tracking else None,
+        cluster_result=_build_cluster_result_if_needed(_cluster_snapshots, _n_clusters_ct)
+        if cluster_tracking
+        else None,
         cluster_pnl=_cluster_pnl,
         cluster_trade_counts=_cluster_trade_counts,
         cluster_win_rate=_cluster_win_rate,
@@ -2743,6 +3023,7 @@ def _build_cluster_result_if_needed(snapshots, n_clusters):
         return None
     try:
         from .cluster_tracker import build_cluster_result
+
         return build_cluster_result(snapshots, n_clusters=n_clusters)
     except Exception:
         return None
@@ -2751,6 +3032,7 @@ def _build_cluster_result_if_needed(snapshots, n_clusters):
 # ---------------------------------------------------------------------------
 # Report orchestration
 # ---------------------------------------------------------------------------
+
 
 def run_backtest_report(
     precomp: PrecomputedData,
@@ -2768,6 +3050,7 @@ def run_backtest_report(
     """
     if params is None:
         from tuning.constants import _current_params
+
         params = _current_params()
     bp = BACKTEST_PARAMS
     _arch_enabled = bool(ARCHETYPE_PARAMS.get("enabled", False))
@@ -2787,7 +3070,7 @@ def run_backtest_report(
         return slice_precomp(precomp, s)
 
     train_precomp = _slice_precomp(train_slice)
-    train_n       = train_precomp.prices.shape[0]
+    train_n = train_precomp.prices.shape[0]
     _sim_kwargs = dict(
         starting_capital=bp["starting_capital"],
         slippage_bps=bp["slippage_bps"],
@@ -2798,7 +3081,7 @@ def run_backtest_report(
         cluster_tracking=cluster_tracking,
         scope=scope,
     )
-    train_result  = run_simulation(train_precomp, params, **_sim_kwargs)
+    train_result = run_simulation(train_precomp, params, **_sim_kwargs)
 
     val_result: SimResult | None = None
     if val_slice is not None:
@@ -2816,18 +3099,22 @@ def run_backtest_report(
     def _twr_for_slice(s: slice) -> float:
         vals = precomp.benchmark_prices[s]
         if len(vals) >= 2 and np.isfinite(vals).all() and vals[0] > 0:
-            return _bench_twr(vals, bp["starting_capital"],
-                              bp["weekly_contribution"], bp["rebalance_frequency_days"])
+            return _bench_twr(
+                vals,
+                bp["starting_capital"],
+                bp["weekly_contribution"],
+                bp["rebalance_frequency_days"],
+            )
         return 0.0
 
-    train_bench     = _bench_metrics(train_slice)
+    train_bench = _bench_metrics(train_slice)
     val_bench_return = 0.0
     if val_slice is not None:
         val_bench_return = _bench_metrics(val_slice)["total_return"]
 
     train_bench_twr = _twr_for_slice(train_slice)
-    val_bench_twr   = _twr_for_slice(val_slice) if val_slice is not None else 0.0
-    excess          = train_result.total_return - train_bench["total_return"]
+    val_bench_twr = _twr_for_slice(val_slice) if val_slice is not None else 0.0
+    excess = train_result.total_return - train_bench["total_return"]
 
     notes: list[str] = [f"Lookahead bias: {precomp.lookahead_bias_level}"]
     if precomp.lookahead_bias_level == "HIGH":
@@ -2838,8 +3125,10 @@ def run_backtest_report(
     import datetime
     import hashlib
     import json
+
     try:
         from util import _app as _cfg_dict
+
         _cfg_hash = hashlib.sha256(
             json.dumps(_cfg_dict, sort_keys=True, default=str).encode()
         ).hexdigest()[:12]
@@ -2848,6 +3137,7 @@ def run_backtest_report(
     _ts = datetime.datetime.utcnow().isoformat(timespec="seconds")
 
     from strategy.scoring.composite import SCORING_MODEL_VERSION
+
     _engine_version = SCORING_MODEL_VERSION
     _peer_cfg = dict(SCORING_PARAMS.get("peer_standardization", {}))
 
@@ -2891,11 +3181,11 @@ def compare_archetype_modes(
 
     bp = BACKTEST_PARAMS
     sim_kwargs = dict(
-        starting_capital       = bp["starting_capital"],
-        slippage_bps           = bp["slippage_bps"],
-        commission_per_trade   = bp["commission_per_trade"],
-        weekly_contribution    = bp["weekly_contribution"],
-        rebalance_frequency_days = bp["rebalance_frequency_days"],
+        starting_capital=bp["starting_capital"],
+        slippage_bps=bp["slippage_bps"],
+        commission_per_trade=bp["commission_per_trade"],
+        weekly_contribution=bp["weekly_contribution"],
+        rebalance_frequency_days=bp["rebalance_frequency_days"],
     )
 
     n_days = precomp.prices.shape[0]
@@ -2906,26 +3196,29 @@ def compare_archetype_modes(
 
     train = slice_precomp(precomp, train_slice)
     bench_vals = precomp.benchmark_prices[train_slice]
-    bench_ret  = float(bench_vals[-1] / bench_vals[0] - 1.0) if (
-        len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0
-    ) else 0.0
+    bench_ret = (
+        float(bench_vals[-1] / bench_vals[0] - 1.0)
+        if (len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0)
+        else 0.0
+    )
 
-    uniform  = run_simulation(train, params, archetype_aware=False, **sim_kwargs)
-    arch     = run_simulation(train, params, archetype_aware=True,  **sim_kwargs)
+    uniform = run_simulation(train, params, archetype_aware=False, **sim_kwargs)
+    arch = run_simulation(train, params, archetype_aware=True, **sim_kwargs)
 
-    def _d(a, b): return round(b - a, 5) if (a is not None and b is not None) else None
+    def _d(a, b):
+        return round(b - a, 5) if (a is not None and b is not None) else None
 
     return {
-        "uniform":         uniform,
+        "uniform": uniform,
         "archetype_aware": arch,
         "_benchmark_return": bench_ret,
-        "_n_days":           train.prices.shape[0],
+        "_n_days": train.prices.shape[0],
         "_delta": {
-            "total_return": _d(uniform.total_return,   arch.total_return),
-            "sharpe":       _d(uniform.sharpe,         arch.sharpe),
-            "calmar":       _d(uniform.calmar,         arch.calmar),
-            "max_drawdown": _d(uniform.max_drawdown,   arch.max_drawdown),
-            "trades_made":  _d(uniform.trades_made,    arch.trades_made),
+            "total_return": _d(uniform.total_return, arch.total_return),
+            "sharpe": _d(uniform.sharpe, arch.sharpe),
+            "calmar": _d(uniform.calmar, arch.calmar),
+            "max_drawdown": _d(uniform.max_drawdown, arch.max_drawdown),
+            "trades_made": _d(uniform.trades_made, arch.trades_made),
         },
     }
 
@@ -2950,7 +3243,7 @@ def compare_candidate_selection_modes(
         rebalance_frequency_days=bp["rebalance_frequency_days"],
     )
 
-    cs_base  = CANDIDATE_SELECTION_PARAMS
+    cs_base = CANDIDATE_SELECTION_PARAMS
     _GATE_OFF = -999.0
 
     mode_configs = {
@@ -2981,22 +3274,26 @@ def compare_candidate_selection_modes(
         "C_percentile_gates": dict(cs_base),
     }
 
-    n_days      = precomp.prices.shape[0]
+    n_days = precomp.prices.shape[0]
     train_slice, _ = split_price_window(n_days, bp.get("train_pct", 0.70))
 
     # Canonical slicer — slices every per-day array (vix/spy/dollar-volume/…).
     from .regime_scope import slice_precomp
 
     train_precomp = slice_precomp(precomp, train_slice)
-    bench_vals    = precomp.benchmark_prices[train_slice]
-    bench_ret     = float(bench_vals[-1] / bench_vals[0] - 1.0) if (
-        len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0
-    ) else 0.0
+    bench_vals = precomp.benchmark_prices[train_slice]
+    bench_ret = (
+        float(bench_vals[-1] / bench_vals[0] - 1.0)
+        if (len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0)
+        else 0.0
+    )
 
     results: dict = {"_benchmark_return": bench_ret, "_n_days": train_precomp.prices.shape[0]}
     for label, cs in mode_configs.items():
-        sim      = run_simulation(train_precomp, params, cs_params=cs, **sim_kwargs)
-        _, pool_diag = select_candidates(0, score_stocks_at_day(train_precomp, params, 0), train_precomp, params, cs)
+        sim = run_simulation(train_precomp, params, cs_params=cs, **sim_kwargs)
+        _, pool_diag = select_candidates(
+            0, score_stocks_at_day(train_precomp, params, 0), train_precomp, params, cs
+        )
         results[label] = {"sim": sim, "pool": pool_diag}
 
     return results

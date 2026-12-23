@@ -22,6 +22,7 @@ Usage
     # adjusted_alloc: float (≤ original alloc)
     # reason: human-readable string
 """
+
 from __future__ import annotations
 
 import logging
@@ -126,25 +127,30 @@ def cluster_buy_decision(
 
     if enforcement_cfg.get("downsize_to_fit", True):
         # Minimum remaining alloc to be a meaningful order
-        min_floor = float(enforcement_cfg.get("min_remaining_alloc_multiple", 1.0)) * min_order_amount
+        min_floor = (
+            float(enforcement_cfg.get("min_remaining_alloc_multiple", 1.0)) * min_order_amount
+        )
         if max_fit_alloc >= min_floor:
             return (
-                "downsized", max_fit_alloc,
-                f"cluster_cap downsize: {current_weight:.3f}+{alloc/portfolio_value:.3f}"
+                "downsized",
+                max_fit_alloc,
+                f"cluster_cap downsize: {current_weight:.3f}+{alloc / portfolio_value:.3f}"
                 f" > cap={cluster_limit:.3f} → fit {max_fit_alloc:.2f}",
             )
         # Downsize alloc falls below the floor — block instead
         return (
-            "blocked", 0.0,
+            "blocked",
+            0.0,
             f"cluster_cap: downsize would be ${max_fit_alloc:.2f} < min ${min_floor:.2f}",
         )
 
     # No downsize — strict block
     if enforcement_cfg.get("block_new_buys", True):
         return (
-            "blocked", 0.0,
+            "blocked",
+            0.0,
             f"cluster_cap: cluster={cluster_id} current={current_weight:.3f}"
-            f" + alloc={alloc/portfolio_value:.3f} > cap={cluster_limit:.3f}",
+            f" + alloc={alloc / portfolio_value:.3f} > cap={cluster_limit:.3f}",
         )
 
     # Fall-through: block_new_buys disabled (warn-only inside enforcement block)

@@ -10,6 +10,7 @@ to 0 the moment the weak signal clears, and the store is rewritten each run from
 symbols actually evaluated, so sold/exited names drop out. Mirrors the peak_prices.csv /
 last_progress.csv idiom in PortfolioManager.
 """
+
 from __future__ import annotations
 
 import os

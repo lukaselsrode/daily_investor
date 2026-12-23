@@ -12,8 +12,26 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import pytest
+
 from data import classification_arbiter as ca
+from data import valuation
 from data.valuation import _fmp_to_benchmark_key
+
+
+@pytest.fixture
+def wide_pe_gap(monkeypatch):
+    """Pin a material PE gap between the two benchmarks these tests disagree over.
+
+    The tests exercise the detection/adjudication MECHANISM. They used to lean on
+    whatever cfg/ratios.yaml happened to hold, and a routine Finviz refresh that
+    brought Retail Trade (24.34) and Technology Services (24.95) within 3% of
+    each other silently turned "material swing" into "no swing".
+    """
+    for key, pe in (("Retail Trade", 20.0), ("Technology Services", 30.0)):
+        entry = dict(valuation._ratios[key])
+        entry["default"] = [pe, entry["default"][1]]
+        monkeypatch.setitem(valuation._ratios, key, entry)
 
 
 def test_fmp_sector_mapping_with_industry_disambiguation():
@@ -25,7 +43,7 @@ def test_fmp_sector_mapping_with_industry_disambiguation():
     assert _fmp_to_benchmark_key("Definitely Not A Sector", "") is None
 
 
-def test_detect_material_flags_large_swing():
+def test_detect_material_flags_large_swing(wide_pe_gap):
     prof = {"sector": "Technology", "industry": "Software", "companyName": "Acme", "description": "cloud"}
     disc = ca._detect_material("XYZ", "Retail Trade", "Internet Retail", prof, 0.20)
     assert disc is not None
@@ -60,7 +78,7 @@ def test_disabled_is_noop(monkeypatch):
     assert out == {"checked": 0, "flagged": 0, "applied": 0}
 
 
-def test_apply_and_persist_then_reuse_cache(monkeypatch, tmp_path):
+def test_apply_and_persist_then_reuse_cache(monkeypatch, tmp_path, wide_pe_gap):
     monkeypatch.setattr("util.CROSS_VALIDATION_PARAMS", {
         "enabled": True, "swing_threshold": 0.20, "profile_fetch_per_run": 10, "model": "test-model",
     })

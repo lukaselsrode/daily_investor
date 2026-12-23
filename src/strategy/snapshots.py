@@ -45,6 +45,12 @@ _STEM_FORMATS = ["%Y_%m_%d_%H_%M", "%Y_%m_%d"]
 # (universe collapse, scoring skipped) produce tiny frames that must never
 # enter the store — they poison list_snapshots(), IC, and rescore loops.
 MIN_SNAPSHOT_ROWS = 50
+# The absolute floor cannot see a PARTIAL collapse: a failed catalog fetch fell
+# back to the Wikipedia index names and ~900-row frames entered a ~6,200-row
+# history (2026-11-11, 2026-12-03). A frame must also hold at least this share
+# of the previous stored snapshot's rows. Legitimate universe changes move the
+# count by a few percent a day, never by 40%.
+MIN_SNAPSHOT_ROW_RATIO = 0.60
 _REQUIRED_SNAPSHOT_COLUMNS = ("symbol", "value_metric")
 
 
@@ -52,6 +58,7 @@ def _is_valid_snapshot(path: Path) -> bool:
     """True when the parquet schema carries the scored-universe contract columns."""
     try:
         import pyarrow.parquet as pq
+
         names = set(pq.read_schema(path).names)
     except Exception:
         return False
@@ -62,8 +69,10 @@ def _is_valid_snapshot(path: Path) -> bool:
 # Paths
 # ---------------------------------------------------------------------------
 
+
 def _snapshot_dir() -> Path:
     from util import DATA_DIRECTORY, SNAPSHOT_PARAMS
+
     d = Path(DATA_DIRECTORY) / SNAPSHOT_PARAMS.get("subdir", "snapshots")
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -91,9 +100,37 @@ def _snapshot_path(dt: datetime.datetime) -> Path:
     return _snapshot_dir() / f"{_dt_to_stem(dt)}.parquet"
 
 
+def _previous_snapshot_rows(before: datetime.datetime) -> int | None:
+    """Row count of the newest valid stored snapshot stamped before `before`.
+
+    None when there is none (first-ever snapshot) — then only the absolute floor
+    applies. Compared against the PREVIOUS snapshot rather than the newest one so
+    backfilling an older, smaller-universe vintage is not judged against today's.
+    """
+    import pyarrow.parquet as pq
+
+    best: tuple[datetime.datetime, Path] | None = None
+    for f in _snapshot_dir().glob("*.parquet"):
+        try:
+            stamp = _stem_to_datetime(f.stem)
+        except ValueError:
+            continue  # .bak copies and other non-snapshot stems
+        if stamp >= before or (best is not None and stamp <= best[0]):
+            continue
+        if _is_valid_snapshot(f):
+            best = (stamp, f)
+    if best is None:
+        return None
+    try:
+        return int(pq.read_metadata(best[1]).num_rows)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Write
 # ---------------------------------------------------------------------------
+
 
 def save_snapshot(
     df: pd.DataFrame,
@@ -120,7 +157,9 @@ def save_snapshot(
         logger.warning(
             "Refusing snapshot save: %d rows (min %d), missing columns %s — "
             "degraded pipeline frame (universe collapse or scoring skipped)",
-            len(df), MIN_SNAPSHOT_ROWS, missing or "none",
+            len(df),
+            MIN_SNAPSHOT_ROWS,
+            missing or "none",
         )
         return Path()
 
@@ -132,6 +171,18 @@ def save_snapshot(
         # Legacy callers (backfill) pass a datetime.date → treat as midnight
         dt = datetime.datetime.combine(date, datetime.time(0, 0))
 
+    prev_rows = _previous_snapshot_rows(dt)
+    if prev_rows is not None and len(df) < MIN_SNAPSHOT_ROW_RATIO * prev_rows:
+        logger.error(
+            "Refusing snapshot save: %d rows is below %.0f%% of the previous "
+            "snapshot's %d — degraded universe (catalog fetch failed?). If the "
+            "shrink is intended, lower MIN_SNAPSHOT_ROW_RATIO for that run.",
+            len(df),
+            MIN_SNAPSHOT_ROW_RATIO * 100,
+            prev_rows,
+        )
+        return Path()
+
     path = _snapshot_path(dt)
 
     if path.exists() and not overwrite:
@@ -141,7 +192,7 @@ def save_snapshot(
     compression = SNAPSHOT_PARAMS.get("compression", "snappy")
 
     out = df.copy()
-    out["snapshot_date"] = dt.date().isoformat()      # calendar date for IC / queries
+    out["snapshot_date"] = dt.date().isoformat()  # calendar date for IC / queries
     out["snapshot_datetime"] = dt.isoformat(timespec="minutes")  # full timestamp
 
     try:
@@ -160,6 +211,7 @@ def save_snapshot(
 # ---------------------------------------------------------------------------
 # Read
 # ---------------------------------------------------------------------------
+
 
 def list_snapshots() -> list[tuple[datetime.date, Path]]:
     """Return sorted (ascending) list of (calendar_date, path) tuples.
@@ -207,6 +259,7 @@ def load_snapshots(
             if columns is not None:
                 read_cols = list(set(columns + ["snapshot_date", "snapshot_datetime"]))
                 import pyarrow.parquet as pq
+
                 file_cols = set(pq.read_schema(path).names)
                 read_cols = [c for c in read_cols if c in file_cols]
 
@@ -228,6 +281,7 @@ def load_snapshots(
 # ---------------------------------------------------------------------------
 # Maintenance
 # ---------------------------------------------------------------------------
+
 
 def prune_snapshots(keep_days: int) -> int:
     """Delete snapshots older than keep_days. Returns count removed."""
@@ -287,6 +341,7 @@ def backfill_from_csvs() -> int:
 # Rolling IC
 # ---------------------------------------------------------------------------
 
+
 def compute_forward_ic(
     horizon_days: int = 21,
     factor_cols: list[str] | None = None,
@@ -314,7 +369,9 @@ def compute_forward_ic(
         factor_cols = _FACTOR_COLS_DEFAULT
 
     # Load everything we need in one pass
-    needed_cols = list({"symbol", "current_price", "return_1m", "snapshot_datetime"} | set(factor_cols))
+    needed_cols = list(
+        {"symbol", "current_price", "return_1m", "snapshot_datetime"} | set(factor_cols)
+    )
     all_df = load_snapshots(columns=needed_cols)
 
     if all_df.empty or "snapshot_date" not in all_df.columns:
@@ -355,10 +412,9 @@ def compute_forward_ic(
         if abs((f_date - target_fwd).days) > slop_limit:
             continue
 
-        f_df = (
-            all_df[all_df["snapshot_date"] == f_date][["symbol", "current_price", "return_1m"]]
-            .rename(columns={"current_price": "price_fwd", "return_1m": "return_1m_fwd"})
-        )
+        f_df = all_df[all_df["snapshot_date"] == f_date][
+            ["symbol", "current_price", "return_1m"]
+        ].rename(columns={"current_price": "price_fwd", "return_1m": "return_1m_fwd"})
 
         merged = t_df.merge(f_df, on="symbol", how="inner")
         if merged.empty:
@@ -390,13 +446,15 @@ def compute_forward_ic(
             if n < min_overlap:
                 continue
             ic, pval = spearmanr(merged.loc[mask, factor], merged.loc[mask, "_fwd_ret"])
-            results.append({
-                "date":     t_date,
-                "factor":   factor,
-                "ic":       round(float(ic),   4),
-                "n_stocks": int(n),
-                "p_value":  round(float(pval), 4),
-            })
+            results.append(
+                {
+                    "date": t_date,
+                    "factor": factor,
+                    "ic": round(float(ic), 4),
+                    "n_stocks": int(n),
+                    "p_value": round(float(pval), 4),
+                }
+            )
 
     return pd.DataFrame(results)
 
@@ -408,9 +466,15 @@ def compute_forward_ic(
 # Legacy `*_v3`-suffixed columns that may still exist on disk from prior runs.
 # rescore_snapshots() strips these on write to converge to a single canonical schema.
 _LEGACY_SUFFIXED_COLUMNS = (
-    "value_score_v3", "quality_score_v3", "momentum_score_v3", "income_score_v3",
-    "yield_trap_flag_v3", "value_metric_v3",
-    "scoring_v3_config_hash", "scoring_v3_migration_timestamp", "scoring_v3_source_snapshot",
+    "value_score_v3",
+    "quality_score_v3",
+    "momentum_score_v3",
+    "income_score_v3",
+    "yield_trap_flag_v3",
+    "value_metric_v3",
+    "scoring_v3_config_hash",
+    "scoring_v3_migration_timestamp",
+    "scoring_v3_source_snapshot",
 )
 
 _SCORING_META_COLUMNS = (
@@ -424,6 +488,7 @@ _SCORING_META_COLUMNS = (
 @dataclass
 class MigrationReport:
     """Summary of a `snapshots rescore` run (under the unified peer engine)."""
+
     files_processed: int = 0
     files_rescored: int = 0
     files_skipped_already_migrated: int = 0
@@ -489,9 +554,7 @@ class MigrationReport:
                     lines.append(f"    LOW {f}: {c:.1%}")
         if self.income_top_mass:
             worst = max(self.income_top_mass.items(), key=lambda kv: kv[1])
-            lines.append(
-                f"  income top-mass (nonzero): worst {worst[1]:.1%} ({worst[0]})"
-            )
+            lines.append(f"  income top-mass (nonzero): worst {worst[1]:.1%} ({worst[0]})")
         if self.fallback_usage:
             lines.append("  fallback usage:")
             for k, v in sorted(self.fallback_usage.items(), key=lambda kv: -kv[1]):
@@ -499,7 +562,9 @@ class MigrationReport:
         if self.top_score_shifts:
             lines.append("  largest score shifts (top 10):")
             for sym, before, after in self.top_score_shifts[:10]:
-                lines.append(f"    {sym:<10s} {before:+.3f} → {after:+.3f}  (Δ {after - before:+.3f})")
+                lines.append(
+                    f"    {sym:<10s} {before:+.3f} → {after:+.3f}  (Δ {after - before:+.3f})"
+                )
         if self.errors:
             lines.append("  errors:")
             for err in self.errors[:20]:
@@ -510,6 +575,7 @@ class MigrationReport:
 def _is_already_current_engine(df: pd.DataFrame) -> bool:
     """True if the snapshot is already stamped with the current engine revision."""
     from strategy.scoring.composite import SCORING_MODEL_VERSION
+
     return (
         "scoring_model_version" in df.columns
         and (df["scoring_model_version"] == SCORING_MODEL_VERSION).any()
@@ -603,7 +669,9 @@ def rescore_snapshots(
             continue
         if not _is_valid_snapshot(snap_path):
             report.files_skipped_error += 1
-            report.errors.append(f"{snap_path.name}: malformed snapshot (missing contract columns) — skipped")
+            report.errors.append(
+                f"{snap_path.name}: malformed snapshot (missing contract columns) — skipped"
+            )
             continue
         report.files_processed += 1
 
@@ -618,14 +686,14 @@ def rescore_snapshots(
             report.files_skipped_already_migrated += 1
             continue
 
-        if backfill_volume and (
-            "dollar_vol_63d" not in df.columns or overwrite_existing
-        ):
+        if backfill_volume and ("dollar_vol_63d" not in df.columns or overwrite_existing):
             if _volume_cache is None:
                 from data.volume_features import DollarVolumeCache
+
                 _volume_cache = DollarVolumeCache()
             try:
                 from data.volume_features import add_dollar_volume_features
+
                 asof = _stem_to_date(snap_path.stem)
                 coverage = add_dollar_volume_features(
                     df, asof, _volume_cache, fallback_from_adv=True
@@ -650,11 +718,11 @@ def rescore_snapshots(
             if _coverage(df, "pe_ratio") < 0.30:
                 if _fund_cache is None:
                     from data.fundamental_features import FundamentalsCache
+
                     _fund_cache = FundamentalsCache()
                 from data.fundamental_features import add_valuation_ratios_asof
-                cov = add_valuation_ratios_asof(
-                    df, _stem_asof, _fund_cache, fill_missing_only=True
-                )
+
+                cov = add_valuation_ratios_asof(df, _stem_asof, _fund_cache, fill_missing_only=True)
                 report.valuation_backfill_coverage[snap_path.name] = cov
             # Top-up trigger is generous (< 0.95): PARTIAL vintages carry live
             # yfinance momentum for most rows — fill_missing_only reconstructs
@@ -662,21 +730,27 @@ def rescore_snapshots(
             if _coverage(df, "return_3m") < 0.95:
                 if _price_cache is None:
                     from data.price_features import PriceSeriesCache
+
                     _price_cache = PriceSeriesCache()
                 from data.price_features import add_price_momentum_features
+
                 cov = add_price_momentum_features(
                     df, _stem_asof, _price_cache, fill_missing_only=True
                 )
                 report.price_backfill_coverage[snap_path.name] = cov
 
         # peer-3 fundamental features for EVERY vintage (no historical file has them).
-        if backfill_fundamentals and _stem_asof is not None and (
-            "roe_ttm" not in df.columns or overwrite_existing
+        if (
+            backfill_fundamentals
+            and _stem_asof is not None
+            and ("roe_ttm" not in df.columns or overwrite_existing)
         ):
             if _fund_cache is None:
                 from data.fundamental_features import FundamentalsCache
+
                 _fund_cache = FundamentalsCache()
             from data.fundamental_features import add_fundamental_features
+
             cov = add_fundamental_features(df, _stem_asof, _fund_cache)
             report.fundamental_feature_coverage[snap_path.name] = cov
 
@@ -689,12 +763,15 @@ def rescore_snapshots(
 
         # df.get(col, scalar) returns the bare scalar when the column is absent —
         # .fillna would crash; default to a zero Series instead.
-        _vm_before = df["value_metric"] if "value_metric" in df.columns else pd.Series(0.0, index=df.index)
+        _vm_before = (
+            df["value_metric"] if "value_metric" in df.columns else pd.Series(0.0, index=df.index)
+        )
         before_metric = pd.to_numeric(_vm_before, errors="coerce").fillna(0.0)
         before_means.append(float(before_metric.mean()))
 
         try:
             from util import SCORE_WEIGHTS, SCORING_PARAMS
+
             cfg = scoring_cfg if scoring_cfg is not None else SCORING_PARAMS
             compute_metric(df, SCORE_WEIGHTS, cfg)
         except Exception as exc:
@@ -702,7 +779,9 @@ def rescore_snapshots(
             report.errors.append(f"{snap_path.name}: rescore failed — {exc}")
             continue
 
-        _vm_after = df["value_metric"] if "value_metric" in df.columns else pd.Series(0.0, index=df.index)
+        _vm_after = (
+            df["value_metric"] if "value_metric" in df.columns else pd.Series(0.0, index=df.index)
+        )
         after_metric = pd.to_numeric(_vm_after, errors="coerce").fillna(0.0)
         after_means.append(float(after_metric.mean()))
         report.nan_value_metric_rows += int(after_metric.isna().sum())
@@ -717,8 +796,12 @@ def rescore_snapshots(
                     _nz.round(4).value_counts().iloc[0] / len(_nz)
                 )
 
-        for col in ("value_fallback_reason", "quality_fallback_reason",
-                    "momentum_fallback_reason", "income_fallback_reason"):
+        for col in (
+            "value_fallback_reason",
+            "quality_fallback_reason",
+            "momentum_fallback_reason",
+            "income_fallback_reason",
+        ):
             if col in df.columns:
                 vc = df[col].value_counts(dropna=False).to_dict()
                 for reason, n in vc.items():
@@ -757,6 +840,7 @@ def rescore_snapshots(
 
         try:
             from util import SNAPSHOT_PARAMS
+
             compression = SNAPSHOT_PARAMS.get("compression", "snappy")
             df.to_parquet(target, index=False, compression=compression)
         except Exception as exc:

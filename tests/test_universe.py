@@ -41,6 +41,15 @@ def test_robinhood_active_stock_filter_excludes_funds_and_inactive_rows() -> Non
     assert _is_robinhood_active_stock(base)
     assert _is_robinhood_active_stock({**base, "symbol": "SONY", "type": "adr"})
     assert not _is_robinhood_active_stock({**base, "symbol": "SPY", "type": "etp"})
+    # REITs / MLPs / LPs / royalty trusts / NY registry shares are operating
+    # companies: the retired market tags used to supply them, so the catalog
+    # filter must (MPLX, LTC and ARLP vanished when it was {"stock", "adr"}).
+    for sym, typ in [("LTC", "reit"), ("MPLX", "mlp"), ("BIP", "lp"),
+                     ("PBT", "rlt"), ("ASML", "nyrs")]:
+        assert _is_robinhood_active_stock({**base, "symbol": sym, "type": typ}), typ
+    # Funds and wrappers stay out.
+    for typ in ("etp", "cef", "pfd", "unit", "wrt", "right"):
+        assert not _is_robinhood_active_stock({**base, "symbol": "XYZ", "type": typ}), typ
     assert not _is_robinhood_active_stock({**base, "state": "inactive"})
     assert not _is_robinhood_active_stock({**base, "tradeable": False})
     assert not _is_robinhood_active_stock({**base, "rhs_tradability": "untradable"})

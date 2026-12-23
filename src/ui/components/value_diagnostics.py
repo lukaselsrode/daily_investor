@@ -27,6 +27,7 @@ _DIAG_COLS = ["value_score_raw", "sector_value_score", "relative_pe", "relative_
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _num(df: pd.DataFrame, col: str) -> pd.Series:
     if col not in df.columns:
         return pd.Series(dtype=float)
@@ -38,7 +39,7 @@ def _percentile_table(s: pd.Series, pcts=(1, 5, 10, 25, 50, 75, 90, 95, 99)) -> 
     for p in pcts:
         rows.append({"percentile": f"p{p}", "value": round(s.quantile(p / 100), 4)})
     rows.append({"percentile": "mean", "value": round(s.mean(), 4)})
-    rows.append({"percentile": "std",  "value": round(s.std(),  4)})
+    rows.append({"percentile": "std", "value": round(s.std(), 4)})
     rows.append({"percentile": "skew", "value": round(s.skew(), 4)})
     rows.append({"percentile": "kurt", "value": round(float(s.kurtosis()), 4)})
     return pd.DataFrame(rows)
@@ -47,6 +48,7 @@ def _percentile_table(s: pd.Series, pcts=(1, 5, 10, 25, 50, 75, 90, 95, 99)) -> 
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     st.title("📐 Value Factor Diagnostics")
@@ -61,7 +63,12 @@ def render() -> None:
         return
 
     # Coerce numeric columns
-    for col in _SCORE_COLS + _RETURN_COLS + _DIAG_COLS + ["pe_ratio", "pb_ratio", "volume", "realized_vol_3m"]:
+    for col in (
+        _SCORE_COLS
+        + _RETURN_COLS
+        + _DIAG_COLS
+        + ["pe_ratio", "pb_ratio", "volume", "realized_vol_3m"]
+    ):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -77,10 +84,10 @@ def render() -> None:
         st.info("No data for value_score.")
     else:
         pc1, pc2, pc3, pc4 = st.columns(4)
-        pc1.metric("Mean",  f"{s.mean():.4f}")
-        pc2.metric("Std",   f"{s.std():.4f}")
-        pc3.metric("Skew",  f"{s.skew():.3f}")
-        pc4.metric("Kurt",  f"{float(s.kurtosis()):.3f}")
+        pc1.metric("Mean", f"{s.mean():.4f}")
+        pc2.metric("Std", f"{s.std():.4f}")
+        pc3.metric("Skew", f"{s.skew():.3f}")
+        pc4.metric("Kurt", f"{float(s.kurtosis()):.3f}")
 
         c_hist, c_pct = st.columns([2, 1])
         with c_hist:
@@ -97,20 +104,23 @@ def render() -> None:
     if has_sect:
         st.divider()
         st.subheader("2 · Sector distribution")
-        score_col = st.selectbox("Score column", ["value_score"] + ([c for c in _DIAG_COLS if c in df.columns]), key="sect_score")
-        sector_group = (
-            df[["sector", score_col]].dropna()
-            .groupby("sector")[score_col]
+        score_col = st.selectbox(
+            "Score column",
+            ["value_score"] + ([c for c in _DIAG_COLS if c in df.columns]),
+            key="sect_score",
         )
+        sector_group = df[["sector", score_col]].dropna().groupby("sector")[score_col]
         sector_stats = sector_group.agg(["mean", "std", "median", "count"]).round(4)
         sector_stats.columns = ["mean", "std", "median", "n"]
         sector_stats = sector_stats.sort_values("median", ascending=False)
 
         try:
             import plotly.express as px
+
             fig = px.box(
                 df[["sector", score_col]].dropna(),
-                x="sector", y=score_col,
+                x="sector",
+                y=score_col,
                 title=f"{score_col} by sector",
                 color="sector",
             )
@@ -130,16 +140,33 @@ def render() -> None:
     if not vs.empty and "symbol" in df.columns:
         hi_cut = vs.quantile(1 - outlier_pct / 100)
         lo_cut = vs.quantile(outlier_pct / 100)
-        display_cols = [c for c in ["symbol", "sector", "pe_ratio", "pb_ratio",
-                                     "value_score", "value_score_raw",
-                                     "relative_pe", "relative_pb"] if c in df.columns]
+        display_cols = [
+            c
+            for c in [
+                "symbol",
+                "sector",
+                "pe_ratio",
+                "pb_ratio",
+                "value_score",
+                "value_score_raw",
+                "relative_pe",
+                "relative_pb",
+            ]
+            if c in df.columns
+        ]
         co1, co2 = st.columns(2)
         with co1:
-            st.markdown(f"**Top {outlier_pct}% (highest value_score)** — genuinely cheap or distress?")
-            top_df = df[df["value_score"] >= hi_cut][display_cols].sort_values("value_score", ascending=False)
+            st.markdown(
+                f"**Top {outlier_pct}% (highest value_score)** — genuinely cheap or distress?"
+            )
+            top_df = df[df["value_score"] >= hi_cut][display_cols].sort_values(
+                "value_score", ascending=False
+            )
             st.dataframe(top_df.reset_index(drop=True), width="stretch")
         with co2:
-            st.markdown(f"**Bottom {outlier_pct}% (lowest value_score)** — expensive or no-data penalty?")
+            st.markdown(
+                f"**Bottom {outlier_pct}% (lowest value_score)** — expensive or no-data penalty?"
+            )
             bot_df = df[df["value_score"] <= lo_cut][display_cols].sort_values("value_score")
             st.dataframe(bot_df.reset_index(drop=True), width="stretch")
 
@@ -152,11 +179,19 @@ def render() -> None:
         "Monotonic return improvement from D1→D10 indicates value conflicts with recent momentum."
     )
 
-    ret_col = st.selectbox("Return column", [c for c in _RETURN_COLS if c in df.columns], key="ret_col")
+    ret_col = st.selectbox(
+        "Return column", [c for c in _RETURN_COLS if c in df.columns], key="ret_col"
+    )
     if ret_col and "value_score" in df.columns:
-        decile_df = df[["symbol", "value_score", ret_col] + (["sector"] if has_sect else [])].dropna(subset=["value_score", ret_col]).copy()
+        decile_df = (
+            df[["symbol", "value_score", ret_col] + (["sector"] if has_sect else [])]
+            .dropna(subset=["value_score", ret_col])
+            .copy()
+        )
         if len(decile_df) >= 20:
-            decile_df["decile"] = pd.qcut(decile_df["value_score"], q=10, labels=list(range(1, 11)), duplicates="drop")
+            decile_df["decile"] = pd.qcut(
+                decile_df["value_score"], q=10, labels=list(range(1, 11)), duplicates="drop"
+            )
             decile_df["decile"] = pd.to_numeric(decile_df["decile"], errors="coerce")
             decile_agg = (
                 decile_df.groupby("decile")[ret_col]
@@ -173,9 +208,11 @@ def render() -> None:
 
             try:
                 import plotly.express as px
+
                 fig = px.bar(
                     decile_agg.reset_index(),
-                    x="decile", y="avg_return",
+                    x="decile",
+                    y="avg_return",
                     color="avg_return",
                     color_continuous_scale="RdYlGn",
                     title=f"Mean {ret_col} by value_score decile",
@@ -194,7 +231,7 @@ def render() -> None:
                 f"Spearman IC (value_score ↔ {ret_col})",
                 f"{ic:.4f}",
                 help="IC > 0: cheap stocks had better recent returns (momentum-value alignment). "
-                     "IC < 0: cheap stocks underperformed recently (contrarian — typical).",
+                "IC < 0: cheap stocks underperformed recently (contrarian — typical).",
             )
         else:
             st.info("Not enough data for decile analysis (need ≥ 20 stocks with return data).")
@@ -202,25 +239,34 @@ def render() -> None:
     # ── 5. Factor correlation ────────────────────────────────────────────────
     st.divider()
     st.subheader("5 · Factor correlation")
-    corr_cols = [c for c in _SCORE_COLS + _DIAG_COLS + _RETURN_COLS + ["pe_ratio", "pb_ratio", "realized_vol_3m"]
-                 if c in df.columns]
+    corr_cols = [
+        c
+        for c in _SCORE_COLS
+        + _DIAG_COLS
+        + _RETURN_COLS
+        + ["pe_ratio", "pb_ratio", "realized_vol_3m"]
+        if c in df.columns
+    ]
     if len(corr_cols) >= 2:
         corr_method = st.radio("Correlation method", ["pearson", "spearman"], horizontal=True)
         corr = df[corr_cols].corr(method=corr_method).round(3)
         try:
             import plotly.express as px
+
             fig = px.imshow(
                 corr,
                 text_auto=".2f",
                 color_continuous_scale="RdBu_r",
-                zmin=-1, zmax=1,
+                zmin=-1,
+                zmax=1,
                 title=f"Factor correlation matrix ({corr_method})",
                 aspect="auto",
             )
             st.plotly_chart(fig, width="stretch")
         except ImportError:
-            st.dataframe(corr.style.background_gradient(cmap="RdBu", vmin=-1, vmax=1),
-                         width="stretch")
+            st.dataframe(
+                corr.style.background_gradient(cmap="RdBu", vmin=-1, vmax=1), width="stretch"
+            )
 
         # Highlight value_score correlations explicitly
         if "value_score" in corr.columns:
@@ -233,15 +279,25 @@ def render() -> None:
                 .rename(columns={"index": "factor", "value_score": "correlation"})
             )
             vc["interpretation"] = vc["correlation"].apply(
-                lambda r: "positive (aligned)" if r > 0.1 else ("negative (opposed)" if r < -0.1 else "weak / neutral")
+                lambda r: (
+                    "positive (aligned)"
+                    if r > 0.1
+                    else ("negative (opposed)" if r < -0.1 else "weak / neutral")
+                )
             )
             st.dataframe(vc, width="stretch", hide_index=True)
 
     # ── 6. Peer-relative diagnostics (fallback coverage) ──────────────────────
-    _peer_cols = [c for c in (
-        "value_fallback_reason", "quality_fallback_reason",
-        "momentum_fallback_reason", "income_fallback_reason",
-    ) if c in df.columns]
+    _peer_cols = [
+        c
+        for c in (
+            "value_fallback_reason",
+            "quality_fallback_reason",
+            "momentum_fallback_reason",
+            "income_fallback_reason",
+        )
+        if c in df.columns
+    ]
     if _peer_cols:
         st.divider()
         st.subheader("6 · Peer-relative diagnostics")
@@ -254,19 +310,32 @@ def render() -> None:
 
         with peer_tab_leaders:
             if "value_metric" in df.columns and "symbol" in df.columns:
-                lead_cols = [c for c in (
-                    "symbol", "sector", "industry",
-                    "value_metric", "quality_score", "momentum_score",
-                    "value_score", "income_score",
-                ) if c in df.columns]
+                lead_cols = [
+                    c
+                    for c in (
+                        "symbol",
+                        "sector",
+                        "industry",
+                        "value_metric",
+                        "quality_score",
+                        "momentum_score",
+                        "value_score",
+                        "income_score",
+                    )
+                    if c in df.columns
+                ]
                 st.markdown("**Top 20 by composite (peer leaders)**")
                 top = df.sort_values("value_metric", ascending=False).head(20)
                 st.dataframe(top[lead_cols].reset_index(drop=True), width="stretch")
 
         with peer_tab_fb:
             fb_rows = []
-            for fb_col in ("value_fallback_reason", "quality_fallback_reason",
-                           "momentum_fallback_reason", "income_fallback_reason"):
+            for fb_col in (
+                "value_fallback_reason",
+                "quality_fallback_reason",
+                "momentum_fallback_reason",
+                "income_fallback_reason",
+            ):
                 if fb_col in df.columns:
                     for reason, n in df[fb_col].value_counts(dropna=False).items():
                         fb_rows.append({"factor": fb_col, "fallback": str(reason), "n": int(n)})

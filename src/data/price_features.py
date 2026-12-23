@@ -30,11 +30,20 @@ logger = logging.getLogger(__name__)
 
 PRICE_FEATURE_COLS = (
     "current_price",
-    "return_5d", "return_1m", "return_3m", "return_6m",
-    "rs_1m", "rs_3m", "rs_6m",
-    "realized_vol_3m", "risk_adj_momentum_3m",
-    "above_50dma", "above_200dma",
-    "low_52w", "high_52w", "position_52w",
+    "return_5d",
+    "return_1m",
+    "return_3m",
+    "return_6m",
+    "rs_1m",
+    "rs_3m",
+    "rs_6m",
+    "realized_vol_3m",
+    "risk_adj_momentum_3m",
+    "above_50dma",
+    "above_200dma",
+    "low_52w",
+    "high_52w",
+    "position_52w",
 )
 
 _RETURN_LOOKBACKS = {"return_5d": 5, "return_1m": 21, "return_3m": 63, "return_6m": 126}
@@ -81,9 +90,7 @@ def _asof_iso(asof: _dt.date | str) -> str:
     return asof.isoformat()
 
 
-def _window_asof(
-    cache: PriceSeriesCache, symbol: str, iso: str
-) -> np.ndarray | None:
+def _window_asof(cache: PriceSeriesCache, symbol: str, iso: str) -> np.ndarray | None:
     loaded = cache.series(symbol)
     if loaded is None:
         return None
@@ -112,7 +119,7 @@ def _features_for_window(window: np.ndarray) -> dict[str, float]:
         rets = np.diff(w) / w[:-1]
         rets = rets[np.isfinite(rets)]
         if len(rets) >= _MIN_VOL_RETURNS:
-            vol = round(float(rets[-63:].std(ddof=1) * (252 ** 0.5)), 4)
+            vol = round(float(rets[-63:].std(ddof=1) * (252**0.5)), 4)
             vals["realized_vol_3m"] = vol
             r3m = vals["return_3m"]
             if np.isfinite(r3m) and vol > 0:
@@ -149,9 +156,11 @@ def compute_price_features_asof(
     rows: dict[str, list[float]] = {}
     for sym in symbols:
         window = _window_asof(cache, sym, iso)
-        vals = _features_for_window(window) if window is not None else {
-            col: np.nan for col in PRICE_FEATURE_COLS
-        }
+        vals = (
+            _features_for_window(window)
+            if window is not None
+            else {col: np.nan for col in PRICE_FEATURE_COLS}
+        )
         for rs_col, ret_col in _RS_SOURCE.items():
             r = vals.get(ret_col, np.nan)
             spy_r = spy_feats.get(ret_col, np.nan) if spy_feats else np.nan
@@ -189,7 +198,9 @@ def add_price_momentum_features(
         if col not in df.columns:
             df[col] = computed
         elif fill_missing_only:
-            existing = pd.to_numeric(df[col], errors="coerce") if df[col].dtype == object else df[col]
+            existing = (
+                pd.to_numeric(df[col], errors="coerce") if df[col].dtype == object else df[col]
+            )
             df[col] = existing.where(existing.notna(), computed)
         else:
             df[col] = computed
@@ -198,6 +209,9 @@ def add_price_momentum_features(
     log = logger.warning if coverage < COVERAGE_WARN_THRESHOLD else logger.info
     log(
         "price_features: asof=%s coverage=%.1f%% (n=%d, fill_missing_only=%s)",
-        _asof_iso(asof), coverage * 100, len(df), fill_missing_only,
+        _asof_iso(asof),
+        coverage * 100,
+        len(df),
+        fill_missing_only,
     )
     return coverage

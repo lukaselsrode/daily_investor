@@ -10,6 +10,7 @@ never culled. Mirrors the peak_prices.csv idiom in PortfolioManager.
 First-seen symbols (no row yet) are seeded to TODAY by the caller, so the feature
 can never retroactively cull a long-standing holding on its first run after deploy.
 """
+
 from __future__ import annotations
 
 import datetime

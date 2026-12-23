@@ -45,7 +45,7 @@ class PositionExposure:
     symbol: str
     sector: str
     equity: float
-    weight: float          # fraction of total portfolio equity
+    weight: float  # fraction of total portfolio equity
     value_score: float
     quality_score: float
     income_score: float
@@ -65,18 +65,18 @@ class ExposureReport:
     cash_pct: float
 
     # Factor tilts — (weighted portfolio avg − universe median) / universe std
-    value_tilt:     float = 0.0
-    quality_tilt:   float = 0.0
-    income_tilt:    float = 0.0
-    momentum_tilt:  float = 0.0
+    value_tilt: float = 0.0
+    quality_tilt: float = 0.0
+    income_tilt: float = 0.0
+    momentum_tilt: float = 0.0
     composite_tilt: float = 0.0
 
     # Sector allocation {sector_name: weight}
     sector_weights: dict[str, float] = field(default_factory=dict)
 
     # Concentration
-    hhi:      float = 0.0   # Herfindahl-Hirschman Index (0=diversified, 1=concentrated)
-    top5_pct: float = 0.0   # fraction of equity in top-5 holdings
+    hhi: float = 0.0  # Herfindahl-Hirschman Index (0=diversified, 1=concentrated)
+    top5_pct: float = 0.0  # fraction of equity in top-5 holdings
 
     # Beta vs. SPY (computed separately; None if data unavailable)
     beta_spy: float | None = None
@@ -130,21 +130,19 @@ class ExposureAnalyzer:
             )
 
         total_invested = sum(float(v.get("equity", 0)) for v in portfolio.values())
-        etf_invested   = sum(
-            float(v.get("equity", 0)) for v in portfolio.values() if v.get("is_etf")
-        )
+        etf_invested = sum(float(v.get("equity", 0)) for v in portfolio.values() if v.get("is_etf"))
         stock_invested = total_invested - etf_invested
 
         if total_equity <= 0:
             total_equity = total_invested + cash
 
-        etf_pct   = etf_invested   / total_equity if total_equity > 0 else 0.0
+        etf_pct = etf_invested / total_equity if total_equity > 0 else 0.0
         stock_pct = stock_invested / total_equity if total_equity > 0 else 0.0
-        cash_pct  = cash           / total_equity if total_equity > 0 else 0.0
+        cash_pct = cash / total_equity if total_equity > 0 else 0.0
 
         # --- Universe-level factor stats for normalization ---
         u_median: dict[str, float] = {}
-        u_std:    dict[str, float] = {}
+        u_std: dict[str, float] = {}
         universe_factor_lookup: dict[str, dict[str, float]] = {}
 
         if not universe_df.empty and "symbol" in universe_df.columns:
@@ -156,10 +154,8 @@ class ExposureAnalyzer:
                 if len(s) < 2:
                     continue
                 u_median[col] = float(s.median())
-                u_std[col]    = float(s.std()) if s.std() > 1e-9 else 1.0
-                universe_factor_lookup[col] = pd.to_numeric(
-                    u_idx[col], errors="coerce"
-                ).to_dict()
+                u_std[col] = float(s.std()) if s.std() > 1e-9 else 1.0
+                universe_factor_lookup[col] = pd.to_numeric(u_idx[col], errors="coerce").to_dict()
 
         # --- Build per-position exposure list ---
         positions: list[PositionExposure] = []
@@ -206,8 +202,8 @@ class ExposureAnalyzer:
 
         # --- Concentration metrics ---
         w_arr = np.array([p.weight for p in positions])
-        hhi   = float(np.sum(w_arr ** 2))
-        top5  = sorted(positions, key=lambda p: p.equity, reverse=True)[:5]
+        hhi = float(np.sum(w_arr**2))
+        top5 = sorted(positions, key=lambda p: p.equity, reverse=True)[:5]
         top5_pct = sum(p.weight for p in top5)
 
         return ExposureReport(
@@ -216,9 +212,9 @@ class ExposureAnalyzer:
             etf_pct=round(etf_pct, 4),
             stock_pct=round(stock_pct, 4),
             cash_pct=round(cash_pct, 4),
-            value_tilt=_tilt("value_score",    "value_score"),
+            value_tilt=_tilt("value_score", "value_score"),
             quality_tilt=_tilt("quality_score", "quality_score"),
-            income_tilt=_tilt("income_score",   "income_score"),
+            income_tilt=_tilt("income_score", "income_score"),
             momentum_tilt=_tilt("momentum_score", "momentum_score"),
             composite_tilt=_tilt("value_metric", "value_metric"),
             sector_weights=sector_weights,
@@ -245,7 +241,7 @@ class ExposureAnalyzer:
             logger.warning("strategy.snapshots not available — drift unavailable")
             return pd.DataFrame()
 
-        end   = datetime.date.today()
+        end = datetime.date.today()
         start = end - datetime.timedelta(days=days)
 
         try:
@@ -261,14 +257,20 @@ class ExposureAnalyzer:
         for snap_date, grp in snaps.groupby("snapshot_date"):
             try:
                 report = self.analyze(portfolio, grp.reset_index(drop=True), total_equity=1.0)
-                rows.append({
-                    "date":          snap_date,
-                    "value_tilt":    report.value_tilt,
-                    "quality_tilt":  report.quality_tilt,
-                    "income_tilt":   report.income_tilt,
-                    "momentum_tilt": report.momentum_tilt,
-                })
+                rows.append(
+                    {
+                        "date": snap_date,
+                        "value_tilt": report.value_tilt,
+                        "quality_tilt": report.quality_tilt,
+                        "income_tilt": report.income_tilt,
+                        "momentum_tilt": report.momentum_tilt,
+                    }
+                )
             except Exception as exc:
                 logger.debug("Drift computation failed for %s: %s", snap_date, exc)
 
-        return pd.DataFrame(rows).sort_values("date").reset_index(drop=True) if rows else pd.DataFrame()
+        return (
+            pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
+            if rows
+            else pd.DataFrame()
+        )

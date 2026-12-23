@@ -29,14 +29,17 @@ logger = logging.getLogger(__name__)
 # yfinance logs at ERROR level for rate-limited/empty tickers but returns [] safely.
 # Silence to reduce log noise.
 logging.getLogger("yfinance").addFilter(
-    type("_NoNewsFilter", (logging.Filter,), {
-        "filter": staticmethod(lambda r: "faulty response" not in r.getMessage())
-    })()
+    type(
+        "_NoNewsFilter",
+        (logging.Filter,),
+        {"filter": staticmethod(lambda r: "faulty response" not in r.getMessage())},
+    )()
 )
 
 # ---------------------------------------------------------------------------
 # News — shared helpers
 # ---------------------------------------------------------------------------
+
 
 def _robinhood_news(ticker: str, max_articles: int) -> list[dict]:
     """Fetch news from Robinhood. Returns [] if not logged in or on any error.
@@ -47,6 +50,7 @@ def _robinhood_news(ticker: str, max_articles: int) -> list[dict]:
     """
     try:
         from .instrument_resolver import resolve_symbols
+
         items = rb.get_news(ticker) or []
         result = []
         for item in items[:max_articles]:
@@ -55,17 +59,21 @@ def _robinhood_news(ticker: str, max_articles: int) -> list[dict]:
             related = sorted({s for s in rel_map.values() if s and s != ticker})
             # `source` may be a plain string (e.g. "MarketWatch") or a dict.
             src = item.get("source")
-            publisher = src.get("name", "Robinhood") if isinstance(src, dict) else (src or "Robinhood")
-            result.append({
-                "title": item.get("title", ""),
-                "publisher": publisher,
-                "link": item.get("url", ""),
-                "summary": item.get("summary", item.get("preview_text", "")),
-                "pub_date": item.get("published_at", ""),
-                "formatted_date": item.get("published_at", ""),
-                "api_source": "robinhood",
-                "related_symbols": related,
-            })
+            publisher = (
+                src.get("name", "Robinhood") if isinstance(src, dict) else (src or "Robinhood")
+            )
+            result.append(
+                {
+                    "title": item.get("title", ""),
+                    "publisher": publisher,
+                    "link": item.get("url", ""),
+                    "summary": item.get("summary", item.get("preview_text", "")),
+                    "pub_date": item.get("published_at", ""),
+                    "formatted_date": item.get("published_at", ""),
+                    "api_source": "robinhood",
+                    "related_symbols": related,
+                }
+            )
         return result
     except Exception:
         return []
@@ -107,7 +115,7 @@ def _fetch_news_with_retry(ticker: str, max_articles: int, max_retries: int = 3)
     """Fetch news for a single ticker via yfinance with exponential backoff."""
     for attempt in range(max_retries):
         if attempt > 0:
-            time.sleep((2 ** attempt) + random.uniform(0, 1))
+            time.sleep((2**attempt) + random.uniform(0, 1))
         try:
             items = (yf.Ticker(ticker).news or [])[:max_articles]
             if items:
@@ -156,21 +164,27 @@ def _news_concurrency() -> int:
 
 
 async def _fetch_all_news_async(tickers: list[str], max_articles: int) -> dict[str, list]:
+    from core.progress import track
+
     semaphore = asyncio.Semaphore(_news_concurrency())
     total = len(tickers)
-    completed = 0
+    with_news = 0
 
-    async def _one(ticker: str) -> tuple[str, list]:
-        nonlocal completed
-        async with semaphore:
-            await asyncio.sleep(random.uniform(0.1, 0.4))
-            articles = await asyncio.to_thread(_fetch_news_with_retry, ticker, max_articles)
-            completed += 1
-            if completed % 50 == 0 or completed == total:
-                print(f"News: {completed}/{total} fetched")
-            return ticker, articles
+    # The longest step of a run (hours on a full universe): a live bar with an ETA
+    # is the difference between "working" and "hung".
+    with track(total, "News", "tickers") as _bar:
 
-    results = await asyncio.gather(*[_one(t) for t in tickers])
+        async def _one(ticker: str) -> tuple[str, list]:
+            nonlocal with_news
+            async with semaphore:
+                await asyncio.sleep(random.uniform(0.1, 0.4))
+                articles = await asyncio.to_thread(_fetch_news_with_retry, ticker, max_articles)
+                if articles:
+                    with_news += 1
+                _bar.advance(note=f"{ticker} · {with_news:,} with articles")
+                return ticker, articles
+
+        results = await asyncio.gather(*[_one(t) for t in tickers])
     return dict(results)
 
 
@@ -179,7 +193,7 @@ def get_news_for_tickers_by_symbol(
     max_articles: int = 3,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch news for all tickers concurrently. Returns {symbol: [article, ...]}."""
-    print(f"Fetching news for {len(tickers)} tickers ({_news_concurrency()} concurrent threads)...")
+    logger.info("Fetching news for %d tickers (%d concurrent)", len(tickers), _news_concurrency())
     return run_async(_fetch_all_news_async(tickers, max_articles))
 
 
@@ -187,20 +201,23 @@ def get_news_for_tickers_by_symbol(
 # Pipeline function
 # ---------------------------------------------------------------------------
 
+
 def _enrich_news_with_social(news_df: pd.DataFrame) -> pd.DataFrame:
     """ALWAYS merge normalized Reddit/X social items into the news frame (same
     ["symbol","news"] schema) so the active-sleeve sentiment substrate carries social
-    provenance — independent of options_social.enabled (which only gates the 0DTE report).
+    provenance.
 
     Best-effort and fail-closed: any error (or missing network) returns the frame unchanged,
     so social enrichment can never break the news pipeline. Operators can opt out by setting
-    options_social.disable_social_news_enrichment: true."""
+    social_news.disable_social_news_enrichment: true."""
     try:
-        from util import OPTIONS_SOCIAL_PARAMS
-        if OPTIONS_SOCIAL_PARAMS.get("disable_social_news_enrichment", False):
+        from util import SOCIAL_NEWS_PARAMS
+
+        if SOCIAL_NEWS_PARAMS.get("disable_social_news_enrichment", False):
             logger.info("social news enrichment disabled (disable_social_news_enrichment).")
             return news_df
         from data.social_sentiment import enrich_news_with_social
+
         merged = enrich_news_with_social(news_df=news_df, persist=False)
         logger.info("News enriched with social items (Reddit/X provenance).")
         return merged
@@ -234,26 +251,24 @@ def get_news_df(tickers: list[str], force_refresh: bool) -> pd.DataFrame | None:
     if not force_refresh:
         return read_data_as_pd("news")
 
+    from core.progress import stage as _stage
+
+    _stage("News", f"{len(tickers):,} tickers in the universe")
+
     # --skip-fetch-news: reuse the most-recent cached scrape regardless of age and
     # skip the fetch entirely, even on a fresh-data run. Falls through to a normal
     # fetch only if no valid cached scrape exists (nothing to reuse).
     if _skip_fetch_news():
         cached = read_data_as_pd("news")
         if _is_valid_news_scrape(cached):
-            print(
-                f"News: --skip-fetch-news → reusing latest cached scrape "
-                f"({len(cached)} symbols), skipping fetch."
-            )
             logger.info("--skip-fetch-news: reusing latest cached news (%d symbols).", len(cached))
             return cached
-        print("News: --skip-fetch-news set but no valid cached scrape found — fetching.")
         logger.warning("--skip-fetch-news set but no valid cached news exists; fetching.")
 
     # The full news scrape is by far the slowest stage (thousands of tickers,
     # MAX_NEWS_CONCURRENT fetchers). News changes little intraday, so if a valid scrape
     # exists within the freshness window, reuse it instead of refetching. Set
     # NEWS_FORCE_REFETCH=1 to override (e.g. to pick up breaking headlines).
-    # 0DTE options sentiment is fetched separately and is NOT cached this way.
     if os.environ.get("NEWS_FORCE_REFETCH", "").strip() not in ("1", "true", "True"):
         cached = read_recent_data_as_pd("news", NEWS_MAX_AGE_HOURS)
         if _is_valid_news_scrape(cached):
@@ -277,12 +292,9 @@ def get_news_df(tickers: list[str], force_refresh: bool) -> pd.DataFrame | None:
     for t in tickers:
         news_by_symbol.setdefault(t, [])
 
-    news_df = pd.DataFrame([
-        {"symbol": sym, "news": json.dumps(articles)}
-        for sym, articles in news_by_symbol.items()
-    ])
+    news_df = pd.DataFrame(
+        [{"symbol": sym, "news": json.dumps(articles)} for sym, articles in news_by_symbol.items()]
+    )
     news_df = _enrich_news_with_social(news_df)
     store_data_as_csv("news", ["symbol", "news"], news_df)
     return read_data_as_pd("news")
-
-

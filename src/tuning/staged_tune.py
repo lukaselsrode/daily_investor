@@ -16,6 +16,7 @@ an overfit score.
 Both reuse the robust objective (robust_scan), preset composition, and the OOS gate.
 RESEARCH ONLY — neither writes config.
 """
+
 from __future__ import annotations
 
 import logging
@@ -44,7 +45,9 @@ _CLUSTER_ORDER: tuple[str, ...] = (
 _VALIDATION_SEED_OFFSET = 10_000
 
 
-def _shifted_run_matrix(run_matrix: list[dict], seed_offset: int = _VALIDATION_SEED_OFFSET) -> list[dict]:
+def _shifted_run_matrix(
+    run_matrix: list[dict], seed_offset: int = _VALIDATION_SEED_OFFSET
+) -> list[dict]:
     """Copy of run_matrix with every cell's seed offset — disjoint random windows."""
     return [{**cell, "seed": int(cell["seed"]) + seed_offset} for cell in run_matrix]
 
@@ -81,15 +84,18 @@ class StagedTuneResult:
 
     def trace_df(self):
         import pandas as pd
+
         rows = [
             {
-                "stage": i + 1, "cluster": s.cluster,
+                "stage": i + 1,
+                "cluster": s.cluster,
                 "score before": round(s.score_before, 4),
                 "score after": round(s.score_after, 4),
                 "Δ": round(s.score_after - s.score_before, 4),
                 "noise band": round(s.noise_band, 4),
                 "result": (
-                    "✅ accepted" if s.accepted
+                    "✅ accepted"
+                    if s.accepted
                     else ("✗ inside noise band" if not s.cleared_band else "— kept prior")
                 ),
             }
@@ -105,11 +111,17 @@ class StagedTuneResult:
 
 def _robust_score(precomp, params, run_matrix, scope, regime_scope: str = "all") -> float:
     from .robust_scan import run_robust_scan
+
     try:
-        return float(run_robust_scan(
-            precomp, params=params, run_matrix=run_matrix, scope=scope,
-            regime_scope=regime_scope,
-        ).overall_robust_score)
+        return float(
+            run_robust_scan(
+                precomp,
+                params=params,
+                run_matrix=run_matrix,
+                scope=scope,
+                regime_scope=regime_scope,
+            ).overall_robust_score
+        )
     except Exception:
         # Score space is higher-is-better and robust scores are routinely NEGATIVE,
         # so returning 0.0 here made a crashing config outrank every valid
@@ -180,10 +192,16 @@ def run_staged_tune(
     identity = None
     if checkpoint:
         from . import checkpoint as ckpt_mod
+
         identity = ckpt_mod.run_identity(
-            run_matrix=run_matrix, clusters=ordered, scope=str(scope),
-            regime_scope=regime_scope, maxiter=maxiter, popsize=popsize,
-            train_frac=train_frac, baseline=baseline,
+            run_matrix=run_matrix,
+            clusters=ordered,
+            scope=str(scope),
+            regime_scope=regime_scope,
+            maxiter=maxiter,
+            popsize=popsize,
+            train_frac=train_frac,
+            baseline=baseline,
         )
         if resume:
             ckpt = ckpt_mod.load(checkpoint, expected_identity=identity)
@@ -206,7 +224,9 @@ def run_staged_tune(
         resumed_stages = int(ckpt.stage_index)
         logger.info(
             "staged tune: resuming '%s' after %d completed marginal(s) (updated %s)",
-            checkpoint, resumed_stages, ckpt.updated_at,
+            checkpoint,
+            resumed_stages,
+            ckpt.updated_at,
         )
     else:
         orig_score = _robust_score(precomp, original, run_matrix, scope, regime_scope)
@@ -214,8 +234,9 @@ def run_staged_tune(
     out.baseline_score = orig_score
     out.final_score = orig_score
 
-    def _persist(*, stage_index: int, de_state: dict | None = None,
-                 joint_done: bool = False) -> None:
+    def _persist(
+        *, stage_index: int, de_state: dict | None = None, joint_done: bool = False
+    ) -> None:
         if ckpt is None:
             return
         ckpt.stage_index = stage_index
@@ -266,9 +287,19 @@ def run_staged_tune(
         if idx < resumed_stages:
             continue
         cb, warm = _stage_hooks(c)
-        m = _tune_subset(precomp, c, run_matrix, scope, maxiter, popsize, baseline=original,
-                         regime_scope=regime_scope, checkpoint_cb=cb, x0=warm,
-                         max_seconds=max_seconds)
+        m = _tune_subset(
+            precomp,
+            c,
+            run_matrix,
+            scope,
+            maxiter,
+            popsize,
+            baseline=original,
+            regime_scope=regime_scope,
+            checkpoint_cb=cb,
+            x0=warm,
+            max_seconds=max_seconds,
+        )
         done += 1
         if progress_callback:
             progress_callback(done, total, f"stage: {c}")
@@ -282,8 +313,9 @@ def run_staged_tune(
                 "params": [float(v) for v in np.asarray(m.params).ravel()],
             }
         _persist(stage_index=idx + 1, de_state=None)
-        logger.info("staged tune: marginal %d/%d (%s) done in %.0fs",
-                    done, total, c, time.time() - t_stage)
+        logger.info(
+            "staged tune: marginal %d/%d (%s) done in %.0fs", done, total, c, time.time() - t_stage
+        )
         t_stage = time.time()
 
     # ── Tier 3: noise band from the clusters that did NOT replicate ───────────────
@@ -297,7 +329,9 @@ def run_staged_tune(
     if noise_draws:
         logger.info(
             "staged tune: noise band %.4f from %d non-replicating cluster(s) %s",
-            band, len(noise_draws), [round(d, 4) for d in noise_draws],
+            band,
+            len(noise_draws),
+            [round(d, 4) for d in noise_draws],
         )
     else:
         logger.info("staged tune: no non-replicating clusters — noise band unmeasured (0.0)")
@@ -309,14 +343,24 @@ def run_staged_tune(
             continue
         cleared = v["delta"] > band + min_improve
         accepted = bool(v["replicated"]) and cleared
-        out.stages.append(StageResult(
-            cluster=c, score_before=orig_score, score_after=v["score"], accepted=accepted,
-            delta=v["delta"], noise_band=band, cleared_band=cleared,
-        ))
+        out.stages.append(
+            StageResult(
+                cluster=c,
+                score_before=orig_score,
+                score_after=v["score"],
+                accepted=accepted,
+                delta=v["delta"],
+                noise_band=band,
+                cleared_band=cleared,
+            )
+        )
         if v["replicated"] and not cleared:
             logger.info(
                 "staged tune: %s replicated but its gain %.4f is inside the %.4f noise "
-                "band — not promoted", c, v["delta"], band,
+                "band — not promoted",
+                c,
+                v["delta"],
+                band,
             )
 
     out.accepted_clusters = [s.cluster for s in out.stages if s.accepted]
@@ -332,8 +376,17 @@ def run_staged_tune(
         joint_name = "+".join(out.accepted_clusters)
         cb, warm = _stage_hooks(joint_name)
         joint = _tune_subset(
-            precomp, joint_name, run_matrix, scope, maxiter, popsize, baseline=original,
-            regime_scope=regime_scope, checkpoint_cb=cb, x0=warm, max_seconds=max_seconds,
+            precomp,
+            joint_name,
+            run_matrix,
+            scope,
+            maxiter,
+            popsize,
+            baseline=original,
+            regime_scope=regime_scope,
+            checkpoint_cb=cb,
+            x0=warm,
+            max_seconds=max_seconds,
         )
         # Start from the best single marginal, so a failed joint pass never loses ground.
         top = max((marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"])
@@ -425,8 +478,10 @@ def validate_full_windowed(
     from util import BACKTEST_PARAMS as bp
 
     from .robust_scan import run_robust_scan
+
     if regime_scope != "all":
         from backtesting.regime_scope import apply_regime_scope
+
         precomp, _ = apply_regime_scope(precomp, regime_scope)
 
     out: dict = {}
@@ -435,8 +490,11 @@ def validate_full_windowed(
     try:
         n = int(precomp.prices.shape[0])
         train_sl, val_sl = split_price_window(n, bp.get("train_pct", 0.70))
-        report = run_backtest_report(precomp, np.asarray(params, dtype=float), train_sl, val_sl, scope=scope)
+        report = run_backtest_report(
+            precomp, np.asarray(params, dtype=float), train_sl, val_sl, scope=scope
+        )
         from backtesting.validator import WalkForwardValidator
+
         passed, reasons = WalkForwardValidator().validate_report(report, bp)
         out["oos_passed"] = bool(passed)
         out["oos_reasons"] = list(reasons)
@@ -472,8 +530,9 @@ def validate_full_windowed(
             "but drawn from a period the optimizer saw. Treat the verdict as weaker."
         )
     try:
-        scan = run_robust_scan(scan_precomp, params=np.asarray(params, dtype=float),
-                               run_matrix=val_matrix, scope=scope)
+        scan = run_robust_scan(
+            scan_precomp, params=np.asarray(params, dtype=float), run_matrix=val_matrix, scope=scope
+        )
         out["robust_score"] = float(scan.overall_robust_score)
         out["overfit_score"] = float(scan.overfit_warning_score())
         out["horizon_df"] = scan.horizon_heatmap_df()
@@ -497,8 +556,10 @@ def validate_full_windowed(
     else:
         try:
             ctrl_scan = run_robust_scan(
-                scan_precomp, params=_uniform_weight_variant(params),
-                run_matrix=val_matrix, scope=scope,
+                scan_precomp,
+                params=_uniform_weight_variant(params),
+                run_matrix=val_matrix,
+                scope=scope,
             )
             ctrl = float(ctrl_scan.overall_robust_score)
             cand = float(out.get("robust_score", 0.0))
@@ -514,11 +575,13 @@ def validate_full_windowed(
                 )
                 logger.warning(
                     "equal-weight control: candidate robust %.4f <= uniform %.4f — "
-                    "the proposed weighting is not earning its keep", cand, ctrl,
+                    "the proposed weighting is not earning its keep",
+                    cand,
+                    ctrl,
                 )
         except Exception as exc:
             out["weight_control"] = f"control scan failed: {exc}"
-            out["weight_control_passed"] = True   # never fail a candidate on our own error
+            out["weight_control_passed"] = True  # never fail a candidate on our own error
 
     # Overall confirmation: OOS gate passes, not strongly overfit across horizons, AND
     # (when it proposes one) its weighting beats the equal-weight control.

@@ -49,17 +49,24 @@ def render() -> None:
     # ----- Config status --------------------------------------------------
     st.subheader("Configuration")
     c1, c2, c3, c4 = st.columns(4)
-    _metric_card(c1, "Config file", "Found" if CFG_PATH.exists() else "MISSING",
-                 "green" if CFG_PATH.exists() else "red")
+    _metric_card(
+        c1,
+        "Config file",
+        "Found" if CFG_PATH.exists() else "MISSING",
+        "green" if CFG_PATH.exists() else "red",
+    )
     auto_approve = cfg.get("auto_approve", False)
-    _metric_card(c2, "Auto-approve", "ON" if auto_approve else "off",
-                 "orange" if auto_approve else "green")
+    _metric_card(
+        c2, "Auto-approve", "ON" if auto_approve else "off", "orange" if auto_approve else "green"
+    )
     sentiment = cfg.get("use_sentiment_analysis", True)
-    _metric_card(c3, "Sentiment", "enabled" if sentiment else "disabled",
-                 "green" if sentiment else "orange")
+    _metric_card(
+        c3, "Sentiment", "enabled" if sentiment else "disabled", "green" if sentiment else "orange"
+    )
     live = st.session_state.get("live_enabled", False)
-    _metric_card(c4, "Live execution", "ENABLED" if live else "locked off",
-                 "orange" if live else "green")
+    _metric_card(
+        c4, "Live execution", "ENABLED" if live else "locked off", "orange" if live else "green"
+    )
 
     st.divider()
 
@@ -74,7 +81,7 @@ def render() -> None:
             age = _file_age_hours(p)
             color = _freshness_color(age)
             age_str = f"{age:.0f}h ago" if age is not None else "?"
-            _metric_card(col, prefix, f"{p.stem.split('_',1)[1]} ({age_str})", color)
+            _metric_card(col, prefix, f"{p.stem.split('_', 1)[1]} ({age_str})", color)
         else:
             _metric_card(col, prefix, "No data", "red")
 
@@ -112,7 +119,9 @@ def render() -> None:
     st.subheader("Latest scored universe snapshot")
     df = load_latest_csv("agg_data")
     if df is None:
-        st.info("No agg_data found. Run `daily-investor run` or `daily-investor run --skip-data` first.")
+        st.info(
+            "No agg_data found. Run `daily-investor run` or `daily-investor run --skip-data` first."
+        )
     else:
         # Use the LIVE entry gate (entry_threshold_override), not the exit
         # anchor — metric_threshold (1.15) is unreachable under peer-percentile
@@ -120,11 +129,16 @@ def render() -> None:
         thresh = (cfg.get("candidate_selection", {}) or {}).get(
             "entry_threshold_override"
         ) or cfg.get("metric_threshold", 0.0)
-        buy_candidates = df[df["value_metric"] >= float(thresh)] if "value_metric" in df.columns else df.head(0)
+        buy_candidates = (
+            df[df["value_metric"] >= float(thresh)] if "value_metric" in df.columns else df.head(0)
+        )
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Universe size", len(df))
         c2.metric("Buy candidates", len(buy_candidates))
-        c3.metric("Yield traps", int(df["yield_trap_flag"].sum()) if "yield_trap_flag" in df.columns else "—")
+        c3.metric(
+            "Yield traps",
+            int(df["yield_trap_flag"].sum()) if "yield_trap_flag" in df.columns else "—",
+        )
         if "value_metric" in df.columns:
             c4.metric("Avg composite score", f"{df['value_metric'].mean():.3f}")
 
@@ -139,15 +153,25 @@ def render() -> None:
         st.info("No holdings data yet. Run `daily-investor run` to populate.")
     else:
         import pandas as pd
+
         for col in ["equity", "percent_change", "equity_change"]:
             if col in hdf.columns:
                 hdf[col] = pd.to_numeric(hdf[col], errors="coerce")
         etfs = cfg.get("etfs", [])
-        hdf["sleeve"] = hdf["symbol"].apply(lambda s: "ETF/core" if s in etfs else "active") if "symbol" in hdf.columns else "unknown"
+        hdf["sleeve"] = (
+            hdf["symbol"].apply(lambda s: "ETF/core" if s in etfs else "active")
+            if "symbol" in hdf.columns
+            else "unknown"
+        )
         hc1, hc2, hc3, hc4 = st.columns(4)
         hc1.metric("Positions", len(hdf))
-        hc2.metric("Total equity", f"${hdf['equity'].sum():,.0f}" if "equity" in hdf.columns else "—")
-        hc3.metric("Active / ETF", f"{(hdf['sleeve']=='active').sum()} / {(hdf['sleeve']=='ETF/core').sum()}")
+        hc2.metric(
+            "Total equity", f"${hdf['equity'].sum():,.0f}" if "equity" in hdf.columns else "—"
+        )
+        hc3.metric(
+            "Active / ETF",
+            f"{(hdf['sleeve'] == 'active').sum()} / {(hdf['sleeve'] == 'ETF/core').sum()}",
+        )
         if "equity_change" in hdf.columns:
             gain = hdf["equity_change"].sum()
             hc4.metric("Unrealised P&L", f"${gain:+,.0f}")
@@ -156,7 +180,11 @@ def render() -> None:
         if "equity" in hdf.columns and "symbol" in hdf.columns:
             top5 = hdf.nlargest(5, "equity")[["symbol", "equity", "percent_change"]].copy()
             top5["equity"] = top5["equity"].map("${:,.2f}".format)
-            top5["percent_change"] = top5["percent_change"].map("{:+.2f}%".format) if "percent_change" in top5.columns else "—"
+            top5["percent_change"] = (
+                top5["percent_change"].map("{:+.2f}%".format)
+                if "percent_change" in top5.columns
+                else "—"
+            )
             st.caption("Top 5 positions by equity")
             st.dataframe(top5.set_index("symbol"), width="stretch")
 
@@ -169,7 +197,10 @@ def render() -> None:
         st.info("No dividend history yet. Runs automatically when the bot runs.")
     else:
         import pandas as _pd
-        div_df["amount"] = _pd.to_numeric(div_df.get("amount", _pd.Series(dtype=float)), errors="coerce").fillna(0.0)
+
+        div_df["amount"] = _pd.to_numeric(
+            div_df.get("amount", _pd.Series(dtype=float)), errors="coerce"
+        ).fillna(0.0)
         paid = div_df[div_df["state"].eq("paid")] if "state" in div_df.columns else div_df
         total_paid = paid["amount"].sum()
         dc1, dc2 = st.columns(2)

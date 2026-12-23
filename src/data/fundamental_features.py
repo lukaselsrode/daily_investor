@@ -87,18 +87,48 @@ def _num(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_numeric(df.get(col), errors="coerce")
 
 
-def _ttm(series: pd.Series) -> pd.Series:
-    return series.rolling(4).sum()
+# FMP files half-year reporters (most foreign private issuers: GFI, NDVLY, ...)
+# under period="quarter" as two rows a year (Q2/Q4), each carrying SIX months of
+# flows. Median period-end spacing inside this band marks such a filer; a true
+# half-year cadence sits at ~181-184 days. The lower bound is kept clear of the
+# ~137-day medians produced by quarterly filers with missing quarters, and the
+# upper bound of annual-only histories — both stay on the 4-row path.
+_SEMIANNUAL_SPACING_DAYS = (150.0, 270.0)
+
+
+def _periods_per_year(df: pd.DataFrame) -> int:
+    """Statement rows that make up one year for this filer: 4 (quarterly) or 2."""
+    if "date" not in df.columns:
+        return 4
+    ends = pd.to_datetime(df["date"], errors="coerce").dropna().drop_duplicates().sort_values()
+    if len(ends) < 2:
+        return 4
+    spacing = float(ends.diff().dt.days.median())
+    lo, hi = _SEMIANNUAL_SPACING_DAYS
+    return 2 if lo < spacing <= hi else 4
+
+
+def _ttm(series: pd.Series, periods: int = 4) -> pd.Series:
+    """Trailing-twelve-month sum: `periods` rows = one year for this filer.
+
+    Summing 4 rows of a half-year filer gave TWO years of flows labelled TTM
+    (doubling roe_ttm, fcf_to_assets, ttm_eps → halving reconstructed P/E).
+    """
+    return series.rolling(periods).sum()
 
 
 def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     """Per-filing PIT feature rows for one symbol, ascending by filing date (_fd).
 
     Carries the eight statement-derived FUND_FEATURE_COLS plus ttm_eps/shares/book
-    for valuation reconstruction. None when fewer than 4 distinct quarters exist.
+    for valuation reconstruction. None when less than one year of distinct periods
+    exists (4 quarters, or 2 halves for a semiannual filer).
     """
     inc = _dedup_statement(symbol, "income-statement")
-    if inc is None or len(inc) < 4:
+    if inc is None:
+        return None
+    ppy = _periods_per_year(inc)
+    if len(inc) < ppy:
         return None
 
     ni = _num(inc, "netIncome")
@@ -107,32 +137,45 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     eps = _num(inc, "epsDiluted")
     shs = _num(inc, "weightedAverageShsOutDil")
 
-    ttm_ni = _ttm(ni)
-    ttm_rev = _ttm(rev)
-    gm_ttm = (_ttm(gp) / ttm_rev.where(ttm_rev > 0)).replace([np.inf, -np.inf], np.nan)
+    ttm_ni = _ttm(ni, ppy)
+    ttm_rev = _ttm(rev, ppy)
+    gm_ttm = (_ttm(gp, ppy) / ttm_rev.where(ttm_rev > 0)).replace([np.inf, -np.inf], np.nan)
 
-    out = pd.DataFrame({
-        "_fd": inc["_fd"].to_numpy(),
-        "ttm_ni": ttm_ni.to_numpy(),
-        "ttm_eps": _ttm(eps).to_numpy(),
-        "shares": shs.to_numpy(),
-        "gross_margin_ttm": gm_ttm.to_numpy(),
-        "gm_trend_yoy": (gm_ttm - gm_ttm.shift(4)).to_numpy(),
-        "share_count_shrink_yoy": (-(shs - shs.shift(4)) / shs.shift(4).abs()).to_numpy(),
-    })
+    out = pd.DataFrame(
+        {
+            "_fd": inc["_fd"].to_numpy(),
+            "ttm_ni": ttm_ni.to_numpy(),
+            "ttm_eps": _ttm(eps, ppy).to_numpy(),
+            "shares": shs.to_numpy(),
+            "gross_margin_ttm": gm_ttm.to_numpy(),
+            "gm_trend_yoy": (gm_ttm - gm_ttm.shift(ppy)).to_numpy(),
+            # where(>0): a zero prior share count otherwise yields -inf.
+            "share_count_shrink_yoy": (
+                -(shs - shs.shift(ppy)) / shs.shift(ppy).where(shs.shift(ppy) > 0)
+            ).to_numpy(),
+        }
+    )
 
     cf = _dedup_statement(symbol, "cash-flow-statement")
     if cf is not None:
+        # Cash flows use the FILER's cadence (from the income statement), not
+        # their own spacing: cash-flow histories are gappier, and a quarterly
+        # filer with missing cash-flow rows must stay on the 4-row path.
         # commonDividendsPaid is a negative outflow → negate to get +$ paid.
-        cser = pd.DataFrame({
-            "_cfd": cf["_fd"].to_numpy(),
-            "ttm_cfo": _ttm(_num(cf, "operatingCashFlow")).to_numpy(),
-            "ttm_fcf": _ttm(_num(cf, "freeCashFlow")).to_numpy(),
-            "ttm_divpaid": _ttm(-_num(cf, "commonDividendsPaid")).to_numpy(),
-        })
+        cser = pd.DataFrame(
+            {
+                "_cfd": cf["_fd"].to_numpy(),
+                "ttm_cfo": _ttm(_num(cf, "operatingCashFlow"), ppy).to_numpy(),
+                "ttm_fcf": _ttm(_num(cf, "freeCashFlow"), ppy).to_numpy(),
+                "ttm_divpaid": _ttm(-_num(cf, "commonDividendsPaid"), ppy).to_numpy(),
+            }
+        )
         out = pd.merge_asof(
-            out.sort_values("_fd"), cser.sort_values("_cfd"),
-            left_on="_fd", right_on="_cfd", direction="backward",
+            out.sort_values("_fd"),
+            cser.sort_values("_cfd"),
+            left_on="_fd",
+            right_on="_cfd",
+            direction="backward",
         ).drop(columns=["_cfd"])
     else:
         out["ttm_cfo"] = np.nan
@@ -141,15 +184,20 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
 
     bal = _dedup_statement(symbol, "balance-sheet-statement")
     if bal is not None:
-        bser = pd.DataFrame({
-            "_bfd": bal["_fd"].to_numpy(),
-            "assets": _num(bal, "totalAssets").to_numpy(),
-            "book": _num(bal, "totalStockholdersEquity").to_numpy(),
-            "debt": _num(bal, "totalDebt").to_numpy(),
-        })
+        bser = pd.DataFrame(
+            {
+                "_bfd": bal["_fd"].to_numpy(),
+                "assets": _num(bal, "totalAssets").to_numpy(),
+                "book": _num(bal, "totalStockholdersEquity").to_numpy(),
+                "debt": _num(bal, "totalDebt").to_numpy(),
+            }
+        )
         out = pd.merge_asof(
-            out.sort_values("_fd"), bser.sort_values("_bfd"),
-            left_on="_fd", right_on="_bfd", direction="backward",
+            out.sort_values("_fd"),
+            bser.sort_values("_bfd"),
+            left_on="_fd",
+            right_on="_bfd",
+            direction="backward",
         ).drop(columns=["_bfd"])
     else:
         out["assets"] = np.nan
@@ -250,8 +298,10 @@ def dividend_streak_at_ex(ex_dates: np.ndarray) -> np.ndarray:
     streak = np.ones(n)
     gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
     for i in range(1, n):
-        streak[i] = 1.0 if (ex_dates[i] - ex_dates[i - 1]) > gap else min(
-            streak[i - 1] + 1.0, float(_DIV_STREAK_CAP)
+        streak[i] = (
+            1.0
+            if (ex_dates[i] - ex_dates[i - 1]) > gap
+            else min(streak[i - 1] + 1.0, float(_DIV_STREAK_CAP))
         )
     return streak
 
@@ -309,7 +359,7 @@ def compute_fundamental_features_asof(
     """Per-symbol FUND_FEATURE_COLS using only filings/ex-dates strictly before asof.
 
     Index = symbol, columns = FUND_FEATURE_COLS. All-NaN row when the symbol is
-    uncached, has < 4 distinct quarters, or its latest filing is stale.
+    uncached, has less than one year of distinct periods, or its latest filing is stale.
     """
     a_ts = pd.Timestamp(_asof_iso(asof))
     rows: dict[str, list[float]] = {}
@@ -327,6 +377,51 @@ def compute_fundamental_features_asof(
             )
         rows[sym] = [vals[c] for c in FUND_FEATURE_COLS]
     return pd.DataFrame.from_dict(rows, orient="index", columns=list(FUND_FEATURE_COLS))
+
+
+# With a live cache some payer in the universe goes ex-dividend every few days, so
+# the newest cached ex-date trails `asof` by days. Past this many days the cache has
+# simply stopped being refreshed.
+_DIVIDEND_CACHE_STALE_DAYS = 45
+
+
+def _guard_stale_dividend_history(
+    df: pd.DataFrame, symbols: list[str], asof: _dt.date | str, cache: FundamentalsCache
+) -> bool:
+    """Blank div_growth_1y / div_streak_quarters when the dividend cache is stale.
+
+    Both features are measured against `asof`. Scoring a frozen cache "as of today"
+    reads every missing recent payment as a dividend cut and, past the streak gap, as
+    a payer that stopped (2026-12-21: 50% of payers at streak 0, median growth -48%
+    off a cache frozen in July). NaN lets the income factor drop the two components
+    and renormalise onto yield + coverage. Historical rescoring is untouched: there
+    the cache extends past `asof`.
+    """
+    a64 = np.datetime64(pd.Timestamp(_asof_iso(asof)))
+    newest: np.datetime64 | None = None
+    for sym in symbols:
+        records = cache.dividends(sym)
+        if records is None or len(records[0]) == 0:
+            continue
+        last = records[0][-1]
+        if newest is None or last > newest:
+            newest = last
+    if newest is None:
+        return False
+    age_days = int((a64 - newest) / np.timedelta64(1, "D"))
+    if age_days <= _DIVIDEND_CACHE_STALE_DAYS:
+        return False
+    logger.error(
+        "fundamental_features: dividend cache is STALE — newest ex-date %s is %d days "
+        "before asof=%s. Blanking div_growth_1y/div_streak_quarters; statement-based "
+        "quality inputs are equally old. Refresh with `daily-investor fmp`.",
+        str(newest)[:10],
+        age_days,
+        _asof_iso(asof),
+    )
+    df["div_growth_1y"] = np.nan
+    df["div_streak_quarters"] = np.nan
+    return True
 
 
 def add_fundamental_features(
@@ -352,11 +447,15 @@ def add_fundamental_features(
     for col in FUND_FEATURE_COLS:
         df[col] = aligned[col].to_numpy()
 
+    _guard_stale_dividend_history(df, symbols, asof, cache)
+
     coverage = float(df["roe_ttm"].notna().mean())
     log = logger.warning if coverage < COVERAGE_WARN_THRESHOLD else logger.info
     log(
         "fundamental_features: asof=%s coverage=%.1f%% (n=%d)",
-        _asof_iso(asof), coverage * 100, len(df),
+        _asof_iso(asof),
+        coverage * 100,
+        len(df),
     )
     return coverage
 
@@ -397,8 +496,10 @@ def add_valuation_ratios_asof(
     for i in df.index:
         sym = df.at[i, "symbol"]
         sym = "" if pd.isna(sym) else str(sym)
-        price = float(px_frame.at[i]) if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0 else (
-            cache.close_asof(sym, iso)
+        price = (
+            float(px_frame.at[i])
+            if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0
+            else (cache.close_asof(sym, iso))
         )
         pe = pb = mcap = dy = np.nan
         if np.isfinite(price) and price > 0:
@@ -436,6 +537,9 @@ def add_valuation_ratios_asof(
     coverage = float(df["pe_ratio"].notna().mean())
     logger.info(
         "valuation_ratios: asof=%s pe coverage=%.1f%% (n=%d, fill_missing_only=%s)",
-        iso, coverage * 100, len(df), fill_missing_only,
+        iso,
+        coverage * 100,
+        len(df),
+        fill_missing_only,
     )
     return coverage

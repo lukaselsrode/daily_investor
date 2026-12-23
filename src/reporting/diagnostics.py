@@ -45,16 +45,18 @@ def write_stability_summary_csv(
 
     val_rows = []
     for r in window_results:
-        val_rows.append({
-            "window_days":       r.get("window"),
-            "val_excess_return": r.get("val_excess_return"),
-            "val_sharpe":        r.get("val_sharpe"),
-            "val_drawdown":      r.get("val_drawdown"),
-            "turnover":          r.get("turnover"),
-            "trades":            r.get("trades"),
-            "unstable_params":   r.get("unstable_params"),
-            "validation_passed": r.get("validation_passed"),
-        })
+        val_rows.append(
+            {
+                "window_days": r.get("window"),
+                "val_excess_return": r.get("val_excess_return"),
+                "val_sharpe": r.get("val_sharpe"),
+                "val_drawdown": r.get("val_drawdown"),
+                "turnover": r.get("turnover"),
+                "trades": r.get("trades"),
+                "unstable_params": r.get("unstable_params"),
+                "validation_passed": r.get("validation_passed"),
+            }
+        )
     val_out = os.path.join(output_dir, f"validation_summary_{date}.csv")
     pd.DataFrame(val_rows).to_csv(val_out, index=False)
     logger.info("Saved validation summary CSV: %s", val_out)
@@ -98,8 +100,13 @@ def write_robustness_report_txt(
     h("PARAMETER STABILITY SUMMARY", "-")
     if not stability_df.empty:
         for _, row in stability_df.sort_values("instability_score", ascending=False).iterrows():
-            flag = " ⚠" if row["stability"] == _UNSTABLE else \
-                   " ~" if row["stability"] == _MODERATELY_STABLE else "  "
+            flag = (
+                " ⚠"
+                if row["stability"] == _UNSTABLE
+                else " ~"
+                if row["stability"] == _MODERATELY_STABLE
+                else "  "
+            )
             lines.append(
                 f"{flag} {row['param']:<36}  "
                 f"mean={row['mean']:+.4f}  stddev={row['stddev']:.4f}  "
@@ -109,10 +116,16 @@ def write_robustness_report_txt(
             )
     lines.append("")
 
-    unstable = stability_df[stability_df["stability"] == _UNSTABLE]["param"].tolist() \
-        if not stability_df.empty else []
-    mod_stable = stability_df[stability_df["stability"] == _MODERATELY_STABLE]["param"].tolist() \
-        if not stability_df.empty else []
+    unstable = (
+        stability_df[stability_df["stability"] == _UNSTABLE]["param"].tolist()
+        if not stability_df.empty
+        else []
+    )
+    mod_stable = (
+        stability_df[stability_df["stability"] == _MODERATELY_STABLE]["param"].tolist()
+        if not stability_df.empty
+        else []
+    )
 
     h("FINDINGS", "-")
     if not unstable:

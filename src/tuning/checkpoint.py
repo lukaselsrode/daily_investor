@@ -16,9 +16,8 @@ So checkpointing lands at TWO granularities:
                      a day is still resumable (warm-started through `x0=`).
 
 Storage is one JSON file per run under data/tune_checkpoints/, written with
-core.paths.atomic_write_text (crash-safe: tmp sibling → fsync → os.replace) — the same
-primitive the 0DTE execution layer uses for its state handoff. Param vectors are ~104
-floats, so JSON keeps them human-inspectable rather than opaque.
+core.paths.atomic_write_text (crash-safe: tmp sibling → fsync → os.replace).
+Param vectors are ~104 floats, so JSON keeps them human-inspectable rather than opaque.
 
 STALENESS IS LOUD. Two identity guards, both of which RAISE rather than silently
 reindex a mismatched vector:
@@ -33,6 +32,7 @@ reindex a mismatched vector:
                      reads live config globals, so a mid-run cfg/config.yaml edit would
                      otherwise silently change what a resume builds on top of.
 """
+
 from __future__ import annotations
 
 import datetime as _dt
@@ -60,6 +60,7 @@ class CheckpointMismatch(RuntimeError):
 
 def checkpoint_dir() -> Path:
     from core.paths import DATA_DIRECTORY
+
     d = Path(DATA_DIRECTORY) / CHECKPOINT_SUBDIR
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -77,6 +78,7 @@ def code_fingerprint() -> str:
     layout a checkpoint's indices refer to.
     """
     from .constants import PARAM_NAMES
+
     blob = json.dumps({"n": len(PARAM_NAMES), "names": list(PARAM_NAMES)}, sort_keys=True)
     return f"{len(PARAM_NAMES)}:{hashlib.sha256(blob.encode()).hexdigest()[:12]}"
 
@@ -102,7 +104,8 @@ def run_identity(
         "popsize": int(popsize),
         "train_frac": round(float(train_frac), 6),
         "baseline": [round(float(v), 10) for v in np.asarray(baseline).ravel()]
-        if baseline is not None else None,
+        if baseline is not None
+        else None,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -114,10 +117,11 @@ class DEState:
     `x` is the REDUCED vector over the preset's active slots (what DE optimizes), not
     a full param vector — it is only meaningful together with `cluster`.
     """
+
     cluster: str = ""
     generation: int = 0
     best_x: list[float] = field(default_factory=list)
-    best_fun: float = float("inf")   # DE minimizes; robust score is -fun
+    best_fun: float = float("inf")  # DE minimizes; robust score is -fun
 
 
 @dataclass
@@ -129,7 +133,7 @@ class TuneCheckpoint:
     created_at: str = ""
     updated_at: str = ""
     # Stage-level state
-    stage_index: int = 0                       # completed stages
+    stage_index: int = 0  # completed stages
     baseline: list[float] = field(default_factory=list)
     cur_score: float = 0.0
     baseline_check: float = 0.0

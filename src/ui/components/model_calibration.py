@@ -23,10 +23,12 @@ import streamlit as st
 # Cache wrappers
 # ---------------------------------------------------------------------------
 
+
 @st.cache_data(ttl=300)
 def _load_calibration():
     try:
         from research.decision_calibration import compute_calibration
+
         return compute_calibration(), None
     except Exception as exc:
         return None, str(exc)
@@ -36,6 +38,7 @@ def _load_calibration():
 def _load_outcomes():
     try:
         from portfolio.outcome_tracker import load_outcomes
+
         return load_outcomes()
     except Exception:
         return pd.DataFrame()
@@ -44,6 +47,7 @@ def _load_outcomes():
 # ---------------------------------------------------------------------------
 # Sub-renderers
 # ---------------------------------------------------------------------------
+
 
 def _render_summary_metrics(result) -> None:
     st.subheader("Decision Accuracy Overview")
@@ -101,7 +105,9 @@ def _render_by_state(result) -> None:
     df = result.by_state.copy()
     df.columns = [c.replace("_", " ").title() for c in df.columns]
     if "Mean 30D Return" in df.columns:
-        df["Mean 30D Return"] = df["Mean 30D Return"].apply(lambda x: f"{x:+.1%}" if pd.notna(x) else "—")
+        df["Mean 30D Return"] = df["Mean 30D Return"].apply(
+            lambda x: f"{x:+.1%}" if pd.notna(x) else "—"
+        )
     if "Pct Positive" in df.columns:
         df["Pct Positive"] = df["Pct Positive"].apply(lambda x: f"{x:.0%}" if pd.notna(x) else "—")
     if "Pct Negative" in df.columns:
@@ -141,14 +147,16 @@ def _render_calibration_curve(result) -> None:
     bar_colors = [colors.get(c, "#7f8c8d") for c in df["confidence"]]
 
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=df["confidence"],
-        y=df["mean_30d_return"] * 100 if "mean_30d_return" in df.columns else [],
-        name="Mean 30d Return (%)",
-        marker_color=bar_colors,
-        text=[f"n={int(n)}" for n in df["n"]],
-        textposition="outside",
-    ))
+    fig.add_trace(
+        go.Bar(
+            x=df["confidence"],
+            y=df["mean_30d_return"] * 100 if "mean_30d_return" in df.columns else [],
+            name="Mean 30d Return (%)",
+            marker_color=bar_colors,
+            text=[f"n={int(n)}" for n in df["n"]],
+            textposition="outside",
+        )
+    )
     fig.update_layout(
         title="Mean 30-Day Return by Decision Confidence",
         yaxis_title="Mean 30d Return (%)",
@@ -171,12 +179,15 @@ def _render_calibration_state() -> None:
 
     try:
         from research.decision_calibration import load_calibration_state
+
         state = load_calibration_state()
     except Exception:
         state = {}
 
     if not state:
-        st.info("No calibration state computed yet. Run the bot multiple times to accumulate outcomes.")
+        st.info(
+            "No calibration state computed yet. Run the bot multiple times to accumulate outcomes."
+        )
         return
 
     cols = st.columns(3)
@@ -197,7 +208,7 @@ def _render_calibration_state() -> None:
     )
 
     last = state.get("last_updated", "Never")
-    n    = state.get("n_decisions", 0)
+    n = state.get("n_decisions", 0)
     st.caption(f"Last updated: {last} | Based on {n} decisions")
 
 
@@ -209,10 +220,18 @@ def _render_raw_outcomes() -> None:
         return
 
     display_cols = [
-        "ticker", "decision_date", "decision_state", "decision_confidence",
-        "thesis_intact_score", "premature_exit_probability",
-        "composite_score", "holding_days", "portfolio_pnl",
-        "future_7d_return", "future_30d_return", "future_90d_return",
+        "ticker",
+        "decision_date",
+        "decision_state",
+        "decision_confidence",
+        "thesis_intact_score",
+        "premature_exit_probability",
+        "composite_score",
+        "holding_days",
+        "portfolio_pnl",
+        "future_7d_return",
+        "future_30d_return",
+        "future_90d_return",
         "outperformed_spy_30d",
     ]
     show_cols = [c for c in display_cols if c in df.columns]
@@ -235,13 +254,15 @@ def _render_by_group(result, attr: str, label: str, group_col: str) -> None:
     display = df.copy()
     if "mean_30d_return" in display.columns:
         colors = ["#e74c3c" if v < 0 else "#27ae60" for v in display["mean_30d_return"]]
-        fig = go.Figure(go.Bar(
-            x=display[group_col].astype(str),
-            y=(display["mean_30d_return"] * 100).round(2),
-            marker_color=colors,
-            text=[f"n={int(n)}" for n in display["n"]],
-            textposition="outside",
-        ))
+        fig = go.Figure(
+            go.Bar(
+                x=display[group_col].astype(str),
+                y=(display["mean_30d_return"] * 100).round(2),
+                marker_color=colors,
+                text=[f"n={int(n)}" for n in display["n"]],
+                textposition="outside",
+            )
+        )
         fig.update_layout(
             title=f"Mean 30-Day Return by {label}",
             yaxis_title="Mean 30d Return (%)",
@@ -255,11 +276,17 @@ def _render_by_group(result, attr: str, label: str, group_col: str) -> None:
     table = display.copy()
     table.columns = [c.replace("_", " ").title() for c in table.columns]
     if "Mean 30D Return" in table.columns:
-        table["Mean 30D Return"] = table["Mean 30D Return"].apply(lambda x: f"{x:+.1%}" if pd.notna(x) else "—")
+        table["Mean 30D Return"] = table["Mean 30D Return"].apply(
+            lambda x: f"{x:+.1%}" if pd.notna(x) else "—"
+        )
     if "Pct Positive" in table.columns:
-        table["Pct Positive"] = table["Pct Positive"].apply(lambda x: f"{x:.0%}" if pd.notna(x) else "—")
+        table["Pct Positive"] = table["Pct Positive"].apply(
+            lambda x: f"{x:.0%}" if pd.notna(x) else "—"
+        )
     if "Pct Negative" in table.columns:
-        table["Pct Negative"] = table["Pct Negative"].apply(lambda x: f"{x:.0%}" if pd.notna(x) else "—")
+        table["Pct Negative"] = table["Pct Negative"].apply(
+            lambda x: f"{x:.0%}" if pd.notna(x) else "—"
+        )
     st.dataframe(table, width="stretch")
 
 
@@ -283,11 +310,12 @@ def _render_apply_calibration(result) -> None:
 
     c1, c2 = st.columns(2)
     c1.metric("Suggested Premature Exit Threshold", f"{pet:.0%}")
-    c2.metric("Suggested Review Confidence Gate",   f"{rct:.0%}")
+    c2.metric("Suggested Review Confidence Gate", f"{rct:.0%}")
 
     if st.button("Save Calibration", key="save_calibration_btn", type="primary"):
         try:
             from research.decision_calibration import save_calibration_state
+
             save_calibration_state(result)
             st.success("Calibration saved. Thresholds will take effect on the next bot run.")
             _load_calibration.clear()
@@ -298,6 +326,7 @@ def _render_apply_calibration(result) -> None:
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     st.subheader("Model Calibration")
@@ -332,16 +361,18 @@ def render() -> None:
             "whose horizon has elapsed — it never modifies live factor scores."
         )
 
-    tabs = st.tabs([
-        "📊 Accuracy Summary",
-        "📋 By State",
-        "🔀 Confusion Matrix",
-        "📈 Confidence Calibration",
-        "🎯 By Exit Driver",
-        "🌡️ By Regime",
-        "⚙️ Calibration State",
-        "🗂️ Raw Log",
-    ])
+    tabs = st.tabs(
+        [
+            "📊 Accuracy Summary",
+            "📋 By State",
+            "🔀 Confusion Matrix",
+            "📈 Confidence Calibration",
+            "🎯 By Exit Driver",
+            "🌡️ By Regime",
+            "⚙️ Calibration State",
+            "🗂️ Raw Log",
+        ]
+    )
 
     with tabs[0]:
         _render_summary_metrics(result)

@@ -1,0 +1,966 @@
+"""cli/run_dashboard.py — full-screen Textual dashboard for long pipeline commands.
+
+`run_with_dashboard(fn, ...)` runs `fn` on a worker thread and shows what it is doing:
+the pipeline stages with their durations, a live bar per active step (count, rate,
+ETA), a throughput sparkline, headline tiles (cash, regime, buys, sells, warnings,
+errors), a heartbeat ("last activity 3s ago") and the coloured log.
+
+It contains no business logic. The pipeline reports through `core.progress`; this
+module installs a sink there, swaps the console log handler for one that feeds the
+log pane, and restores both when the run ends. Rendering is decoupled from the
+pipeline: worker threads only mutate `RunState` under a lock and the app polls it,
+so a slow or stuck terminal can never block an order.
+
+The dashboard is used only on an interactive terminal. Pipes, cron, pytest,
+DAILY_INVESTOR_PLAIN=1 and DAILY_INVESTOR_TUI=0 all fall straight through to `fn()`.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import ctypes
+import logging
+import os
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import Any, ClassVar
+
+from core import progress
+
+_POLL_S = 0.15
+_MAX_RECORDS = 5000
+_OK = 25  # pseudo log level for "step finished" lines (between INFO and WARNING)
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+# ---------------------------------------------------------------------------
+# Shared state — written by pipeline threads, read by the app's poll timer
+# ---------------------------------------------------------------------------
+
+
+class RunState:
+    """Everything the dashboard shows. Doubles as the `core.progress` sink."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.started = time.monotonic()
+        self.last_activity = self.started
+        # The end-to-end plan: one dict per step with title, est (typical seconds),
+        # status (pending | running | done | skipped), start, end, detail.
+        self.steps: list[dict[str, Any]] = []
+        self.trackers: dict[int, dict[str, Any]] = {}
+        self.records: collections.deque[tuple[int, int, float, str, str]] = collections.deque(
+            maxlen=_MAX_RECORDS
+        )
+        self.seq = 0
+        self.metrics: dict[str, str] = {}
+        self.counters: dict[str, int] = {}
+        self.warnings = 0
+        self.errors = 0
+        self.problems: collections.deque[tuple[int, str]] = collections.deque(maxlen=40)
+        # What the command print()ed — its result, for commands like `backtest`.
+        self.stdout_lines: collections.deque[str] = collections.deque(maxlen=20000)
+        self.question: tuple[str, threading.Event, list[str]] | None = None
+        self.finished = False
+        self.error: BaseException | None = None
+
+    # -- log pane -----------------------------------------------------------
+    def add_record(
+        self, level: int, text: str, source: str = "", created: float | None = None
+    ) -> None:
+        with self.lock:
+            self.seq += 1
+            self.records.append((self.seq, level, created or time.time(), text, source))
+            self.last_activity = time.monotonic()
+            if level >= logging.ERROR:
+                self.errors += 1
+                self.problems.append((level, text))
+            elif level >= logging.WARNING:
+                self.warnings += 1
+                self.problems.append((level, text))
+
+    def add_stdout(self, line: str, stderr: bool = False) -> None:
+        self.stdout_lines.append(line)
+        self.add_record(logging.WARNING if stderr and "Traceback" in line else logging.INFO,
+                        line, "stdout")
+
+    # -- core.progress sink -------------------------------------------------
+    def plan(self, steps: list[tuple[str, float]]) -> None:
+        with self.lock:
+            self.steps = [
+                {
+                    "title": t,
+                    "key": t,
+                    "est": float(e),
+                    "status": "pending",
+                    "start": None,
+                    "end": None,
+                    "detail": "",
+                }
+                for t, e in steps
+            ]
+
+    def stage(self, no: int, title: str, detail: str) -> None:
+        """A stage began: close the running step and start the planned one it names.
+
+        Planned steps that were passed over are marked skipped (cached news, a
+        logged-out account step). A stage the plan does not list — a second
+        sell/buy pass — is inserted where it happened."""
+        now = time.monotonic()
+        with self.lock:
+            cur = next((i for i, s in enumerate(self.steps) if s["status"] == "running"), -1)
+            if cur < 0:
+                done = [i for i, s in enumerate(self.steps) if s["status"] != "pending"]
+                cur = done[-1] if done else -1
+            else:
+                self.steps[cur]["status"] = "done"
+                self.steps[cur]["end"] = now
+            match = next(
+                (
+                    i
+                    for i in range(cur + 1, len(self.steps))
+                    if self.steps[i]["status"] == "pending"
+                    and title.startswith(self.steps[i]["key"])
+                ),
+                None,
+            )
+            if match is None:
+                match = cur + 1
+                self.steps.insert(
+                    match,
+                    {
+                        "title": title,
+                        "key": title,
+                        "est": 0.0,
+                        "status": "pending",
+                        "start": None,
+                        "end": None,
+                        "detail": "",
+                    },
+                )
+            else:
+                for i in range(cur + 1, match):
+                    self.steps[i]["status"] = "skipped"
+            step = self.steps[match]
+            step.update(title=title, status="running", start=now, detail=detail)
+            position = f"{match + 1}/{len(self.steps)}"
+            self.last_activity = now
+        self.add_record(
+            _OK, f"━━ {position} · {title}" + (f"  —  {detail}" if detail else ""), "stage"
+        )
+
+    def done(self, message: str) -> None:
+        self.add_record(_OK, f"✔ {message}", "")
+
+    def note(self, message: str) -> None:
+        self.add_record(logging.DEBUG, message, "")
+
+    def metric(self, key: str, value: str) -> None:
+        with self.lock:
+            self.metrics[key] = value
+            self.last_activity = time.monotonic()
+
+    def bump(self, key: str, n: int) -> None:
+        with self.lock:
+            self.counters[key] = self.counters.get(key, 0) + n
+            self.last_activity = time.monotonic()
+
+    def track_start(self, tid: int, label: str, total: int | None, unit: str) -> None:
+        now = time.monotonic()
+        with self.lock:
+            self.trackers[tid] = {
+                "label": label,
+                "total": total,
+                "unit": unit,
+                "completed": 0,
+                "note": "",
+                "start": now,
+            }
+            self.last_activity = now
+
+    def track_update(self, tid: int, completed: int, note: str | None) -> None:
+        with self.lock:
+            t = self.trackers.get(tid)
+            if t is None:
+                return
+            t["completed"] = completed
+            if note is not None:
+                t["note"] = note
+            self.last_activity = time.monotonic()
+
+    def track_end(self, tid: int, summary: str, failed: bool) -> None:
+        with self.lock:
+            self.trackers.pop(tid, None)
+        self.add_record(logging.ERROR if failed else _OK, ("✖ " if failed else "✔ ") + summary, "")
+
+    def ask(self, prompt: str) -> str:
+        """Block the calling pipeline thread until the user answers in the dialog."""
+        event = threading.Event()
+        answer: list[str] = []
+        with self.lock:
+            self.question = (prompt, event, answer)
+        event.wait()
+        with self.lock:
+            self.question = None
+        reply = answer[0] if answer else ""
+        self.add_record(logging.INFO, f"{prompt.strip()} → {reply or '(enter)'}", "prompt")
+        return reply
+
+    def finish_stages(self) -> None:
+        """The pipeline returned: close the running step; what never ran was skipped."""
+        now = time.monotonic()
+        with self.lock:
+            for s in self.steps:
+                if s["status"] == "running":
+                    s["status"] = "done" if self.error is None else "failed"
+                    s["end"] = now
+                elif s["status"] == "pending":
+                    s["status"] = "skipped"
+
+
+class _StateLogHandler(logging.Handler):
+    """Routes log records into the dashboard's log pane instead of the terminal."""
+
+    def __init__(self, state: RunState) -> None:
+        super().__init__()
+        self._state = state
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            if record.exc_info:
+                message += "\n" + logging.Formatter().formatException(record.exc_info)
+            self._state.add_record(
+                record.levelno, message, record.name.rsplit(".", 1)[-1], record.created
+            )
+        except Exception:
+            self.handleError(record)
+
+
+class _StdCapture:
+    """sys.stdout / sys.stderr stand-in that feeds whole lines to the dashboard."""
+
+    encoding = "utf-8"
+
+    def __init__(self, state: RunState, stderr: bool = False) -> None:
+        self._state = state
+        self._stderr = stderr
+        self._buf = ""
+        self._lock = threading.Lock()
+
+    def write(self, text: str) -> int:
+        with self._lock:
+            self._buf += text
+            *lines, self._buf = self._buf.split("\n")
+        for line in lines:
+            line = line.rstrip("\r")
+            if line.strip():
+                self._state.add_stdout(line, self._stderr)
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def close_out(self) -> None:
+        with self._lock:
+            rest, self._buf = self._buf, ""
+        if rest.strip():
+            self._state.add_stdout(rest, self._stderr)
+
+    def isatty(self) -> bool:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Eligibility
+# ---------------------------------------------------------------------------
+
+
+def dashboard_enabled() -> bool:
+    """True only on an interactive terminal with Textual installed and not opted out."""
+    if os.environ.get("DAILY_INVESTOR_PLAIN"):
+        return False
+    if os.environ.get("DAILY_INVESTOR_TUI", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        if not (sys.stdout.isatty() and sys.stdin.isatty()):
+            return False
+    except Exception:
+        return False
+    try:
+        import textual  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# The app
+# ---------------------------------------------------------------------------
+
+
+def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str):
+    """Construct the Textual app. Imports live here so the module loads without Textual."""
+    from rich.text import Text
+    from textual import events
+    from textual.app import App, ComposeResult
+    from textual.binding import Binding
+    from textual.color import Gradient
+    from textual.containers import Horizontal, Vertical, VerticalScroll
+    from textual.screen import ModalScreen
+    from textual.widgets import Footer, Input, Label, ProgressBar, RichLog, Sparkline, Static
+
+    gradient = Gradient.from_colors("#7aa2f7", "#bb9af7", "#f7768e", "#ff9e64", "#9ece6a")
+    spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    level_style = {
+        logging.DEBUG: ("·", "dim"),
+        logging.INFO: ("•", "#7aa2f7"),
+        _OK: ("", "#9ece6a"),
+        logging.WARNING: ("▲", "#e0af68"),
+        logging.ERROR: ("✖", "bold #f7768e"),
+        logging.CRITICAL: ("✖", "bold white on #f7768e"),
+    }
+
+    class TrackerRow(Vertical):
+        """One active step: title, gradient bar, and a count / rate / ETA line."""
+
+        def __init__(self, tid: int) -> None:
+            super().__init__(classes="tracker")
+            self.tid = tid
+            self._samples: collections.deque[tuple[float, int]] = collections.deque(maxlen=200)
+            self.rate = 0.0
+
+        def compose(self) -> ComposeResult:
+            yield Label("", classes="t-title")
+            yield ProgressBar(show_percentage=False, show_eta=False, gradient=gradient)
+            yield Label("", classes="t-detail")
+
+        def refresh_from(self, t: dict[str, Any], now: float) -> None:
+            completed, total = t["completed"], t["total"]
+            self._samples.append((now, completed))
+            while len(self._samples) > 2 and now - self._samples[0][0] > 30:
+                self._samples.popleft()
+            t0, c0 = self._samples[0]
+            self.rate = (completed - c0) / (now - t0) if now - t0 > 1.0 else 0.0
+            elapsed = now - t["start"]
+            title = Text.assemble(
+                (t["label"], "bold"), ("\u00a0\u00a0" + t["note"], "dim") if t["note"] else ""
+            )
+            self.query_one(".t-title", Label).update(title)
+            bar = self.query_one(ProgressBar)
+            if total:
+                bar.update(total=total, progress=min(completed, total))
+                pct = 100 * completed / total
+                parts = [f"{completed:,} / {total:,} {t['unit']}".rstrip(), f"{pct:.0f}%"]
+                if self.rate > 0:
+                    parts.append(f"{self.rate:,.1f}/s")
+                    parts.append(f"eta {_clock((total - completed) / self.rate)}")
+                elif completed and elapsed > 2:
+                    parts.append(f"eta {_clock(elapsed * (total - completed) / completed)}")
+            else:
+                bar.update(total=None)
+                parts = [f"{completed:,} {t['unit']}".rstrip()] if completed else ["working"]
+                if self.rate > 0:
+                    parts.append(f"{self.rate:,.1f}/s")
+            parts.append(f"elapsed {_clock(elapsed)}")
+            self.query_one(".t-detail", Label).update("  ·  ".join(parts))
+
+    class AskScreen(ModalScreen[str]):
+        """A pipeline prompt: y/n for confirmations, Enter for acknowledgements,
+        a text box for anything else (an MFA code)."""
+
+        def __init__(self, prompt: str) -> None:
+            super().__init__()
+            self._prompt = prompt.strip()
+            self._yes_no = "[y/n]" in prompt
+            self._ack = prompt.lower().startswith("press enter")
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="ask-box"):
+                yield Label(self._prompt.replace("[y/n]", "").strip(), id="ask-text")
+                if self._yes_no:
+                    yield Label("[b #9ece6a]y[/] yes     [b #f7768e]n[/] no", id="ask-keys")
+                elif self._ack:
+                    yield Label("[b]enter[/] to continue", id="ask-keys")
+                else:
+                    yield Input(id="ask-input")
+
+        def on_mount(self) -> None:
+            if not (self._yes_no or self._ack):
+                self.query_one(Input).focus()
+
+        def on_input_submitted(self, event: Input.Submitted) -> None:
+            self.dismiss(event.value)
+
+        def on_key(self, event: events.Key) -> None:
+            if self._yes_no:
+                event.stop()
+                if event.key in ("y", "Y"):
+                    self.dismiss("y")
+                elif event.key in ("n", "N", "escape"):
+                    self.dismiss("n")
+            elif self._ack:
+                event.stop()
+                if event.key in ("enter", "escape", "space"):
+                    self.dismiss("")
+
+    class RunDashboard(App[None]):
+        CSS = """
+        Screen { layout: vertical; }
+        #top { height: 3; padding: 0 2; content-align: left middle;
+               background: $primary 18%; border-bottom: heavy $primary; }
+        #overall { height: 4; padding: 0 2; border-bottom: solid $primary 40%; }
+        #overall-text { height: 2; content-align: left bottom; }
+        #overall-bar { width: 100%; }
+        #overall-bar Bar { width: 1fr; }
+        #body { height: 1fr; }
+        #pipeline { width: 40; border: round $secondary; padding: 0 1; }
+        #right { width: 1fr; }
+        #now { height: 12; border: round $primary; padding: 0 1; }
+        #idle { color: $text-muted; padding: 1 0; }
+        .tracker { height: auto; margin-bottom: 1; }
+        .tracker ProgressBar { width: 100%; }
+        .tracker Bar { width: 1fr; }
+        .t-detail { color: $text-muted; }
+        #spark-box { height: 4; dock: bottom; }
+        #spark-label { color: $text-muted; }
+        Sparkline { height: 2; }
+        #tiles { height: 3; }
+        .tile { border: round $surface-lighten-2; padding: 0; width: 1fr;
+                content-align: center middle; }
+        #log { height: 1fr; border: round $accent; padding: 0 1; }
+        AskScreen { align: center middle; background: $background 60%; }
+        #ask-box { width: 70; height: auto; border: heavy $warning; padding: 1 2;
+                   background: $surface; }
+        #ask-text { text-style: bold; margin-bottom: 1; }
+        """
+        ENABLE_COMMAND_PALETTE = False
+        BINDINGS: ClassVar[list[Any]] = [
+            Binding("q", "abort", "Abort run"),
+            Binding("ctrl+c", "abort", "Abort run", show=False, priority=True),
+            Binding("w", "toggle_filter", "Warnings only"),
+            Binding("f", "toggle_follow", "Follow log"),
+        ]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._rows: dict[int, TrackerRow] = {}
+            self._last_seq = 0
+            self._warn_only = False
+            self._abort_presses = 0
+            self._abort_at = 0.0
+            self._tick = 0
+            self._spark: collections.deque[float] = collections.deque([0.0] * 60, maxlen=60)
+            self._spark_at = 0.0
+            self._asking = False
+            self.worker: threading.Thread | None = None
+            self.hard_exit = False
+
+        def compose(self) -> ComposeResult:
+            yield Static(id="top")
+            with Vertical(id="overall"):
+                yield Static(id="overall-text")
+                yield ProgressBar(
+                    id="overall-bar",
+                    total=1000,
+                    show_percentage=False,
+                    show_eta=False,
+                    gradient=gradient,
+                )
+            with Horizontal(id="body"):
+                # The plan gets the full height so every step is always visible.
+                yield VerticalScroll(Static(id="pipeline-text"), id="pipeline")
+                with Vertical(id="right"):
+                    with Vertical(id="now"):
+                        yield VerticalScroll(
+                            Static("waiting for the first step …", id="idle"), id="bars"
+                        )
+                        with Vertical(id="spark-box"):
+                            yield Label("throughput (last 60s)", id="spark-label")
+                            yield Sparkline(
+                                list(self._spark), min_color="#7aa2f7", max_color="#9ece6a"
+                            )
+                    with Horizontal(id="tiles"):
+                        for key in ("m0", "m1", "m2", "m3", "warnings", "errors"):
+                            yield Static(id=f"tile-{key}", classes="tile")
+                    yield RichLog(
+                        id="log", max_lines=_MAX_RECORDS, wrap=True, markup=False, min_width=40
+                    )
+            yield Footer()
+
+        def on_mount(self) -> None:
+            with contextlib.suppress(Exception):
+                self.theme = "tokyo-night"
+            self.title = title
+            self.query_one("#now", Vertical).border_title = "NOW"
+            self.query_one("#log", RichLog).border_title = "LOG"
+            self.begin_capture_print(self)
+            if self.worker is None:  # headless tests build the app without a thread
+                self.worker = _start_worker(state, fn)
+            self.set_interval(_POLL_S, self._poll)
+            self._poll()
+
+        # -- stray print() output from libraries ---------------------------
+        def on_print(self, event: events.Print) -> None:
+            for line in event.text.splitlines():
+                if line.strip():
+                    state.add_stdout(line.rstrip(), event.stderr)
+
+        # -- render ----------------------------------------------------------
+        def _poll(self) -> None:
+            now = time.monotonic()
+            self._tick += 1
+            with state.lock:
+                stages = [dict(s) for s in state.steps]
+                trackers = {k: dict(v) for k, v in state.trackers.items()}
+                fresh = [r for r in state.records if r[0] > self._last_seq]
+                metrics = dict(state.metrics)
+                counters = dict(state.counters)
+                warnings, errors = state.warnings, state.errors
+                idle = now - state.last_activity
+                question = state.question
+                finished = state.finished
+            self._render_top(now, idle)
+            self._render_trackers(trackers, now)
+            self._render_pipeline(stages, now)
+            self._render_overall(stages, trackers, now)
+            self._render_tiles(metrics, counters, warnings, errors)
+            self._render_log(fresh)
+            if question is not None and not self._asking:
+                self._ask(question)
+            if finished and not self._asking:
+                self.exit()
+
+        def _render_top(self, now: float, idle: float) -> None:
+            alive = self.worker is not None and self.worker.is_alive()
+            if self._abort_presses >= 2:
+                dot, word, style = "■", "ABORTING", "bold #f7768e"
+            elif not alive:
+                dot, word, style = "■", "FINISHING", "bold #e0af68"
+            elif idle > 300:
+                dot, word, style = "●", "QUIET", "bold #f7768e"
+            elif idle > 60:
+                dot, word, style = "●", "QUIET", "bold #e0af68"
+            else:
+                dot, word, style = ("●" if self._tick % 6 < 4 else "○"), "LIVE", "bold #9ece6a"
+            text = Text.assemble(
+                (f"{dot} {word}", style),
+                "   ",
+                (title, "bold"),
+                ("\u00a0\u00a0" + subtitle, "dim") if subtitle else "",
+                "\n",
+                ("run ", "dim"),
+                (_clock(now - state.started), "bold #7aa2f7"),
+                ("\u00a0\u00a0\u00a0last activity\u00a0", "dim"),
+                (f"{_clock(idle)} ago", style),
+                ("\u00a0\u00a0\u00a0" + time.strftime("%H:%M:%S"), "dim"),
+            )
+            self.query_one("#top", Static).update(text)
+
+        def _render_pipeline(self, stages: list[dict[str, Any]], now: float) -> None:
+            text = Text()
+            if not stages:
+                text.append("starting …", "dim")
+            n = len(stages)
+            for i, s in enumerate(stages, 1):
+                status = s["status"]
+                if status == "running":
+                    text.append(f"{spinner[self._tick % len(spinner)]} ", "bold #7aa2f7")
+                    text.append(f"{i:>2} {s['title']}", "bold #c0caf5")
+                    text.append(f"\u00a0\u00a0{_clock(now - s['start'])}\n", "bold #7aa2f7")
+                    if s["detail"]:
+                        text.append(f"     {s['detail']}\n", "dim")
+                elif status == "done":
+                    text.append("✔ ", "#9ece6a")
+                    text.append(f"{i:>2} {s['title']}", "#9ece6a")
+                    text.append(f"  {_clock(s['end'] - s['start'])}\n", "dim")
+                elif status == "failed":
+                    text.append("✖ ", "bold #f7768e")
+                    text.append(f"{i:>2} {s['title']}\n", "bold #f7768e")
+                elif status == "skipped":
+                    text.append("– ", "dim")
+                    text.append(f"{i:>2} {s['title']}  skipped\n", "dim strike")
+                else:
+                    text.append("○ ", "dim")
+                    text.append(f"{i:>2} {s['title']}", "dim")
+                    if s["est"] >= 60:
+                        text.append(f"  ~{_clock(s['est'])}", "dim italic")
+                    text.append("\n")
+            self.query_one("#pipeline-text", Static).update(text)
+            panel = self.query_one("#pipeline", VerticalScroll)
+            finished = sum(1 for s in stages if s["status"] in ("done", "skipped"))
+            panel.border_title = f"PIPELINE  {finished}/{n}" if n else "PIPELINE"
+
+        def _render_overall(
+            self, stages: list[dict[str, Any]], trackers: dict[int, dict[str, Any]], now: float
+        ) -> None:
+            """End-to-end position: weighted by each step's typical duration, refined
+            by the live bar of the running step when it has a known total."""
+            bar = self.query_one("#overall-bar", ProgressBar)
+            if not stages:
+                # No declared plan: fall back to the largest live bar, else just the clock.
+                sized = [t for t in trackers.values() if t["total"]]
+                head = Text.assemble(("RUNNING  ", "bold #bb9af7"),
+                                     (f"elapsed {_clock(now - state.started)}", "bold"))
+                if sized:
+                    t = max(sized, key=lambda t: t["total"])
+                    frac = min(t["completed"] / t["total"], 1.0)
+                    head.append(f"\u00a0\u00a0\u00a0{t['label']}\u00a0{frac:.0%}", "#7aa2f7")
+                    bar.update(total=1000, progress=int(frac * 1000))
+                else:
+                    bar.update(total=None)
+                self.query_one("#overall-text", Static).update(head)
+                return
+            weight = lambda s: max(s["est"], 1.0)  # noqa: E731
+            total_w = sum(weight(s) for s in stages)
+            done_w = sum(weight(s) for s in stages if s["status"] in ("done", "skipped", "failed"))
+            left = sum(s["est"] for s in stages if s["status"] == "pending")
+            current = next((s for s in stages if s["status"] == "running"), None)
+            index = (
+                stages.index(current) + 1
+                if current
+                else sum(1 for s in stages if s["status"] != "pending")
+            )
+            if current is not None:
+                elapsed = now - current["start"]
+                sized = [(tid, t) for tid, t in trackers.items() if t["total"]]
+                frac, step_left = 0.0, max(current["est"] - elapsed, 0.0)
+                if sized:
+                    tid, t = max(sized, key=lambda kv: kv[1]["total"])
+                    frac = min(t["completed"] / t["total"], 1.0)
+                    row = self._rows.get(tid)
+                    if row is not None and row.rate > 0:
+                        step_left = (t["total"] - t["completed"]) / row.rate
+                    elif frac > 0.02:
+                        step_left = (now - t["start"]) * (1 - frac) / frac
+                elif current["est"] > 0:
+                    frac = min(elapsed / current["est"], 0.95)
+                done_w += weight(current) * frac
+                left += step_left
+            pct = 100 * done_w / total_w if total_w else 0.0
+            text = Text.assemble(
+                ("END TO END  ", "bold #bb9af7"),
+                (f"step {index} of {len(stages)}", "bold"),
+                (f"\u00a0·\u00a0{current['title']}" if current else "", "#7aa2f7"),
+                ("\u00a0\u00a0\u00a0\u00a0", ""),
+                (f"{pct:.0f}%", "bold #9ece6a"),
+                ("\u00a0\u00a0\u00a0\u00a0≈\u00a0", "dim"),
+                (_clock(left), "bold"),
+                ("\u00a0left", "dim"),
+                ("\u00a0\u00a0(estimate from typical step times)", "dim italic"),
+            )
+            self.query_one("#overall-text", Static).update(text)
+            bar.update(total=1000, progress=int(pct * 10))
+
+        def _render_trackers(self, trackers: dict[int, dict[str, Any]], now: float) -> None:
+            bars = self.query_one("#bars", VerticalScroll)
+            for tid in [t for t in self._rows if t not in trackers]:
+                self._rows.pop(tid).remove()
+            for tid, t in trackers.items():
+                row = self._rows.get(tid)
+                if row is None:
+                    row = self._rows[tid] = TrackerRow(tid)
+                    bars.mount(row)
+                    continue  # children exist from the next poll on
+                if row.is_mounted and row.children:
+                    row.refresh_from(t, now)
+            self.query_one("#idle", Static).display = not trackers
+            if now - self._spark_at >= 1.0:
+                self._spark_at = now
+                self._spark.append(max((r.rate for r in self._rows.values()), default=0.0))
+                self.query_one(Sparkline).data = list(self._spark)
+
+        def _render_tiles(
+            self, metrics: dict[str, str], counters: dict[str, int], warnings: int, errors: int
+        ) -> None:
+            def tile(key: str, label: str, value: str, style: str) -> None:
+                self.query_one(f"#tile-{key}", Static).update(
+                    Text.assemble((label + "\u00a0", "dim"), (value, style))
+                )
+
+            # Up to four headline values in the order the command published them
+            # (run: cash, regime, buys, sells), then the two problem counters.
+            palette = ["bold #9ece6a", "bold #bb9af7", "bold #7aa2f7", "bold #ff9e64"]
+            entries = [*metrics.items(), *((k, str(v)) for k, v in counters.items())][:4]
+            for i in range(4):
+                if i < len(entries):
+                    tile(f"m{i}", entries[i][0].upper(), entries[i][1], palette[i])
+                else:
+                    tile(f"m{i}", "", "", "dim")
+            tile("warnings", "WARN", str(warnings), "bold #e0af68" if warnings else "dim")
+            tile("errors", "ERR", str(errors), "bold #f7768e" if errors else "dim")
+
+        def _format(self, rec: tuple[int, int, float, str, str]) -> Text:
+            _seq, level, created, message, source = rec
+            glyph, style = level_style.get(level, level_style[logging.INFO])
+            if level > logging.ERROR:
+                glyph, style = level_style[logging.CRITICAL]
+            line = Text()
+            line.append(time.strftime("%H:%M:%S", time.localtime(created)) + " ", "dim")
+            if glyph:
+                line.append(glyph + " ", style)
+            line.append(message, style if level >= _OK or level == logging.DEBUG else "")
+            if source and source not in ("stage",):
+                line.append(f"\u00a0\u00a0‹{source}›", "dim")
+            return line
+
+        def _render_log(self, fresh: list[tuple[int, int, float, str, str]]) -> None:
+            if not fresh:
+                return
+            self._last_seq = fresh[-1][0]
+            log = self.query_one("#log", RichLog)
+            for rec in fresh:
+                if self._warn_only and rec[1] < logging.WARNING:
+                    continue
+                log.write(self._format(rec), expand=True)
+
+        # -- prompts ---------------------------------------------------------
+        def _ask(self, question: tuple[str, threading.Event, list[str]]) -> None:
+            prompt, event, answer = question
+            self._asking = True
+
+            def _answered(reply: str | None) -> None:
+                answer.append(reply or "")
+                self._asking = False
+                event.set()
+
+            self.push_screen(AskScreen(prompt), _answered)
+
+        # -- keys ------------------------------------------------------------
+        def action_toggle_filter(self) -> None:
+            self._warn_only = not self._warn_only
+            log = self.query_one("#log", RichLog)
+            log.clear()
+            with state.lock:
+                records = list(state.records)
+            for rec in records:
+                if self._warn_only and rec[1] < logging.WARNING:
+                    continue
+                log.write(self._format(rec), expand=True)
+            log.border_title = "LOG — warnings and errors only" if self._warn_only else "LOG"
+
+        def action_toggle_follow(self) -> None:
+            log = self.query_one("#log", RichLog)
+            log.auto_scroll = not log.auto_scroll
+            if log.auto_scroll:
+                log.scroll_end(animate=False)
+            self.notify("Following the log" if log.auto_scroll else "Log scroll paused")
+
+        def action_abort(self) -> None:
+            now = time.monotonic()
+            if now - self._abort_at > 6:
+                self._abort_presses = 0
+            self._abort_at = now
+            self._abort_presses += 1
+            if self._abort_presses == 1:
+                self.notify(
+                    "Press again within 6s to abort the run. Orders already sent are NOT cancelled.",
+                    severity="warning",
+                    timeout=6,
+                )
+            elif self._abort_presses == 2:
+                # Same effect as Ctrl+C in line mode: KeyboardInterrupt unwinds the
+                # pipeline thread through its finally blocks.
+                if self.worker is not None and self.worker.ident is not None:
+                    ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                        ctypes.c_ulong(self.worker.ident), ctypes.py_object(KeyboardInterrupt)
+                    )
+                with state.lock:
+                    question = state.question
+                if question is not None:  # unblock a thread waiting on a dialog
+                    question[2].append("n")
+                    question[1].set()
+                self.notify(
+                    "Aborting after the current network call returns. Press again to force quit.",
+                    severity="error",
+                    timeout=10,
+                )
+            else:
+                self.hard_exit = True
+                self.exit()
+
+    return RunDashboard()
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def _print_summary(state: RunState, title: str) -> None:
+    """The dashboard's screen disappears on exit — leave the outcome in the scrollback."""
+    try:
+        from rich.console import Console
+        from rich.markup import escape
+        from rich.table import Table
+    except Exception:
+        return
+    con = Console(highlight=False)
+    total = _clock(time.monotonic() - state.started)
+    ok = state.error is None
+    con.print()
+    con.rule(
+        f"[bold {'green' if ok else 'red'}]{escape(title)} — "
+        f"{'finished' if ok else 'stopped'} in {total}[/]",
+        align="left",
+    )
+    if state.steps:
+        marks = {
+            "done": "[green]✔[/]",
+            "failed": "[bold red]✖[/]",
+            "skipped": "[dim]–[/]",
+            "running": "[yellow]…[/]",
+            "pending": "[dim]○[/]",
+        }
+        table = Table(box=None, padding=(0, 2), show_header=False)
+        for i, s in enumerate(state.steps, 1):
+            if s["start"] is None:
+                took = "skipped"
+            else:
+                took = _clock((s["end"] or time.monotonic()) - s["start"])
+            table.add_row(
+                marks.get(s["status"], ""),
+                str(i),
+                escape(s["title"]),
+                f"[dim]{took}[/]",
+                f"[dim]{escape(s['detail'])}[/]",
+            )
+        con.print(table)
+    facts = [f"{k} {v}" for k, v in state.metrics.items()]
+    facts += [f"{k} {v}" for k, v in state.counters.items()]
+    facts += [f"warnings {state.warnings}", f"errors {state.errors}"]
+    con.print("  " + "   ·   ".join(escape(f) for f in facts))
+    for level, text in list(state.problems)[-12:]:
+        mark = "[bold red]✖[/]" if level >= logging.ERROR else "[yellow]▲[/]"
+        con.print(f"  {mark} {escape(text.splitlines()[0][:200])}")
+    con.print("  [dim]Full detail: investment_bot.log[/]")
+
+
+def _start_worker(state: RunState, fn: Callable[[], Any]) -> threading.Thread:
+    def _run() -> None:
+        try:
+            fn()
+        except BaseException as exc:  # reported after the screen is restored
+            state.error = exc
+        finally:
+            state.finish_stages()
+            state.finished = True
+
+    worker = threading.Thread(target=_run, name="pipeline", daemon=True)
+    worker.start()
+    return worker
+
+
+def _replay(state: RunState, *, everything: bool) -> None:
+    """Write captured output to the real terminal.
+
+    everything=True  — the command finished before the dashboard opened: print the
+                       whole record stream in order, as if it had never been captured.
+    everything=False — after the dashboard: print only what the command print()ed
+                       (its result). The log lines were already seen on screen and
+                       are in investment_bot.log."""
+    if not everything:
+        for line in state.stdout_lines:
+            print(line)
+        return
+    marks = {logging.WARNING: "▲ ", logging.ERROR: "✖ ", logging.CRITICAL: "✖ "}
+    for _seq, level, created, text, source in list(state.records):
+        if source == "stdout":
+            print(text)
+        elif source in ("", "stage"):
+            print(text)
+        else:
+            clock = time.strftime("%H:%M:%S", time.localtime(created))
+            print(f"{clock} {marks.get(level, '• ')}{text}  ‹{source}›")
+
+
+def run_with_dashboard(
+    fn: Callable[[], Any],
+    *,
+    title: str,
+    subtitle: str = "",
+    grace_s: float = 0.0,
+    replay_output: bool = False,
+) -> None:
+    """Run `fn()` under the dashboard when the terminal allows it, else just call it.
+
+    grace_s        — wait this long before opening the screen. A command that
+                     finishes inside the window never shows a dashboard; its output
+                     is printed normally. Keeps `list-presets` and `--help` instant.
+    replay_output  — after the dashboard closes, print what the command print()ed.
+                     For commands whose product IS their printed report (backtest,
+                     tune): a full-screen app would otherwise take it away on exit.
+    """
+    if not dashboard_enabled():
+        fn()
+        return
+
+    state = RunState()
+    root = logging.getLogger()
+    # Take every terminal-bound handler off the root logger for the duration; the
+    # file handler stays, so investment_bot.log is written exactly as before.
+    console_handlers = [h for h in root.handlers if not isinstance(h, logging.FileHandler)]
+    state_handler = _StateLogHandler(state)
+    for h in console_handlers:
+        root.removeHandler(h)
+    root.addHandler(state_handler)
+    progress.set_sink(state)
+    real_out, real_err = sys.stdout, sys.stderr
+    cap_out, cap_err = _StdCapture(state), _StdCapture(state, stderr=True)
+    sys.stdout, sys.stderr = cap_out, cap_err  # Textual layers its own capture on top
+
+    def _restore() -> None:
+        cap_out.close_out()
+        cap_err.close_out()
+        sys.stdout, sys.stderr = real_out, real_err
+        progress.set_sink(None)
+        root.removeHandler(state_handler)
+        for h in console_handlers:
+            root.addHandler(h)
+
+    worker = _start_worker(state, fn)
+    app = None
+    try:
+        deadline = time.monotonic() + max(grace_s, 0.0)
+        # A prompt cannot be answered without the screen, so it ends the grace early.
+        while time.monotonic() < deadline and worker.is_alive() and state.question is None:
+            worker.join(0.05)
+        if worker.is_alive():
+            app = _build_app(state, fn, title, subtitle)
+            app.worker = worker
+            app.run()
+    finally:
+        _restore()
+
+    if app is None:  # finished inside the grace window — behave like a plain command
+        _replay(state, everything=True)
+        if state.error is not None:
+            raise state.error
+        return
+
+    if getattr(app, "hard_exit", False):
+        _print_summary(state, title)
+        print("Force quit — the pipeline thread was abandoned mid-step.", flush=True)
+        os._exit(130)
+    if worker.is_alive():
+        # The app closed (crash or terminal loss) while the pipeline is still going.
+        # Never abandon a run: fall back to line output and let it finish.
+        print("Dashboard closed — the run continues in line mode.", flush=True)
+        worker.join()
+    if replay_output:
+        _replay(state, everything=False)
+    _print_summary(state, title)
+    if isinstance(state.error, KeyboardInterrupt):
+        print("Run aborted by user.", flush=True)
+        sys.exit(130)
+    if state.error is not None:
+        raise state.error

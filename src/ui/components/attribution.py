@@ -5,6 +5,7 @@ Two sub-sections:
   1. Parameter Stability Attribution — uses reporting/attribution.py (live)
   2. Factor Attribution — stub pending BacktestReport.trade_log instrumentation
 """
+
 from __future__ import annotations
 
 import pandas as pd
@@ -15,6 +16,7 @@ from ui.components.common import df_download, empty_state, section, warn_banner
 # ---------------------------------------------------------------------------
 # Parameter stability attribution
 # ---------------------------------------------------------------------------
+
 
 def _render_stability_attribution() -> None:
     st.subheader("Parameter Stability Attribution")
@@ -27,10 +29,12 @@ def _render_stability_attribution() -> None:
     try:
         import sys
         from pathlib import Path
+
         src = Path(__file__).resolve().parents[2]
         if str(src) not in sys.path:
             sys.path.insert(0, str(src))
         from ui.utils import DATA_DIR
+
         reports_dir = DATA_DIR.parent / "reports" / "stability"
     except Exception:
         pass
@@ -43,6 +47,7 @@ def _render_stability_attribution() -> None:
         return
 
     import json
+
     scan_files = sorted(reports_dir.glob("*.json"))
     if not scan_files:
         empty_state("No stability scan results", "Run `daily-investor stability-scan` first.")
@@ -59,7 +64,7 @@ def _render_stability_attribution() -> None:
         return
 
     window_results = data.get("window_results", [])
-    param_names    = data.get("param_names", [])
+    param_names = data.get("param_names", [])
 
     if not window_results or not param_names:
         st.warning("Scan file has no window_results or param_names.")
@@ -67,6 +72,7 @@ def _render_stability_attribution() -> None:
 
     try:
         from reporting.attribution import AttributionReporter
+
         reporter = AttributionReporter()
         stab_df = reporter.compute_stability(window_results, param_names)
         if stab_df.empty:
@@ -92,6 +98,7 @@ def _render_stability_attribution() -> None:
 # Factor attribution (stub)
 # ---------------------------------------------------------------------------
 
+
 def _render_factor_attribution() -> None:
     st.subheader("Factor Attribution")
     st.caption(
@@ -109,6 +116,7 @@ def _render_factor_attribution() -> None:
     # Show whatever we can from decision_outcomes
     try:
         from portfolio.outcome_tracker import load_outcomes
+
         df = load_outcomes()
     except Exception:
         df = pd.DataFrame()
@@ -117,7 +125,11 @@ def _render_factor_attribution() -> None:
         empty_state("No decision data", "Run the bot to start collecting decisions.")
         return
 
-    factor_cols = [c for c in ("value_score", "quality_score", "income_score", "momentum_score") if c in df.columns]
+    factor_cols = [
+        c
+        for c in ("value_score", "quality_score", "income_score", "momentum_score")
+        if c in df.columns
+    ]
     if not factor_cols:
         st.info("Factor score columns not found in decision data.")
         return
@@ -131,7 +143,11 @@ def _render_factor_attribution() -> None:
         return
 
     section("Factor Score vs 30d Forward Return", "Holdings only")
-    holdings = df[df["record_type"] == "holding"].dropna(subset=[outcome_col]) if "record_type" in df.columns else df.dropna(subset=[outcome_col])
+    holdings = (
+        df[df["record_type"] == "holding"].dropna(subset=[outcome_col])
+        if "record_type" in df.columns
+        else df.dropna(subset=[outcome_col])
+    )
 
     if holdings.empty:
         st.info("No resolved holding decisions yet.")
@@ -155,6 +171,7 @@ def _render_factor_attribution() -> None:
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     sub = st.tabs(["📊 Parameter Stability", "🎯 Factor Attribution"])

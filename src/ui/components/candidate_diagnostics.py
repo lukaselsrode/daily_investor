@@ -15,6 +15,7 @@ import streamlit as st
 def _load_agg() -> pd.DataFrame | None:
     try:
         from data.cache import read_data_as_pd
+
         df = read_data_as_pd("agg_data")
         if df is None or df.empty:
             return None
@@ -37,10 +38,10 @@ def _compute_pool(
 
     df = df.copy()
     df["_composite"] = (
-        norm[0] * df.get("value_score",    pd.Series(0.0, index=df.index)).fillna(0)
+        norm[0] * df.get("value_score", pd.Series(0.0, index=df.index)).fillna(0)
         + norm[1] * df.get("quality_score", pd.Series(0.0, index=df.index)).fillna(0)
-        + norm[2] * df.get("income_score",  pd.Series(0.0, index=df.index)).fillna(0)
-        + norm[3] * df.get("momentum_score",pd.Series(0.0, index=df.index)).fillna(0)
+        + norm[2] * df.get("income_score", pd.Series(0.0, index=df.index)).fillna(0)
+        + norm[3] * df.get("momentum_score", pd.Series(0.0, index=df.index)).fillna(0)
     )
 
     mode = cs["mode"]
@@ -62,7 +63,7 @@ def _compute_pool(
     # Income trap: income > 0 AND momentum < min_conditional_momentum_score → exclude
     min_cond_mom = cs.get("min_conditional_momentum_score", 0.00)
     has_income = df.get("income_score", 0.0) > 0
-    cond_weak  = df.get("momentum_score", 0.0) < min_cond_mom
+    cond_weak = df.get("momentum_score", 0.0) < min_cond_mom
     income_trap = has_income & cond_weak
     if not cs.get("allow_income_defensive_exception", False):
         mask = mask & ~income_trap
@@ -84,16 +85,22 @@ def _sensitivity_data(df: pd.DataFrame, sw: dict) -> pd.DataFrame:
     raw_sw = np.array([sw["value"], sw["quality"], sw["income"], sw["momentum"]])
     norm = raw_sw / max(raw_sw.sum(), 1e-9)
     composite = (
-        norm[0] * df.get("value_score",    pd.Series(0.0, index=df.index)).fillna(0)
+        norm[0] * df.get("value_score", pd.Series(0.0, index=df.index)).fillna(0)
         + norm[1] * df.get("quality_score", pd.Series(0.0, index=df.index)).fillna(0)
-        + norm[2] * df.get("income_score",  pd.Series(0.0, index=df.index)).fillna(0)
-        + norm[3] * df.get("momentum_score",pd.Series(0.0, index=df.index)).fillna(0)
+        + norm[2] * df.get("income_score", pd.Series(0.0, index=df.index)).fillna(0)
+        + norm[3] * df.get("momentum_score", pd.Series(0.0, index=df.index)).fillna(0)
     )
     rows = []
     for pct in np.arange(0.05, 0.51, 0.05):
         cutoff = float(composite.quantile(1.0 - pct))
         n = int((composite >= cutoff).sum())
-        rows.append({"top_percentile": round(float(pct), 2), "n_candidates": n, "score_cutoff": round(cutoff, 3)})
+        rows.append(
+            {
+                "top_percentile": round(float(pct), 2),
+                "n_candidates": n,
+                "score_cutoff": round(cutoff, 3),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -110,6 +117,7 @@ def render() -> None:
         return
 
     from util import CANDIDATE_SELECTION_PARAMS, SCORE_WEIGHTS
+
     cs = CANDIDATE_SELECTION_PARAMS.copy()
     sw = SCORE_WEIGHTS.copy()
 
@@ -126,9 +134,9 @@ def render() -> None:
 
     if len(selected):
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Avg quality",   f"{selected['quality_score'].mean():.3f}")
-        c2.metric("Avg momentum",  f"{selected['momentum_score'].mean():.3f}")
-        c3.metric("Avg income",    f"{selected['income_score'].mean():.3f}")
+        c1.metric("Avg quality", f"{selected['quality_score'].mean():.3f}")
+        c2.metric("Avg momentum", f"{selected['momentum_score'].mean():.3f}")
+        c3.metric("Avg income", f"{selected['income_score'].mean():.3f}")
         c4.metric("Avg composite", f"{selected['_composite'].mean():.3f}")
 
     # ── 2. Factor distributions ───────────────────────────────────────────
@@ -138,19 +146,24 @@ def render() -> None:
 
             factor_cols = ["quality_score", "momentum_score", "income_score", "_composite"]
             friendly = {
-                "quality_score": "Quality", "momentum_score": "Momentum",
-                "income_score": "Income", "_composite": "Composite",
+                "quality_score": "Quality",
+                "momentum_score": "Momentum",
+                "income_score": "Income",
+                "_composite": "Composite",
             }
-            sel_f = st.selectbox("Factor", factor_cols, format_func=lambda x: friendly.get(x, x),
-                                 key="cdiag_factor")
+            sel_f = st.selectbox(
+                "Factor", factor_cols, format_func=lambda x: friendly.get(x, x), key="cdiag_factor"
+            )
 
             sel_vals = selected[sel_f].dropna()
             all_vals = universe[sel_f].dropna()
 
-            comp_df = pd.concat([
-                pd.DataFrame({"score": all_vals, "group": "Universe"}),
-                pd.DataFrame({"score": sel_vals, "group": "Selected"}),
-            ])
+            comp_df = pd.concat(
+                [
+                    pd.DataFrame({"score": all_vals, "group": "Universe"}),
+                    pd.DataFrame({"score": sel_vals, "group": "Selected"}),
+                ]
+            )
             chart = (
                 alt.Chart(comp_df)
                 .mark_bar(opacity=0.6)
@@ -194,13 +207,19 @@ def render() -> None:
             show_cols = [c for c in show_cols if c in excluded.columns]
             st.dataframe(
                 excluded[show_cols].sort_values("income_score", ascending=False).head(15),
-                width="stretch", hide_index=True,
+                width="stretch",
+                hide_index=True,
             )
 
     # ── 4b. Peer-relative fallback-reason rollup ──────────────────────────
     _fb_cols = [
-        c for c in ("value_fallback_reason", "quality_fallback_reason",
-                    "momentum_fallback_reason", "income_fallback_reason")
+        c
+        for c in (
+            "value_fallback_reason",
+            "quality_fallback_reason",
+            "momentum_fallback_reason",
+            "income_fallback_reason",
+        )
         if c in result.columns
     ]
     if _fb_cols:
@@ -218,6 +237,7 @@ def render() -> None:
         sens = _sensitivity_data(df, sw)
         try:
             import altair as alt
+
             chart = (
                 alt.Chart(sens)
                 .mark_line(point=True)
@@ -259,15 +279,19 @@ def render() -> None:
         for label, mode_cs in modes.items():
             r = _compute_pool(df, sw, mode_cs)
             sel = r[r["_selected"]]
-            rows.append({
-                "Mode": label,
-                "Candidates": len(sel),
-                "Cutoff": round(float(r["_cutoff"].iloc[0]), 3),
-                "Avg Quality": round(float(sel["quality_score"].mean()), 3) if len(sel) else 0,
-                "Avg Momentum": round(float(sel["momentum_score"].mean()), 3) if len(sel) else 0,
-                "Avg Income": round(float(sel["income_score"].mean()), 3) if len(sel) else 0,
-                "Income>0 count": int((sel["income_score"] > 0).sum()) if len(sel) else 0,
-            })
+            rows.append(
+                {
+                    "Mode": label,
+                    "Candidates": len(sel),
+                    "Cutoff": round(float(r["_cutoff"].iloc[0]), 3),
+                    "Avg Quality": round(float(sel["quality_score"].mean()), 3) if len(sel) else 0,
+                    "Avg Momentum": round(float(sel["momentum_score"].mean()), 3)
+                    if len(sel)
+                    else 0,
+                    "Avg Income": round(float(sel["income_score"].mean()), 3) if len(sel) else 0,
+                    "Income>0 count": int((sel["income_score"] > 0).sum()) if len(sel) else 0,
+                }
+            )
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     # ── 7. Backtest comparison (slow, on demand) ──────────────────────────
@@ -278,7 +302,8 @@ def render() -> None:
         n_days_bt = st.number_input("Days", 60, 365, 180, step=30, key="cdiag_bt_days")
     with c2:
         bt_mode = st.selectbox(
-            "Mode", ["liquid_universe_full", "walk_forward_price_only_test"],
+            "Mode",
+            ["liquid_universe_full", "walk_forward_price_only_test"],
             key="cdiag_bt_mode",
         )
     if st.button("▶ Run A/B/C backtest comparison", key="cdiag_bt_run"):
@@ -286,6 +311,7 @@ def render() -> None:
             try:
                 from backtesting.simulator import compare_candidate_selection_modes
                 from ui.services.backtest_service import load_precomp
+
                 precomp = load_precomp(n_days_bt, mode=bt_mode)
                 cmp = compare_candidate_selection_modes(precomp)
                 st.session_state["cdiag_comparison"] = cmp
@@ -307,15 +333,17 @@ def render() -> None:
                 continue
             s = cmp[key]["sim"]
             p = cmp[key]["pool"]
-            rows_bt.append({
-                "Mode": name,
-                "Return": f"{s.total_return:+.2%}",
-                "Sharpe": f"{s.sharpe:+.3f}",
-                "Max DD": f"{s.max_drawdown:.2%}",
-                "Trades": s.trades_made,
-                "Candidates (day0)": p.n_candidates,
-                "Avg Momentum": f"{p.avg_momentum:+.2f}",
-                "Income trap excl.": p.n_income_trap_excluded,
-            })
+            rows_bt.append(
+                {
+                    "Mode": name,
+                    "Return": f"{s.total_return:+.2%}",
+                    "Sharpe": f"{s.sharpe:+.3f}",
+                    "Max DD": f"{s.max_drawdown:.2%}",
+                    "Trades": s.trades_made,
+                    "Candidates (day0)": p.n_candidates,
+                    "Avg Momentum": f"{p.avg_momentum:+.2f}",
+                    "Income trap excl.": p.n_income_trap_excluded,
+                }
+            )
         st.markdown(f"**Benchmark return:** {bench:+.2%}")
         st.dataframe(pd.DataFrame(rows_bt), width="stretch", hide_index=True)

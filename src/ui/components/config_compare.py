@@ -4,6 +4,7 @@ ui/components/config_compare.py — Side-by-side comparison of named config file
 Shows score weights, index_pct, candidate selection, exit/trim/harvest settings,
 and turnover penalty settings for each config. Highlights differences from current.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,16 +14,16 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-ROOT    = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[3]
 CFG_DIR = ROOT / "cfg"
 
 # Named configs to compare (file must exist; missing ones are skipped with a note)
 _NAMED_CONFIGS = [
-    ("Current (config.yaml)",        "config.yaml"),
-    ("Baseline snapshot",            "config_baseline_current.yaml"),
-    ("Research safe",                "config_research_safe.yaml"),
-    ("Momentum anchor",              "config_momentum_anchor.yaml"),
-    ("Quality anchor",               "config_quality_anchor.yaml"),
+    ("Current (config.yaml)", "config.yaml"),
+    ("Baseline snapshot", "config_baseline_current.yaml"),
+    ("Research safe", "config_research_safe.yaml"),
+    ("Momentum anchor", "config_momentum_anchor.yaml"),
+    ("Quality anchor", "config_quality_anchor.yaml"),
 ]
 
 
@@ -72,12 +73,13 @@ def _diff_marker(current_val: Any, other_val: Any) -> str:
 # Section extractors
 # ---------------------------------------------------------------------------
 
+
 def _score_weights(cfg: dict) -> dict:
     sw = cfg.get("score_weights", {})
     return {
-        "value":    float(sw.get("value",    0.05)),
-        "quality":  float(sw.get("quality",  0.45)),
-        "income":   float(sw.get("income",   0.20)),
+        "value": float(sw.get("value", 0.05)),
+        "quality": float(sw.get("quality", 0.45)),
+        "income": float(sw.get("income", 0.20)),
         "momentum": float(sw.get("momentum", 0.30)),
     }
 
@@ -85,8 +87,8 @@ def _score_weights(cfg: dict) -> dict:
 def _allocation(cfg: dict) -> dict:
     risk = cfg.get("risk", {})
     return {
-        "index_pct":      float(cfg.get("index_pct", 0.85)),
-        "min_index_pct":  float(risk.get("min_index_pct", 0.60)),
+        "index_pct": float(cfg.get("index_pct", 0.85)),
+        "min_index_pct": float(risk.get("min_index_pct", 0.60)),
         "min_candidate_allocation_pct": float(risk.get("min_candidate_allocation_pct", 0.25)),
         "max_order_pct_of_cash": float(risk.get("max_order_pct_of_cash", 0.50)),
         "max_buys_per_rebalance": int(risk.get("max_buys_per_rebalance", 4)),
@@ -96,15 +98,15 @@ def _allocation(cfg: dict) -> dict:
 def _candidate_selection(cfg: dict) -> dict:
     cs = cfg.get("candidate_selection", {})
     return {
-        "mode":                           cs.get("mode", "percentile"),
+        "mode": cs.get("mode", "percentile"),
         # Live entry gate (decoupled from metric_threshold, the exit anchor).
-        "entry_threshold_override":       float(cs.get("entry_threshold_override") or 0.0),
-        "top_percentile":                 float(cs.get("top_percentile", 0.15)),
-        "max_candidates":                 int(cs.get("max_candidates", 25)),
-        "use_absolute_score_floor":       bool(cs.get("use_absolute_score_floor", True)),
-        "absolute_score_floor":           float(cs.get("absolute_score_floor", 0.45)),
-        "min_quality_score":              float(cs.get("min_quality_score", 0.30)),
-        "min_momentum_score":             float(cs.get("min_momentum_score", -0.10)),
+        "entry_threshold_override": float(cs.get("entry_threshold_override") or 0.0),
+        "top_percentile": float(cs.get("top_percentile", 0.15)),
+        "max_candidates": int(cs.get("max_candidates", 25)),
+        "use_absolute_score_floor": bool(cs.get("use_absolute_score_floor", True)),
+        "absolute_score_floor": float(cs.get("absolute_score_floor", 0.45)),
+        "min_quality_score": float(cs.get("min_quality_score", 0.30)),
+        "min_momentum_score": float(cs.get("min_momentum_score", -0.10)),
         "min_conditional_momentum_score": float(cs.get("min_conditional_momentum_score", 0.00)),
         "allow_income_defensive_exception": bool(cs.get("allow_income_defensive_exception", False)),
     }
@@ -112,30 +114,30 @@ def _candidate_selection(cfg: dict) -> dict:
 
 def _exit_harvest(cfg: dict) -> dict:
     exit_d = cfg.get("exit_decision", {})
-    sell   = cfg.get("sell_rules", {})
-    hv     = cfg.get("harvest", {})
+    sell = cfg.get("sell_rules", {})
+    hv = cfg.get("harvest", {})
     return {
-        "trim_profit_threshold":    float(exit_d.get("trim_profit_threshold", 0.08)),
+        "trim_profit_threshold": float(exit_d.get("trim_profit_threshold", 0.08)),
         "harvest_profit_threshold": float(exit_d.get("harvest_profit_threshold", 0.15)),
         "take_profit_pct (backtest)": float(sell.get("take_profit_pct", 0.60)),
-        "trailing_stop_pct":        float(sell.get("trailing_stop_pct", -0.08)),
-        "stop_loss_pct":            float(sell.get("stop_loss_pct", -0.20)),
-        "sell_weak_value_below":    float(sell.get("sell_weak_value_below", 0.45)),
-        "profit_harvest_pct":       float(hv.get("profit_harvest_pct", 0.40)),
-        "hard_exit_score_below":    float(exit_d.get("hard_exit_score_below", 0.20)),
-        "review_score_below":       float(exit_d.get("review_score_below", 0.45)),
+        "trailing_stop_pct": float(sell.get("trailing_stop_pct", -0.08)),
+        "stop_loss_pct": float(sell.get("stop_loss_pct", -0.20)),
+        "sell_weak_value_below": float(sell.get("sell_weak_value_below", 0.45)),
+        "profit_harvest_pct": float(hv.get("profit_harvest_pct", 0.40)),
+        "hard_exit_score_below": float(exit_d.get("hard_exit_score_below", 0.20)),
+        "review_score_below": float(exit_d.get("review_score_below", 0.45)),
     }
 
 
 def _turnover_penalty(cfg: dict) -> dict:
     bt = cfg.get("backtest", {})
     return {
-        "turnover_penalty_enabled":      bool(bt.get("turnover_penalty_enabled", True)),
-        "turnover_penalty_trade_count":  int(bt.get("turnover_penalty_trade_count", 80)),
-        "turnover_penalty_weight":       float(bt.get("turnover_penalty_weight", 1.0)),
-        "max_trades_per_week":           int(bt.get("max_trades_per_week", 10)),
-        "cooldown_days_after_sell":      int(bt.get("cooldown_days_after_sell", 3)),
-        "cooldown_days_after_stopout":   int(bt.get("cooldown_days_after_stopout", 7)),
+        "turnover_penalty_enabled": bool(bt.get("turnover_penalty_enabled", True)),
+        "turnover_penalty_trade_count": int(bt.get("turnover_penalty_trade_count", 80)),
+        "turnover_penalty_weight": float(bt.get("turnover_penalty_weight", 1.0)),
+        "max_trades_per_week": int(bt.get("max_trades_per_week", 10)),
+        "cooldown_days_after_sell": int(bt.get("cooldown_days_after_sell", 3)),
+        "cooldown_days_after_stopout": int(bt.get("cooldown_days_after_stopout", 7)),
     }
 
 
@@ -151,6 +153,7 @@ def _frozen_params(cfg: dict) -> str:
 # ---------------------------------------------------------------------------
 # Comparison table builder
 # ---------------------------------------------------------------------------
+
 
 def _build_section_df(
     _section_name: str,
@@ -185,6 +188,7 @@ def _build_section_df(
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     st.subheader("Config Compare")
@@ -227,8 +231,15 @@ def render() -> None:
     # ── Allocation ────────────────────────────────────────────────────────
     st.subheader("Allocation & ETF/Stock Split")
     df = _build_section_df(
-        "alloc", visible, _allocation,
-        as_pct_keys={"index_pct", "min_index_pct", "min_candidate_allocation_pct", "max_order_pct_of_cash"},
+        "alloc",
+        visible,
+        _allocation,
+        as_pct_keys={
+            "index_pct",
+            "min_index_pct",
+            "min_candidate_allocation_pct",
+            "max_order_pct_of_cash",
+        },
     )
     st.dataframe(df, width="stretch")
 
@@ -240,20 +251,36 @@ def render() -> None:
     # ── Candidate selection ───────────────────────────────────────────────
     st.subheader("Candidate Selection")
     df = _build_section_df(
-        "cs", visible, _candidate_selection,
-        as_pct_keys={"top_percentile", "absolute_score_floor", "min_quality_score",
-                     "min_momentum_score", "min_conditional_momentum_score"},
+        "cs",
+        visible,
+        _candidate_selection,
+        as_pct_keys={
+            "top_percentile",
+            "absolute_score_floor",
+            "min_quality_score",
+            "min_momentum_score",
+            "min_conditional_momentum_score",
+        },
     )
     st.dataframe(df, width="stretch")
 
     # ── Exit / Trim / Harvest ─────────────────────────────────────────────
     st.subheader("Exit / Trim / Harvest Thresholds")
     df = _build_section_df(
-        "exit", visible, _exit_harvest,
-        as_pct_keys={"trim_profit_threshold", "harvest_profit_threshold",
-                     "take_profit_pct (backtest)", "trailing_stop_pct",
-                     "stop_loss_pct", "sell_weak_value_below", "profit_harvest_pct",
-                     "hard_exit_score_below", "review_score_below"},
+        "exit",
+        visible,
+        _exit_harvest,
+        as_pct_keys={
+            "trim_profit_threshold",
+            "harvest_profit_threshold",
+            "take_profit_pct (backtest)",
+            "trailing_stop_pct",
+            "stop_loss_pct",
+            "sell_weak_value_below",
+            "profit_harvest_pct",
+            "hard_exit_score_below",
+            "review_score_below",
+        },
     )
     st.dataframe(df, width="stretch")
 
@@ -299,7 +326,7 @@ def render() -> None:
             diffs.append(f"index_pct: {ci:.2f} → {oi:.2f}")
 
         # exit thresholds
-        eh_curr  = _exit_harvest(current_cfg)
+        eh_curr = _exit_harvest(current_cfg)
         eh_other = _exit_harvest(cfg)
         for k in ("trim_profit_threshold", "harvest_profit_threshold"):
             cv, ov = eh_curr.get(k, 0), eh_other.get(k, 0)
@@ -307,15 +334,19 @@ def render() -> None:
                 diffs.append(f"exit_decision.{k}: {float(cv):.0%} → {float(ov):.0%}")
 
         # candidate selection
-        cs_curr  = _candidate_selection(current_cfg)
+        cs_curr = _candidate_selection(current_cfg)
         cs_other = _candidate_selection(cfg)
-        for k in ("use_absolute_score_floor", "min_conditional_momentum_score", "allow_income_defensive_exception"):
+        for k in (
+            "use_absolute_score_floor",
+            "min_conditional_momentum_score",
+            "allow_income_defensive_exception",
+        ):
             cv, ov = cs_curr.get(k), cs_other.get(k)
             if cv != ov:
                 diffs.append(f"candidate_selection.{k}: {cv} → {ov}")
 
         # turnover
-        tp_curr  = _turnover_penalty(current_cfg)
+        tp_curr = _turnover_penalty(current_cfg)
         tp_other = _turnover_penalty(cfg)
         for k in ("turnover_penalty_trade_count", "turnover_penalty_weight"):
             cv, ov = tp_curr.get(k, 0), tp_other.get(k, 0)

@@ -10,6 +10,7 @@ presents two high-level selectors that expand into a concrete run matrix:
   expand_run_matrix(robustness, horizon) → list[dict]
   Each dict: {horizon_days, seed, n_windows, weight_samples}
 """
+
 from __future__ import annotations
 
 ROBUSTNESS_PROFILES: dict[str, dict] = {
@@ -40,24 +41,24 @@ ROBUSTNESS_PROFILES: dict[str, dict] = {
 }
 
 HORIZON_PROFILES: dict[str, list[int]] = {
-    "short":  [30, 60, 90],
+    "short": [30, 60, 90],
     "medium": [90, 120, 180],
-    "long":   [180, 252, 365],
-    "mixed":  [30, 60, 90, 120, 180, 365],
+    "long": [180, 252, 365],
+    "mixed": [30, 60, 90, 120, 180, 365],
 }
 
 _ROBUSTNESS_LABELS: dict[str, str] = {
-    "quick":      "Quick",
-    "standard":   "Standard",
-    "deep":       "Deep",
+    "quick": "Quick",
+    "standard": "Standard",
+    "deep": "Deep",
     "exhaustive": "Exhaustive",
 }
 
 _HORIZON_LABELS: dict[str, str] = {
-    "short":  "Short-term",
+    "short": "Short-term",
     "medium": "Medium-term",
-    "long":   "Long-term",
-    "mixed":  "Mixed",
+    "long": "Long-term",
+    "mixed": "Mixed",
 }
 
 
@@ -78,22 +79,22 @@ def expand_run_matrix(
     they take precedence over the profile defaults when provided.
     """
     if robustness not in ROBUSTNESS_PROFILES:
-        raise ValueError(f"Unknown robustness profile: {robustness!r}. "
-                         f"Valid: {list(ROBUSTNESS_PROFILES)}")
+        raise ValueError(
+            f"Unknown robustness profile: {robustness!r}. Valid: {list(ROBUSTNESS_PROFILES)}"
+        )
     if horizon not in HORIZON_PROFILES and custom_horizons is None:
-        raise ValueError(f"Unknown horizon profile: {horizon!r}. "
-                         f"Valid: {list(HORIZON_PROFILES)}")
+        raise ValueError(f"Unknown horizon profile: {horizon!r}. Valid: {list(HORIZON_PROFILES)}")
 
     rp = ROBUSTNESS_PROFILES[robustness]
     horizons = custom_horizons if custom_horizons is not None else HORIZON_PROFILES[horizon]
-    seeds    = custom_seeds    if custom_seeds    is not None else rp["seeds"]
+    seeds = custom_seeds if custom_seeds is not None else rp["seeds"]
     n_windows = windows_override if windows_override is not None else rp["windows_per_horizon"]
 
     return [
         {
-            "horizon_days":   h,
-            "seed":           s,
-            "n_windows":      n_windows,
+            "horizon_days": h,
+            "seed": s,
+            "n_windows": n_windows,
             "weight_samples": rp["weight_samples"],
         }
         for h in horizons
@@ -157,7 +158,8 @@ def effort_caption(
     """One-line description shown below the profile selectors."""
     try:
         matrix = expand_run_matrix(
-            robustness, horizon,
+            robustness,
+            horizon,
             custom_horizons=custom_horizons,
             custom_seeds=custom_seeds,
             windows_override=windows_override,
@@ -166,7 +168,7 @@ def effort_caption(
         return ""
     rp = ROBUSTNESS_PROFILES[robustness]
     n_cells = len(matrix)
-    n_sims  = total_simulations(matrix)
+    n_sims = total_simulations(matrix)
     n_seeds = len(set(c["seed"] for c in matrix))
     n_horizons = len(set(c["horizon_days"] for c in matrix))
     return (

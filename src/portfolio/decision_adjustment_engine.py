@@ -39,9 +39,11 @@ from pathlib import Path
 # IO helpers
 # ---------------------------------------------------------------------------
 
+
 def _data_dir() -> Path:
     try:
         from core.paths import DATA_DIR
+
         return DATA_DIR
     except Exception:
         return Path(__file__).parent.parent.parent / "data"
@@ -60,6 +62,7 @@ def _load_calibration_state() -> dict:
 def _dae_config() -> dict:
     try:
         from core.utils import load_config_raw
+
         raw = load_config_raw()
         return raw.get("decision_adjustment", {})
     except Exception:
@@ -69,6 +72,7 @@ def _dae_config() -> dict:
 def _exit_config() -> dict:
     try:
         from core.utils import load_config_raw
+
         raw = load_config_raw()
         return raw.get("exit_decision", {})
     except Exception:
@@ -79,6 +83,7 @@ def _exit_config() -> dict:
 # Dataclasses
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class DecisionInput:
     """
@@ -88,33 +93,33 @@ class DecisionInput:
 
     # ── Factor scores (alpha engine outputs — read-only) ─────────────────────
     composite_score: float | None = None
-    value_score: float | None     = None
-    quality_score: float | None   = None
-    momentum_score: float | None  = None
-    income_score: float | None    = None
+    value_score: float | None = None
+    quality_score: float | None = None
+    momentum_score: float | None = None
+    income_score: float | None = None
     percentile_rank: float | None = None
 
     # ── Raw action from classify_state / SellDecisionEngine ──────────────────
-    raw_action: str              = "HOLD"
-    raw_reason: str              = ""
-    exit_severity: str | None = None   # "hard" / "soft" / None
-    exit_type: str | None     = None   # "stop_loss" / "trailing_stop" / "soft_thesis" / etc.
+    raw_action: str = "HOLD"
+    raw_reason: str = ""
+    exit_severity: str | None = None  # "hard" / "soft" / None
+    exit_type: str | None = None  # "stop_loss" / "trailing_stop" / "soft_thesis" / etc.
 
     # ── Holding context ───────────────────────────────────────────────────────
-    pct_change: float | None  = None
-    holding_days: int | None  = None
+    pct_change: float | None = None
+    holding_days: int | None = None
 
     # ── Diagnostic features (from ExitAnalysis — observations, not alpha) ────
-    thesis_intact_score: float | None       = None
-    exit_confidence: str | None             = None
-    is_premature: bool                         = False
+    thesis_intact_score: float | None = None
+    exit_confidence: str | None = None
+    is_premature: bool = False
     confidence_collapse_weight: float | None = None
 
     # ── Score trajectory ──────────────────────────────────────────────────────
-    score_at_buy: float | None   = None
-    score_now: float | None      = None
+    score_at_buy: float | None = None
+    score_now: float | None = None
     rank_pct_at_buy: float | None = None
-    rank_pct_now: float | None    = None
+    rank_pct_now: float | None = None
 
 
 @dataclass
@@ -124,25 +129,27 @@ class DecisionOutput:
     `action` is the only thing that changes portfolio behavior.
     All other fields are observational — they never feed back into factor scores.
     """
-    action: str              # BUY / HOLD / WATCH / REVIEW / TRIM / HARVEST / EXIT
-    confidence: str          # HIGH / MEDIUM / LOW
+
+    action: str  # BUY / HOLD / WATCH / REVIEW / TRIM / HARVEST / EXIT
+    confidence: str  # HIGH / MEDIUM / LOW
     adjustment_applied: bool
     adjustment_reason: str
-    raw_sell_trigger: str            = ""      # original trigger before downgrades
-    is_hard_exit: bool               = False
-    is_review: bool                  = False
-    is_trim_harvest: bool            = False
-    premature_exit_probability: float          = 0.0
-    thesis_intact_score: float                 = 0.5
+    raw_sell_trigger: str = ""  # original trigger before downgrades
+    is_hard_exit: bool = False
+    is_review: bool = False
+    is_trim_harvest: bool = False
+    premature_exit_probability: float = 0.0
+    thesis_intact_score: float = 0.5
     signal_deterioration_velocity: float | None = None
-    rank_decay: float | None                    = None
-    badges: list[str]                = field(default_factory=list)
-    diagnostic_summary: str          = ""
+    rank_decay: float | None = None
+    badges: list[str] = field(default_factory=list)
+    diagnostic_summary: str = ""
 
 
 # ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
+
 
 class DecisionAdjustmentEngine:
     """
@@ -156,16 +163,20 @@ class DecisionAdjustmentEngine:
     """
 
     def __init__(self, calibration_overrides: dict | None = None) -> None:
-        self._cfg  = _dae_config()
+        self._cfg = _dae_config()
         self._ecfg = _exit_config()
-        self._cal  = calibration_overrides if calibration_overrides is not None else _load_calibration_state()
+        self._cal = (
+            calibration_overrides
+            if calibration_overrides is not None
+            else _load_calibration_state()
+        )
 
     # ── Public API ────────────────────────────────────────────────────────────
 
     def adjust(self, inp: DecisionInput) -> DecisionOutput:
-        tis  = inp.thesis_intact_score if inp.thesis_intact_score is not None else 0.5
-        pep  = self._premature_exit_probability(inp)
-        sdv  = self._signal_deterioration_velocity(inp)
+        tis = inp.thesis_intact_score if inp.thesis_intact_score is not None else 0.5
+        pep = self._premature_exit_probability(inp)
+        sdv = self._signal_deterioration_velocity(inp)
         rdec = self._rank_decay(inp)
 
         if inp.raw_action in ("HOLD", "BUY"):
@@ -199,7 +210,8 @@ class DecisionAdjustmentEngine:
                 adjustment_applied=False,
                 adjustment_reason=(
                     "Opportunity-cost cull — no progress; recycling capital"
-                    if _is_oc else "Hard mechanical stop — never moderated"
+                    if _is_oc
+                    else "Hard mechanical stop — never moderated"
                 ),
                 raw_sell_trigger=inp.raw_reason,
                 is_hard_exit=True,
@@ -209,7 +221,9 @@ class DecisionAdjustmentEngine:
                 rank_decay=rdec,
                 badges=["OPPORTUNITY COST"] if _is_oc else ["SAFE EXIT"],
                 diagnostic_summary=(
-                    f"Opportunity-cost: {inp.raw_reason}" if _is_oc else f"Hard stop: {inp.raw_reason}"
+                    f"Opportunity-cost: {inp.raw_reason}"
+                    if _is_oc
+                    else f"Hard stop: {inp.raw_reason}"
                 ),
             )
 
@@ -247,7 +261,9 @@ class DecisionAdjustmentEngine:
 
         # Is this a score-below-threshold (soft thesis) exit?
         is_score_exit = (
-            inp.exit_type in ("soft_thesis",)
+            # "thesis_exit" is what the live SellDecisionEngine emits; matching only
+            # "soft_thesis" sent every live weak-score exit down the legacy branch.
+            inp.exit_type in ("soft_thesis", "thesis_exit")
             or "score below" in inp.raw_reason.lower()
             or "score below exit threshold" in inp.raw_reason.lower()
         )
@@ -255,35 +271,36 @@ class DecisionAdjustmentEngine:
         if not enabled or not is_score_exit or not requires_confirmation:
             return self._legacy_soft_exit(inp, pep, tis, sdv, rdec)
 
-        pnl  = inp.pct_change      if inp.pct_change      is not None else 0.0
-        mom  = inp.momentum_score  if inp.momentum_score  is not None else 0.0
-        qual = inp.quality_score   if inp.quality_score   is not None else 0.0
-        snw  = inp.score_now       if inp.score_now       is not None else 0.3
+        pnl = inp.pct_change if inp.pct_change is not None else 0.0
+        mom = inp.momentum_score if inp.momentum_score is not None else 0.0
+        qual = inp.quality_score if inp.quality_score is not None else 0.0
+        snw = inp.score_now if inp.score_now is not None else 0.3
 
         # Thresholds from config (with calibration overrides)
-        pet  = float(self._cal.get("premature_exit_threshold",
-                     ec.get("premature_exit_threshold", 0.45)))
-        hard_score_floor = float(ec.get("hard_exit_score_below",  0.20))
-        tis_hard_floor   = float(ec.get("thesis_intact_hard_exit_below", 0.35))
-        harvest_pct      = float(ec.get("harvest_profit_threshold",  0.15))
-        trim_pct         = float(ec.get("trim_profit_threshold",     0.08))
-        pnl_floor        = float(ec.get("positive_pnl_review_floor",       0.00))
-        mom_floor        = float(ec.get("positive_momentum_review_floor",   0.10))
-        qual_floor       = float(ec.get("strong_quality_review_floor",      0.70))
-        tis_floor        = float(ec.get("thesis_intact_review_floor",       0.60))
+        pet = float(
+            self._cal.get("premature_exit_threshold", ec.get("premature_exit_threshold", 0.45))
+        )
+        hard_score_floor = float(ec.get("hard_exit_score_below", 0.20))
+        tis_hard_floor = float(ec.get("thesis_intact_hard_exit_below", 0.35))
+        harvest_pct = float(ec.get("harvest_profit_threshold", 0.15))
+        trim_pct = float(ec.get("trim_profit_threshold", 0.08))
+        pnl_floor = float(ec.get("positive_pnl_review_floor", 0.00))
+        mom_floor = float(ec.get("positive_momentum_review_floor", 0.10))
+        qual_floor = float(ec.get("strong_quality_review_floor", 0.70))
+        tis_floor = float(ec.get("thesis_intact_review_floor", 0.60))
 
         # ── Positive signal flags ─────────────────────────────────────────────
-        positive_pnl  = pnl >= pnl_floor   and ec.get("positive_pnl_exit_downgrade",        True)
-        positive_mom  = mom >= mom_floor   and ec.get("positive_momentum_exit_downgrade",    True)
-        strong_qual   = qual >= qual_floor  and ec.get("strong_quality_exit_downgrade",       True)
-        thesis_ok     = tis >= tis_floor
+        positive_pnl = pnl >= pnl_floor and ec.get("positive_pnl_exit_downgrade", True)
+        positive_mom = mom >= mom_floor and ec.get("positive_momentum_exit_downgrade", True)
+        strong_qual = qual >= qual_floor and ec.get("strong_quality_exit_downgrade", True)
+        thesis_ok = tis >= tis_floor
 
         # ── Hard collapse check ───────────────────────────────────────────────
         # Both momentum AND quality materially negative = confirmed breakdown
-        mom_bad  = mom  < -0.20
+        mom_bad = mom < -0.20
         qual_bad = qual < -0.20
         score_collapsed = snw < hard_score_floor
-        thesis_broken   = tis < tis_hard_floor
+        thesis_broken = tis < tis_hard_floor
         confirmed_breakdown = score_collapsed and thesis_broken and mom_bad and qual_bad
 
         if confirmed_breakdown:
@@ -346,7 +363,14 @@ class DecisionAdjustmentEngine:
                 )
 
         # ── REVIEW — any positive signal OR premature exit flag ───────────────
-        has_any_positive = positive_pnl or positive_mom or strong_qual or thesis_ok or inp.is_premature or pep >= pet
+        has_any_positive = (
+            positive_pnl
+            or positive_mom
+            or strong_qual
+            or thesis_ok
+            or inp.is_premature
+            or pep >= pet
+        )
 
         if has_any_positive:
             parts = []
@@ -444,10 +468,16 @@ class DecisionAdjustmentEngine:
         rdec: float | None,
     ) -> DecisionOutput:
         """Original premature-exit-based logic for non-score-threshold exits."""
-        pet = float(self._cal.get("premature_exit_threshold",
-                    self._ecfg.get("premature_exit_threshold", 0.45)))
-        rct = float(self._cal.get("review_confidence_threshold",
-                    self._cfg.get("review_confidence_threshold", 0.50)))
+        pet = float(
+            self._cal.get(
+                "premature_exit_threshold", self._ecfg.get("premature_exit_threshold", 0.45)
+            )
+        )
+        rct = float(
+            self._cal.get(
+                "review_confidence_threshold", self._cfg.get("review_confidence_threshold", 0.50)
+            )
+        )
 
         if inp.is_premature or pep >= pet:
             reason = (
@@ -513,7 +543,7 @@ class DecisionAdjustmentEngine:
     ) -> DecisionOutput:
         escalate = bool(self._cfg.get("escalate_watch_to_review", False))
         if escalate:
-            fast_decay    = sdv is not None and sdv < -0.005
+            fast_decay = sdv is not None and sdv < -0.005
             rank_collapse = rdec is not None and rdec > 0.30
             if fast_decay and rank_collapse:
                 return DecisionOutput(
@@ -605,20 +635,22 @@ class DecisionAdjustmentEngine:
 # Convenience builder
 # ---------------------------------------------------------------------------
 
+
 def build_decision_input(
     raw_action: str,
     raw_reason: str,
     holding: dict,
-    metrics,             # pd.Series or None
+    metrics,  # pd.Series or None
     buy_context: dict | None,
-    exit_analysis,       # ExitAnalysis or None
+    exit_analysis,  # ExitAnalysis or None
     exit_severity: str | None = None,
-    exit_type: str | None     = None,
+    exit_type: str | None = None,
 ) -> DecisionInput:
     """
     Build a DecisionInput from the objects already produced by position_rationale.py.
     One-way adapter — reads factor outputs, never writes back.
     """
+
     def _sf(v) -> float | None:
         try:
             f = float(v)
@@ -626,7 +658,7 @@ def build_decision_input(
         except (TypeError, ValueError):
             return None
 
-    pct_raw    = _sf(holding.get("percent_change"))
+    pct_raw = _sf(holding.get("percent_change"))
     pct_change = pct_raw / 100.0 if pct_raw is not None else None
     if pct_change is None:
         avg = _sf(holding.get("average_buy_price"))
@@ -635,6 +667,7 @@ def build_decision_input(
             pct_change = (cur / avg) - 1.0
 
     import datetime
+
     holding_days: int | None = None
     if buy_context:
         try:
@@ -643,23 +676,26 @@ def build_decision_input(
         except Exception:
             pass
 
-    cs  = _sf(metrics.get("composite_score") if metrics is not None else None) or \
-          _sf(metrics.get("value_metric")     if metrics is not None else None)
-    qs  = _sf(metrics.get("quality_score")   if metrics is not None else None)
-    ms  = _sf(metrics.get("momentum_score")  if metrics is not None else None)
-    vs  = _sf(metrics.get("value_score")     if metrics is not None else None)
-    ins = _sf(metrics.get("income_score")    if metrics is not None else None)
-    snw = _sf(metrics.get("value_metric")    if metrics is not None else None)
+    cs = _sf(metrics.get("composite_score") if metrics is not None else None) or _sf(
+        metrics.get("value_metric") if metrics is not None else None
+    )
+    qs = _sf(metrics.get("quality_score") if metrics is not None else None)
+    ms = _sf(metrics.get("momentum_score") if metrics is not None else None)
+    vs = _sf(metrics.get("value_score") if metrics is not None else None)
+    ins = _sf(metrics.get("income_score") if metrics is not None else None)
+    snw = _sf(metrics.get("value_metric") if metrics is not None else None)
 
-    thesis_intact_score = _sf(getattr(exit_analysis, "thesis_intact_score",  None))
-    exit_confidence     = getattr(exit_analysis, "confidence",   None)
-    is_premature        = bool(getattr(exit_analysis, "is_premature", False))
-    conf_collapse_w     = _sf(
-        getattr(exit_analysis, "reason_weights", {}).get("confidence_loss") if exit_analysis else None
+    thesis_intact_score = _sf(getattr(exit_analysis, "thesis_intact_score", None))
+    exit_confidence = getattr(exit_analysis, "confidence", None)
+    is_premature = bool(getattr(exit_analysis, "is_premature", False))
+    conf_collapse_w = _sf(
+        getattr(exit_analysis, "reason_weights", {}).get("confidence_loss")
+        if exit_analysis
+        else None
     )
 
-    score_at_buy = _sf(buy_context.get("composite_score_at_buy")    if buy_context else None)
-    rank_at_buy  = _sf(buy_context.get("universe_rank_pct_at_buy")  if buy_context else None)
+    score_at_buy = _sf(buy_context.get("composite_score_at_buy") if buy_context else None)
+    rank_at_buy = _sf(buy_context.get("universe_rank_pct_at_buy") if buy_context else None)
 
     return DecisionInput(
         composite_score=cs,
@@ -681,5 +717,5 @@ def build_decision_input(
         score_at_buy=score_at_buy,
         score_now=snw,
         rank_pct_at_buy=rank_at_buy,
-        rank_pct_now=None,   # populated by caller
+        rank_pct_now=None,  # populated by caller
     )

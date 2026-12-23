@@ -33,7 +33,6 @@ from .schema import (
     MomentumInputsPenaltiesConfig,
     MomentumInputsWeightsConfig,
     MomentumWarmupConfig,
-    OptionsSocialConfig,
     PeerBlendConfig,
     PeerStandardizationConfig,
     QualityChecklistConfig,
@@ -47,6 +46,7 @@ from .schema import (
     ScoringConfig,
     ScoringFactorsConfig,
     SellRulesConfig,
+    SocialNewsConfig,
     StabilityConfig,
     TuningConfig,
     ValuationGuardrailsConfig,
@@ -98,6 +98,7 @@ class ConfigManager:
     def _warn_deprecated(self) -> None:
         if "bear_market" in self._raw:
             import warnings
+
             warnings.warn(
                 "Config key 'bear_market' is deprecated — use 'regime' instead. "
                 "The bear_market section is ignored.",
@@ -110,17 +111,17 @@ class ConfigManager:
         """Emit warnings for any exit-threshold ordering violations at load time."""
         from .validation import warn_if_invalid
 
-        mt   = float(self._raw.get("metric_threshold", 0.75))
-        sw   = float(self._raw.get("sell_rules", {}).get("sell_weak_value_below", 0.45))
-        ed   = self._raw.get("exit_decision", {})
+        mt = float(self._raw.get("metric_threshold", 0.75))
+        sw = float(self._raw.get("sell_rules", {}).get("sell_weak_value_below", 0.45))
+        ed = self._raw.get("exit_decision", {})
         hard = float(ed.get("hard_exit_score_below", 0.20))
-        rev  = float(ed.get("review_score_below",    0.45))
+        rev = float(ed.get("review_score_below", 0.45))
 
         if "trim_score_below" in ed:
             trim = float(ed["trim_score_below"])
         else:
             delta = float(ed.get("trim_score_delta_threshold", -0.15))
-            trim  = mt * (1.0 + delta)
+            trim = mt * (1.0 + delta)
 
         warn_if_invalid(
             metric_threshold=mt,
@@ -224,7 +225,9 @@ class ConfigManager:
             minimum_hold_days=int(r.get("minimum_hold_days", 0)),
             allow_whole_share_fallback=bool(r.get("allow_whole_share_fallback", False)),
             max_whole_share_buys_per_run=int(r.get("max_whole_share_buys_per_run", 2)),
-            max_whole_share_allocation_multiplier=float(r.get("max_whole_share_allocation_multiplier", 1.25)),
+            max_whole_share_allocation_multiplier=float(
+                r.get("max_whole_share_allocation_multiplier", 1.25)
+            ),
             min_index_pct=float(r.get("min_index_pct", 0.60)),
         )
 
@@ -236,7 +239,9 @@ class ConfigManager:
             trailing_stop_pct=float(s.get("trailing_stop_pct", -0.08)),
             trailing_stop_arm_gain=float(s.get("trailing_stop_arm_gain", 0.0)),
             take_profit_pct=float(s.get("take_profit_pct", 0.60)),
-            take_profit_value_floor_multiplier=float(s.get("take_profit_value_floor_multiplier", 1.20)),
+            take_profit_value_floor_multiplier=float(
+                s.get("take_profit_value_floor_multiplier", 1.20)
+            ),
             sell_weak_value_below=float(s.get("sell_weak_value_below", 0.45)),
             sell_yield_trap=bool(s.get("sell_yield_trap", True)),
             sell_low_quality_below=float(s.get("sell_low_quality_below", -0.25)),
@@ -254,8 +259,9 @@ class ConfigManager:
         cfg = ScoreWeightsConfig(value=v, quality=q, income=i, momentum=m)
         if not cfg.is_valid:
             import warnings
+
             warnings.warn(
-                f"score_weights sum to {v+q+i+m:.3f} — should be 1.0",
+                f"score_weights sum to {v + q + i + m:.3f} — should be 1.0",
                 stacklevel=2,
             )
         return cfg
@@ -317,7 +323,9 @@ class ConfigManager:
                 penalties=MomentumInputsPenaltiesConfig(
                     falling_knife_3m_threshold=float(mi_p.get("falling_knife_3m_threshold", -0.15)),
                     falling_knife_penalty=float(mi_p.get("falling_knife_penalty", 0.25)),
-                    overextension_52w_threshold=float(mi_p.get("overextension_52w_threshold", 0.97)),
+                    overextension_52w_threshold=float(
+                        mi_p.get("overextension_52w_threshold", 0.97)
+                    ),
                     overextension_penalty=float(mi_p.get("overextension_penalty", 0.20)),
                     high_vol_annual_threshold=float(mi_p.get("high_vol_annual_threshold", 0.50)),
                     high_vol_penalty=float(mi_p.get("high_vol_penalty", 0.15)),
@@ -327,13 +335,21 @@ class ConfigManager:
                 winsorize_pct=float(mi.get("winsorize_pct", 0.05)),
             ),
             momentum_warmup=MomentumWarmupConfig(
-                position_bin_boundaries=tuple(mw.get("position_bin_boundaries", [0.15, 0.35, 0.75, 0.95])),
-                position_bin_scores=tuple(mw.get("position_bin_scores", [-0.35, -0.10, 0.55, 0.85, 0.45])),
+                position_bin_boundaries=tuple(
+                    mw.get("position_bin_boundaries", [0.15, 0.35, 0.75, 0.95])
+                ),
+                position_bin_scores=tuple(
+                    mw.get("position_bin_scores", [-0.35, -0.10, 0.55, 0.85, 0.45])
+                ),
                 return_1m_low_position_cutoff=float(mw.get("return_1m_low_position_cutoff", 0.40)),
                 return_1m_recovery_threshold=float(mw.get("return_1m_recovery_threshold", 0.05)),
-                return_1m_falling_knife_threshold=float(mw.get("return_1m_falling_knife_threshold", -0.10)),
+                return_1m_falling_knife_threshold=float(
+                    mw.get("return_1m_falling_knife_threshold", -0.10)
+                ),
                 return_1m_recovery_bonus=float(mw.get("return_1m_recovery_bonus", 0.15)),
-                return_1m_falling_knife_penalty=float(mw.get("return_1m_falling_knife_penalty", 0.20)),
+                return_1m_falling_knife_penalty=float(
+                    mw.get("return_1m_falling_knife_penalty", 0.20)
+                ),
             ),
             quality_checklist=QualityChecklistConfig(
                 income_score_cap=float(qc.get("income_score_cap", 1.5)),
@@ -349,7 +365,9 @@ class ConfigManager:
                 quality_weight_high_volume=float(qc.get("quality_weight_high_volume", 0.3)),
                 quality_weight_low_volume=float(qc.get("quality_weight_low_volume", -0.3)),
                 quality_weight_yield_trap=float(qc.get("quality_weight_yield_trap", -0.6)),
-                quality_weight_healthy_dividend=float(qc.get("quality_weight_healthy_dividend", 0.2)),
+                quality_weight_healthy_dividend=float(
+                    qc.get("quality_weight_healthy_dividend", 0.2)
+                ),
             ),
         )
 
@@ -373,16 +391,32 @@ class ConfigManager:
             vix_defensive_threshold=float(rg.get("vix_defensive_threshold", 30.0)),
             vix_neutral_threshold=float(rg.get("vix_neutral_threshold", 20.0)),
             defensive=RegimeDefensiveConfig(
-                index_pct_override=(float(d["index_pct_override"]) if d.get("index_pct_override") not in (None, "None", "") else None),
-                max_buys_override=(int(d["max_buys_override"]) if d.get("max_buys_override") not in (None, "None", "") else None),
+                index_pct_override=(
+                    float(d["index_pct_override"])
+                    if d.get("index_pct_override") not in (None, "None", "")
+                    else None
+                ),
+                max_buys_override=(
+                    int(d["max_buys_override"])
+                    if d.get("max_buys_override") not in (None, "None", "")
+                    else None
+                ),
                 stop_loss_tighten=float(d.get("stop_loss_tighten", 0.05)),
                 backtest_derisk_frac=float(d.get("backtest_derisk_frac", 0.0)),
                 backtest_derisk_switch_bps=float(d.get("backtest_derisk_switch_bps", 20.0)),
                 backtest_derisk_lag=int(d.get("backtest_derisk_lag", 0)),
             ),
             neutral=RegimeNeutralConfig(
-                index_pct_override=(float(n["index_pct_override"]) if n.get("index_pct_override") not in (None, "None", "") else None),
-                max_buys_override=(int(n["max_buys_override"]) if n.get("max_buys_override") not in (None, "None", "") else None),
+                index_pct_override=(
+                    float(n["index_pct_override"])
+                    if n.get("index_pct_override") not in (None, "None", "")
+                    else None
+                ),
+                max_buys_override=(
+                    int(n["max_buys_override"])
+                    if n.get("max_buys_override") not in (None, "None", "")
+                    else None
+                ),
             ),
         )
 
@@ -419,7 +453,7 @@ class ConfigManager:
         return BacktestConfig(
             default_mode=str(bt.get("default_mode", "liquid_universe_full")),
             universe_selection=str(bt.get("universe_selection", "liquid_sample")),
-            max_symbols=int(bt.get("max_symbols", 0)),   # 0 = full universe
+            max_symbols=int(bt.get("max_symbols", 0)),  # 0 = full universe
             min_volume=float(bt.get("min_volume", 500_000)),
             survivorship_free=bool(bt.get("survivorship_free", False)),
             point_in_time_fundamentals=bool(bt.get("point_in_time_fundamentals", True)),
@@ -473,33 +507,8 @@ class ConfigManager:
         )
 
     @cached_property
-    def options_social(self) -> OptionsSocialConfig:
-        os_cfg = self._raw.get("options_social", {}) or {}
-        _wd = os_cfg.get("weekday", None)
-        return OptionsSocialConfig(
-            enabled=bool(os_cfg.get("enabled", False)),
-            budget_dollars=float(os_cfg.get("budget_dollars", 50)),
-            weekday=(int(_wd) if _wd is not None else None),
-            sources=tuple(os_cfg.get("sources", ("reddit",))),
-            subreddit=str(os_cfg.get("subreddit", "wallstreetbets")),
-            reddit_limit=int(os_cfg.get("reddit_limit", 50)),
-            x_query=str(os_cfg.get(
-                "x_query", "($SPY OR $QQQ OR 0DTE OR ODTE) lang:en -is:retweet -crypto -gold -xauusd")),
-            x_limit=int(os_cfg.get("x_limit", 50)),
-            max_tickers=int(os_cfg.get("max_tickers", 10)),
-            min_mentions=int(os_cfg.get("min_mentions", 3)),
-            core_universe=tuple(os_cfg.get("core_universe", ("SPY", "QQQ"))),
-            freshness_mode=str(os_cfg.get("freshness_mode", "market_window")),
-            max_lookback_hours=float(os_cfg.get("max_lookback_hours", 96)),
-            market_open_et=str(os_cfg.get("market_open_et", "09:30")),
-            market_close_et=str(os_cfg.get("market_close_et", "16:00")),
-            include_paper_options=bool(os_cfg.get("include_paper_options", True)),
-            disable_social_news_enrichment=bool(
-                os_cfg.get("disable_social_news_enrichment", False)),
-            reddit_comments_enrich=bool(os_cfg.get("reddit_comments_enrich", False)),
-            reddit_comments_top_posts=int(os_cfg.get("reddit_comments_top_posts", 3)),
-            reddit_comments_per_post=int(os_cfg.get("reddit_comments_per_post", 5)),
-        )
+    def social_news(self) -> SocialNewsConfig:
+        return SocialNewsConfig.from_config(self._raw)
 
     @cached_property
     def stability(self) -> StabilityConfig:
@@ -523,9 +532,7 @@ class ConfigManager:
             min_snapshots_for_weight_recommendations=int(
                 rc.get("min_snapshots_for_weight_recommendations", 20)
             ),
-            min_snapshots_for_high_confidence=int(
-                rc.get("min_snapshots_for_high_confidence", 60)
-            ),
+            min_snapshots_for_high_confidence=int(rc.get("min_snapshots_for_high_confidence", 60)),
         )
 
     @cached_property
@@ -539,7 +546,9 @@ class ConfigManager:
                 harvest_profit_threshold=float(sub.get("harvest_profit_threshold", 0.30)),
                 trailing_stop_pct=float(sub.get("trailing_stop_pct", -0.08)),
                 minimum_hold_days=int(sub.get("minimum_hold_days", 10)),
-                thesis_exit_requires_confirmation=bool(sub.get("thesis_exit_requires_confirmation", False)),
+                thesis_exit_requires_confirmation=bool(
+                    sub.get("thesis_exit_requires_confirmation", False)
+                ),
                 allow_deeper_drawdown=bool(sub.get("allow_deeper_drawdown", False)),
             )
 

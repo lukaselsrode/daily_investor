@@ -26,38 +26,48 @@ import streamlit as st
 def _compute_ic_data(factors: tuple, horizons: tuple, ic_type: str) -> dict:
     from research.ic_engine import FactorResearchEngine
 
-    engine  = FactorResearchEngine(factors=list(factors), horizons=list(horizons))
-    ic_df   = engine.compute_multi_horizon_ic(ic_type=ic_type)
+    engine = FactorResearchEngine(factors=list(factors), horizons=list(horizons))
+    ic_df = engine.compute_multi_horizon_ic(ic_type=ic_type)
     summary = engine.compute_ic_summary(ic_df)
-    decay   = engine.compute_factor_decay(ic_type=ic_type)
+    decay = engine.compute_factor_decay(ic_type=ic_type)
     return {"ic_df": ic_df, "summary": summary, "decay": decay}
 
 
 @st.cache_data(ttl=600)
 def _compute_decile_spread(factor: str, horizon: int, n_deciles: int) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
-    return FactorResearchEngine().compute_decile_spread(factor, horizon_days=horizon, n_deciles=n_deciles)
+
+    return FactorResearchEngine().compute_decile_spread(
+        factor, horizon_days=horizon, n_deciles=n_deciles
+    )
 
 
 @st.cache_data(ttl=600)
 def _compute_rolling_icir(factor: str, horizon: int, window: int) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
+
     return FactorResearchEngine().compute_rolling_icir(factor, horizon_days=horizon, window=window)
 
 
 @st.cache_data(ttl=600)
 def _compute_cumulative_ic(factors: tuple, horizon: int, ic_type: str) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
+
     return FactorResearchEngine(factors=list(factors)).compute_cumulative_ic(
-        list(factors), horizon_days=horizon, ic_type=ic_type,
+        list(factors),
+        horizon_days=horizon,
+        ic_type=ic_type,
     )
 
 
 @st.cache_data(ttl=3600)
 def _compute_regime_ic(factors: tuple, horizon: int, ic_type: str) -> pd.DataFrame:
     from research.ic_engine import FactorResearchEngine
+
     return FactorResearchEngine(factors=list(factors)).compute_regime_conditioned_ic(
-        factors=list(factors), horizon_days=horizon, ic_type=ic_type,
+        factors=list(factors),
+        horizon_days=horizon,
+        ic_type=ic_type,
     )
 
 
@@ -66,25 +76,25 @@ def _compute_regime_ic(factors: tuple, horizon: int, ic_type: str) -> pd.DataFra
 # ---------------------------------------------------------------------------
 
 _FRIENDLY: dict[str, str] = {
-    "value_score":    "Value",
-    "quality_score":  "Quality",
-    "income_score":   "Income",
+    "value_score": "Value",
+    "quality_score": "Quality",
+    "income_score": "Income",
     "momentum_score": "Momentum",
-    "value_metric":   "Composite",
+    "value_metric": "Composite",
 }
 
 _FACTOR_TO_CONFIG: dict[str, str] = {
-    "value_score":    "value",
-    "quality_score":  "quality",
-    "income_score":   "income",
+    "value_score": "value",
+    "quality_score": "quality",
+    "income_score": "income",
     "momentum_score": "momentum",
 }
 
-_CONF_ICON  = {"HIGH": "🟢", "MEDIUM": "🟡", "LOW": "🔴"}
-_QUAL_ICON  = {"Strong": "🟢", "Moderate": "🟡", "Weak": "🔴"}
+_CONF_ICON = {"HIGH": "🟢", "MEDIUM": "🟡", "LOW": "🔴"}
+_QUAL_ICON = {"Strong": "🟢", "Moderate": "🟡", "Weak": "🔴"}
 
-_REGIME_ORDER  = ["bull", "sideways", "bear", "high_vol"]
-_REGIME_LABEL  = {"bull": "Bull", "sideways": "Sideways", "bear": "Bear", "high_vol": "High Vol"}
+_REGIME_ORDER = ["bull", "sideways", "bear", "high_vol"]
+_REGIME_LABEL = {"bull": "Bull", "sideways": "Sideways", "bear": "Bear", "high_vol": "High Vol"}
 
 
 # ---------------------------------------------------------------------------
@@ -96,15 +106,16 @@ def _research_cfg() -> dict:
     """Load research thresholds from config, with safe fallbacks."""
     try:
         from config.manager import ConfigManager
+
         rc = ConfigManager.get().research
         return {
             "min_snapshots_for_weight_recommendations": rc.min_snapshots_for_weight_recommendations,
-            "min_snapshots_for_high_confidence":        rc.min_snapshots_for_high_confidence,
+            "min_snapshots_for_high_confidence": rc.min_snapshots_for_high_confidence,
         }
     except Exception:
         return {
             "min_snapshots_for_weight_recommendations": 20,
-            "min_snapshots_for_high_confidence":        60,
+            "min_snapshots_for_high_confidence": 60,
         }
 
 
@@ -115,17 +126,14 @@ def _synthesize_conclusions(summary: pd.DataFrame, n_dates: int) -> dict:
 
     rcfg = _research_cfg()
     min_snap_weights = rcfg["min_snapshots_for_weight_recommendations"]
-    min_snap_high    = rcfg["min_snapshots_for_high_confidence"]
+    min_snap_high = rcfg["min_snapshots_for_high_confidence"]
 
     # Per-factor aggregates across all horizons
-    bf = (
-        summary.groupby("factor")
-        .agg(
-            mean_ic=("mean_ic", "mean"),
-            mean_icir=("icir", "mean"),
-            mean_abs_tstat=("t_stat", lambda x: x.abs().mean()),
-            n_periods=("n_periods", "mean"),
-        )
+    bf = summary.groupby("factor").agg(
+        mean_ic=("mean_ic", "mean"),
+        mean_icir=("icir", "mean"),
+        mean_abs_tstat=("t_stat", lambda x: x.abs().mean()),
+        n_periods=("n_periods", "mean"),
     )
 
     # Short-horizon IC (≤ 20 days) — most actionable signal
@@ -134,23 +142,23 @@ def _synthesize_conclusions(summary: pd.DataFrame, n_dates: int) -> dict:
         short_df = summary
     short_ic = short_df.groupby("factor")["mean_ic"].mean()
 
-    strongest_key   = short_ic.idxmax()       if not short_ic.empty else None
+    strongest_key = short_ic.idxmax() if not short_ic.empty else None
     most_stable_key = bf["mean_icir"].idxmax() if not bf.empty else None
-    weakest_key     = bf["mean_ic"].idxmin()   if not bf.empty else None
+    weakest_key = bf["mean_ic"].idxmin() if not bf.empty else None
 
     # Regime-sensitive = biggest short→long IC decay (works only in certain conditions)
     regime_sens_key = None
     long_df = summary[summary["horizon_days"] >= 60]
     if not long_df.empty:
         long_ic = long_df.groupby("factor")["mean_ic"].mean()
-        common  = short_ic.index.intersection(long_ic.index)
+        common = short_ic.index.intersection(long_ic.index)
         if len(common):
             regime_sens_key = (short_ic[common] - long_ic[common]).abs().idxmax()
 
     # Forward predictive breadth: factors with |mean_ic| > 0.05 AND |t_stat| > 1.65
-    useful   = (bf["mean_ic"].abs() > 0.05) & (bf["mean_abs_tstat"] > 1.65)
+    useful = (bf["mean_ic"].abs() > 0.05) & (bf["mean_abs_tstat"] > 1.65)
     n_useful = int(useful.sum())
-    n_total  = len(bf)
+    n_total = len(bf)
 
     # Validation confidence — thresholds from config
     avg_tstat = float(bf["mean_abs_tstat"].mean())
@@ -186,15 +194,15 @@ def _synthesize_conclusions(summary: pd.DataFrame, n_dates: int) -> dict:
 
     return {
         "insufficient_data": False,
-        "strongest":         strongest_key,
-        "most_stable":       most_stable_key,
-        "weakest":           weakest_key,
-        "regime_sensitive":  regime_sens_key,
-        "composite":         composite,
-        "confidence":        confidence,
-        "n_useful":          n_useful,
-        "n_total":           n_total,
-        "concern":           concern,
+        "strongest": strongest_key,
+        "most_stable": most_stable_key,
+        "weakest": weakest_key,
+        "regime_sensitive": regime_sens_key,
+        "composite": composite,
+        "confidence": confidence,
+        "n_useful": n_useful,
+        "n_total": n_total,
+        "concern": concern,
     }
 
 
@@ -210,13 +218,17 @@ def _synthesize_weights(summary: pd.DataFrame) -> dict:
     if med.empty:
         med = summary
 
-    by_factor = med.groupby("factor").agg(
-        mean_ic=("mean_ic", "mean"),
-        icir=("icir", "mean"),
-    ).reset_index()
+    by_factor = (
+        med.groupby("factor")
+        .agg(
+            mean_ic=("mean_ic", "mean"),
+            icir=("icir", "mean"),
+        )
+        .reset_index()
+    )
 
-    scores:  dict[str, float] = {}
-    reasons: dict[str, str]   = {}
+    scores: dict[str, float] = {}
+    reasons: dict[str, str] = {}
     core = ["value", "quality", "income", "momentum"]
 
     for _, row in by_factor.iterrows():
@@ -224,8 +236,8 @@ def _synthesize_weights(summary: pd.DataFrame) -> dict:
         if cfg_key is None:
             continue
         mean_ic = float(row["mean_ic"])
-        icir    = float(row["icir"])
-        score   = max(0.0, mean_ic) * (1.0 + max(0.0, icir - 0.3) * 0.5)
+        icir = float(row["icir"])
+        score = max(0.0, mean_ic) * (1.0 + max(0.0, icir - 0.3) * 0.5)
         scores[cfg_key] = score
 
         if mean_ic < -0.02:
@@ -240,7 +252,7 @@ def _synthesize_weights(summary: pd.DataFrame) -> dict:
     # Floor missing factors
     for k in core:
         if k not in scores:
-            scores[k]  = 0.01
+            scores[k] = 0.01
             reasons[k] = "No IC data available — assigned minimum floor"
 
     total = sum(scores.values())
@@ -281,17 +293,20 @@ def _render_research_summary(conc: dict, n_dates: int) -> None:
             return
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Strongest factor",        fn.get(conc["strongest"],        conc["strongest"]        or "—"))
-        c2.metric("Most stable factor",      fn.get(conc["most_stable"],      conc["most_stable"]      or "—"))
-        c3.metric("Weakest factor",          fn.get(conc["weakest"],          conc["weakest"]          or "—"))
-        c4.metric("Regime-sensitive factor", fn.get(conc["regime_sensitive"], conc["regime_sensitive"] or "—"))
+        c1.metric("Strongest factor", fn.get(conc["strongest"], conc["strongest"] or "—"))
+        c2.metric("Most stable factor", fn.get(conc["most_stable"], conc["most_stable"] or "—"))
+        c3.metric("Weakest factor", fn.get(conc["weakest"], conc["weakest"] or "—"))
+        c4.metric(
+            "Regime-sensitive factor",
+            fn.get(conc["regime_sensitive"], conc["regime_sensitive"] or "—"),
+        )
 
         r1, r2, r3 = st.columns(3)
-        q_icon  = _QUAL_ICON.get(conc["composite"], "⚪")
+        q_icon = _QUAL_ICON.get(conc["composite"], "⚪")
         cf_icon = _CONF_ICON.get(conc["confidence"], "⚪")
-        r1.metric("Composite quality",     f"{q_icon} {conc['composite']}")
+        r1.metric("Composite quality", f"{q_icon} {conc['composite']}")
         r2.metric("Validation confidence", f"{cf_icon} {conc['confidence']}")
-        r3.metric("Predictive breadth",    f"{conc['n_useful']} / {conc['n_total']} factors")
+        r3.metric("Predictive breadth", f"{conc['n_useful']} / {conc['n_total']} factors")
 
         if conc["concern"]:
             st.warning(f"⚠️  **Most concerning issue:** {conc['concern']}")
@@ -336,7 +351,9 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
     for col in pivot.columns:
         for idx in pivot.index:
             ic_val = pivot.loc[idx, col]
-            n_val  = int(counts.loc[idx, col]) if (idx in counts.index and col in counts.columns) else 0
+            n_val = (
+                int(counts.loc[idx, col]) if (idx in counts.index and col in counts.columns) else 0
+            )
             if pd.isna(ic_val):
                 annot.loc[idx, col] = "—"
             else:
@@ -344,19 +361,21 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
 
     # Plotly heatmap
     z_vals = pivot.values.tolist()
-    fig_heat = go.Figure(go.Heatmap(
-        z=z_vals,
-        x=list(pivot.columns),
-        y=list(pivot.index),
-        text=[[annot.loc[r, c] for c in pivot.columns] for r in pivot.index],
-        texttemplate="%{text}",
-        textfont=dict(size=12),
-        colorscale="RdYlGn",
-        zmid=0,
-        zmin=-0.20,
-        zmax=0.20,
-        colorbar=dict(title="Mean IC", tickformat=".2f"),
-    ))
+    fig_heat = go.Figure(
+        go.Heatmap(
+            z=z_vals,
+            x=list(pivot.columns),
+            y=list(pivot.index),
+            text=[[annot.loc[r, c] for c in pivot.columns] for r in pivot.index],
+            texttemplate="%{text}",
+            textfont=dict(size=12),
+            colorscale="RdYlGn",
+            zmid=0,
+            zmin=-0.20,
+            zmax=0.20,
+            colorbar=dict(title="Mean IC", tickformat=".2f"),
+        )
+    )
     fig_heat.update_layout(
         height=max(220, len(pivot) * 70 + 60),
         margin=dict(t=10, b=10, l=0, r=0),
@@ -371,9 +390,9 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
             row = pivot.loc[factor_label].dropna()
             if len(row) < 2:
                 continue
-            best_regime  = row.idxmax()
+            best_regime = row.idxmax()
             worst_regime = row.idxmin()
-            spread       = float(row.max() - row.min())
+            spread = float(row.max() - row.min())
             if spread > 0.10:
                 insights.append(
                     f"**{factor_label}** is highly regime-sensitive "
@@ -402,9 +421,7 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
     factor_rows = regime_df[regime_df["factor"] == drill_factor].copy()
 
     if not factor_rows.empty:
-        factor_rows["regime_label"] = factor_rows["regime"].map(
-            lambda r: _REGIME_LABEL.get(r, r)
-        )
+        factor_rows["regime_label"] = factor_rows["regime"].map(lambda r: _REGIME_LABEL.get(r, r))
         factor_rows = factor_rows.sort_values(
             "regime", key=lambda s: s.map({r: i for i, r in enumerate(_REGIME_ORDER)})
         )
@@ -413,22 +430,30 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
             "#4CAF50" if ic > 0.05 else "#F44336" if ic < -0.02 else "#9E9E9E"
             for ic in factor_rows["mean_ic"]
         ]
-        fig_bar = go.Figure(go.Bar(
-            x=factor_rows["regime_label"],
-            y=factor_rows["mean_ic"],
-            marker_color=bar_colors,
-            text=[f"{v:+.3f}<br>(n={n})" for v, n in zip(factor_rows["mean_ic"], factor_rows["n_periods"])],
-            textposition="outside",
-        ))
-        fig_bar.add_hline(y=0.05,  line_dash="dash", line_color="green", line_width=1)
-        fig_bar.add_hline(y=0,     line_dash="solid", line_color="gray",  line_width=0.5)
-        fig_bar.add_hline(y=-0.05, line_dash="dash", line_color="red",   line_width=1)
+        fig_bar = go.Figure(
+            go.Bar(
+                x=factor_rows["regime_label"],
+                y=factor_rows["mean_ic"],
+                marker_color=bar_colors,
+                text=[
+                    f"{v:+.3f}<br>(n={n})"
+                    for v, n in zip(factor_rows["mean_ic"], factor_rows["n_periods"])
+                ],
+                textposition="outside",
+            )
+        )
+        fig_bar.add_hline(y=0.05, line_dash="dash", line_color="green", line_width=1)
+        fig_bar.add_hline(y=0, line_dash="solid", line_color="gray", line_width=0.5)
+        fig_bar.add_hline(y=-0.05, line_dash="dash", line_color="red", line_width=1)
         fig_bar.update_layout(
             yaxis_title="Mean IC",
-            yaxis=dict(tickformat=".3f", range=[
-                min(-0.12, float(factor_rows["mean_ic"].min()) * 1.4),
-                max(0.12,  float(factor_rows["mean_ic"].max()) * 1.4),
-            ]),
+            yaxis=dict(
+                tickformat=".3f",
+                range=[
+                    min(-0.12, float(factor_rows["mean_ic"].min()) * 1.4),
+                    max(0.12, float(factor_rows["mean_ic"].max()) * 1.4),
+                ],
+            ),
             height=300,
             margin=dict(t=10, b=10),
             title_text=f"{_FRIENDLY.get(drill_factor, drill_factor)} — IC by Regime",
@@ -436,7 +461,9 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
         st.plotly_chart(fig_bar, width="stretch")
 
         # ICIR table for this factor
-        disp = factor_rows[["regime_label", "mean_ic", "icir", "hit_rate", "t_stat", "n_periods"]].copy()
+        disp = factor_rows[
+            ["regime_label", "mean_ic", "icir", "hit_rate", "t_stat", "n_periods"]
+        ].copy()
         disp.columns = ["Regime", "Mean IC", "ICIR", "Hit Rate", "t-stat", "N"]
         disp = disp.set_index("Regime")
 
@@ -450,8 +477,9 @@ def _render_regime_ic(regime_df: pd.DataFrame, sel_factors: list[str]) -> None:
             return "color: #888888"
 
         st.dataframe(
-            disp.style.format("{:.3f}", subset=["Mean IC", "ICIR", "Hit Rate", "t-stat"])
-            .map(_regime_ic_color, subset=["Mean IC"]),
+            disp.style.format("{:.3f}", subset=["Mean IC", "ICIR", "Hit Rate", "t-stat"]).map(
+                _regime_ic_color, subset=["Mean IC"]
+            ),
             width="stretch",
         )
     else:
@@ -462,13 +490,13 @@ def _render_weight_recommendations(recs: dict, n_dates: int = 0) -> None:
     """Render the Factor Weight Recommendation card."""
     from util import SCORE_WEIGHTS
 
-    rcfg     = _research_cfg()
+    rcfg = _research_cfg()
     min_snap = rcfg["min_snapshots_for_weight_recommendations"]
 
-    weights  = recs["weights"]
-    reasons  = recs["reasons"]
+    weights = recs["weights"]
+    reasons = recs["reasons"]
     friendly = {"value": "Value", "quality": "Quality", "income": "Income", "momentum": "Momentum"}
-    max_w    = max(weights.values()) if weights else 1.0
+    max_w = max(weights.values()) if weights else 1.0
 
     with st.container(border=True):
         st.markdown("#### FACTOR WEIGHT RECOMMENDATIONS")
@@ -485,22 +513,26 @@ def _render_weight_recommendations(recs: dict, n_dates: int = 0) -> None:
 
         # Horizontal bar chart
         bar_colors = [
-            "#4CAF50" if weights[k] >= 0.30 else
-            "#FF9800" if weights[k] >= 0.10 else
-            "#9E9E9E"
+            "#4CAF50" if weights[k] >= 0.30 else "#FF9800" if weights[k] >= 0.10 else "#9E9E9E"
             for k in weights
         ]
-        fig = go.Figure(go.Bar(
-            x=[weights[k] for k in weights],
-            y=[friendly.get(k, k) for k in weights],
-            orientation="h",
-            marker_color=bar_colors,
-            text=[f"{weights[k]:.1%}" for k in weights],
-            textposition="outside",
-        ))
+        fig = go.Figure(
+            go.Bar(
+                x=[weights[k] for k in weights],
+                y=[friendly.get(k, k) for k in weights],
+                orientation="h",
+                marker_color=bar_colors,
+                text=[f"{weights[k]:.1%}" for k in weights],
+                textposition="outside",
+            )
+        )
         fig.add_vline(
-            x=0.25, line_dash="dot", line_color="#888", line_width=1,
-            annotation_text="Equal weight", annotation_position="top right",
+            x=0.25,
+            line_dash="dot",
+            line_color="#888",
+            line_width=1,
+            annotation_text="Equal weight",
+            annotation_position="top right",
         )
         fig.update_layout(
             xaxis=dict(tickformat=".0%", range=[0, max_w * 1.40]),
@@ -529,9 +561,7 @@ def _render_weight_recommendations(recs: dict, n_dates: int = 0) -> None:
 
         # YAML copy block
         with st.expander("Config YAML snippet"):
-            yaml_body = "score_weights:\n" + "".join(
-                f"  {k}: {weights[k]:.3f}\n" for k in weights
-            )
+            yaml_body = "score_weights:\n" + "".join(f"  {k}: {weights[k]:.3f}\n" for k in weights)
             st.code(yaml_body, language="yaml")
 
 
@@ -545,13 +575,14 @@ def render() -> None:
     st.caption("Multi-horizon IC, factor decay, and monotonicity diagnostics.")
 
     # ── Controls ─────────────────────────────────────────────────────────────
-    all_factors  = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
+    all_factors = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
     all_horizons = [5, 20, 60, 120, 252]
 
     c1, c2, c3 = st.columns([2, 2, 1])
     with c1:
         sel_factors = st.multiselect(
-            "Factors", all_factors,
+            "Factors",
+            all_factors,
             default=all_factors,
             format_func=lambda x: _FRIENDLY.get(x, x),
             key="fl_factors",
@@ -570,17 +601,15 @@ def render() -> None:
     # ── Load data ─────────────────────────────────────────────────────────────
     with st.spinner("Computing multi-horizon IC…"):
         try:
-            data = _compute_ic_data(
-                tuple(sel_factors), tuple(sorted(sel_horizons)), ic_type
-            )
+            data = _compute_ic_data(tuple(sel_factors), tuple(sorted(sel_horizons)), ic_type)
         except Exception as exc:
             st.error(f"IC computation failed: {exc}")
             st.exception(exc)
             return
 
-    ic_df   = data["ic_df"]
+    ic_df = data["ic_df"]
     summary = data["summary"]
-    decay   = data["decay"]
+    decay = data["decay"]
 
     if ic_df.empty:
         st.warning(
@@ -589,7 +618,7 @@ def render() -> None:
         )
         return
 
-    n_dates  = int(ic_df["date"].nunique())
+    n_dates = int(ic_df["date"].nunique())
     n_stocks = int(ic_df["n_stocks"].median())
 
     # ── Research Summary card ─────────────────────────────────────────────────
@@ -606,7 +635,9 @@ def render() -> None:
 
     # ── Regime-conditioned IC ─────────────────────────────────────────────────
     regime_horizon = st.selectbox(
-        "Horizon for regime IC", sorted(sel_horizons), key="fl_regime_horizon",
+        "Horizon for regime IC",
+        sorted(sel_horizons),
+        key="fl_regime_horizon",
         help="Which forward-return horizon to use when computing IC per regime.",
     )
     with st.spinner("Fetching regime history and computing regime-conditioned IC…"):
@@ -626,9 +657,9 @@ def render() -> None:
 
     # ── Snapshot overview metrics ─────────────────────────────────────────────
     m1, m2, m3 = st.columns(3)
-    m1.metric("Snapshot dates used",       n_dates)
-    m2.metric("Median universe size",      n_stocks)
-    m3.metric("Factor × horizon pairs",    len(summary) if not summary.empty else 0)
+    m1.metric("Snapshot dates used", n_dates)
+    m2.metric("Median universe size", n_stocks)
+    m3.metric("Factor × horizon pairs", len(summary) if not summary.empty else 0)
 
     st.divider()
 
@@ -638,8 +669,8 @@ def render() -> None:
     if not summary.empty:
         disp = summary.copy()
         disp["factor"] = disp["factor"].map(lambda x: _FRIENDLY.get(x, x))
-        disp.columns   = [c.replace("_", " ").title() for c in disp.columns]
-        num_cols       = disp.select_dtypes("number").columns.tolist()
+        disp.columns = [c.replace("_", " ").title() for c in disp.columns]
+        num_cols = disp.select_dtypes("number").columns.tolist()
 
         def _color_ic(val: object):
             if not isinstance(val, float):
@@ -650,7 +681,7 @@ def render() -> None:
                 return "color: #cc0000; font-weight: bold"
             return "color: #888888"
 
-        styled   = disp.style.format({c: "{:.4f}" for c in num_cols})
+        styled = disp.style.format({c: "{:.4f}" for c in num_cols})
         mean_col = next((c for c in disp.columns if "Mean" in c and "Ic" in c), None)
         if mean_col:
             styled = styled.map(_color_ic, subset=[mean_col])
@@ -669,16 +700,22 @@ def render() -> None:
         fig_decay = go.Figure()
         for factor in decay["factor"].unique():
             grp = decay[decay["factor"] == factor].sort_values("horizon_days")
-            fig_decay.add_trace(go.Scatter(
-                x=grp["horizon_days"],
-                y=grp["mean_ic"],
-                mode="lines+markers",
-                name=_FRIENDLY.get(factor, factor),
-                marker=dict(size=7),
-            ))
-        fig_decay.add_hline(y=0.05,  line_dash="dash", line_color="green", line_width=1, annotation_text="IC = 0.05")
-        fig_decay.add_hline(y=-0.05, line_dash="dash", line_color="red",   line_width=1, annotation_text="IC = −0.05")
-        fig_decay.add_hline(y=0,     line_dash="solid", line_color="gray",  line_width=0.5)
+            fig_decay.add_trace(
+                go.Scatter(
+                    x=grp["horizon_days"],
+                    y=grp["mean_ic"],
+                    mode="lines+markers",
+                    name=_FRIENDLY.get(factor, factor),
+                    marker=dict(size=7),
+                )
+            )
+        fig_decay.add_hline(
+            y=0.05, line_dash="dash", line_color="green", line_width=1, annotation_text="IC = 0.05"
+        )
+        fig_decay.add_hline(
+            y=-0.05, line_dash="dash", line_color="red", line_width=1, annotation_text="IC = −0.05"
+        )
+        fig_decay.add_hline(y=0, line_dash="solid", line_color="gray", line_width=0.5)
         fig_decay.update_layout(
             xaxis_title="Horizon (days)",
             yaxis_title="Mean IC",
@@ -709,12 +746,14 @@ def render() -> None:
         fig_cum = go.Figure()
         for factor in cum_df["factor"].unique():
             grp = cum_df[cum_df["factor"] == factor].sort_values("date")
-            fig_cum.add_trace(go.Scatter(
-                x=grp["date"],
-                y=grp["cumulative_ic"],
-                mode="lines",
-                name=_FRIENDLY.get(factor, factor),
-            ))
+            fig_cum.add_trace(
+                go.Scatter(
+                    x=grp["date"],
+                    y=grp["cumulative_ic"],
+                    mode="lines",
+                    name=_FRIENDLY.get(factor, factor),
+                )
+            )
         fig_cum.add_hline(y=0, line_dash="solid", line_color="gray", line_width=0.5)
         fig_cum.update_layout(
             xaxis_title="Date",
@@ -736,10 +775,11 @@ def render() -> None:
     )
 
     da, db, dc = st.columns(3)
-    dec_factor  = da.selectbox("Factor",   sel_factors, key="fl_dec_factor",
-                               format_func=lambda x: _FRIENDLY.get(x, x))
-    dec_horizon = db.selectbox("Horizon",  sorted(sel_horizons), key="fl_dec_horizon")
-    n_deciles   = dc.selectbox("Deciles",  [5, 10], index=1, key="fl_n_deciles")
+    dec_factor = da.selectbox(
+        "Factor", sel_factors, key="fl_dec_factor", format_func=lambda x: _FRIENDLY.get(x, x)
+    )
+    dec_horizon = db.selectbox("Horizon", sorted(sel_horizons), key="fl_dec_horizon")
+    n_deciles = dc.selectbox("Deciles", [5, 10], index=1, key="fl_n_deciles")
 
     with st.spinner("Computing decile spread…"):
         try:
@@ -749,17 +789,16 @@ def render() -> None:
             st.caption(f"Decile spread error: {exc}")
 
     if not decile_df.empty:
-        colors = [
-            "#00b300" if r >= 0 else "#cc0000"
-            for r in decile_df["mean_forward_return"]
-        ]
-        fig_dec = go.Figure(go.Bar(
-            x=decile_df["decile"],
-            y=(decile_df["mean_forward_return"] * 100).round(2),
-            marker_color=colors,
-            text=[f"{r:.1%}" for r in decile_df["mean_forward_return"]],
-            textposition="outside",
-        ))
+        colors = ["#00b300" if r >= 0 else "#cc0000" for r in decile_df["mean_forward_return"]]
+        fig_dec = go.Figure(
+            go.Bar(
+                x=decile_df["decile"],
+                y=(decile_df["mean_forward_return"] * 100).round(2),
+                marker_color=colors,
+                text=[f"{r:.1%}" for r in decile_df["mean_forward_return"]],
+                textposition="outside",
+            )
+        )
         fig_dec.add_hline(y=0, line_dash="solid", line_color="gray")
         fig_dec.update_layout(
             xaxis_title=f"Decile (1 = lowest {_FRIENDLY.get(dec_factor, dec_factor)}, {n_deciles} = highest)",
@@ -783,10 +822,11 @@ def render() -> None:
     st.caption("ICIR = mean(IC) / std(IC) — measures consistency of predictive signal.")
 
     re, rf = st.columns(2)
-    roll_factor  = re.selectbox("Factor",  sel_factors, key="fl_roll_factor",
-                                format_func=lambda x: _FRIENDLY.get(x, x))
+    roll_factor = re.selectbox(
+        "Factor", sel_factors, key="fl_roll_factor", format_func=lambda x: _FRIENDLY.get(x, x)
+    )
     roll_horizon = rf.selectbox("Horizon", sorted(sel_horizons), key="fl_roll_horizon")
-    roll_window  = st.slider("Rolling window (periods)", 3, 24, 8, key="fl_roll_win")
+    roll_window = st.slider("Rolling window (periods)", 3, 24, 8, key="fl_roll_win")
 
     with st.spinner("Computing rolling ICIR…"):
         try:
@@ -797,22 +837,27 @@ def render() -> None:
 
     if not roll_df.empty and "rolling_icir" in roll_df.columns:
         fig_roll = go.Figure()
-        fig_roll.add_trace(go.Bar(
-            x=roll_df["date"],
-            y=roll_df["ic"],
-            name="IC (period)",
-            opacity=0.40,
-            marker_color="steelblue",
-        ))
-        fig_roll.add_trace(go.Scatter(
-            x=roll_df["date"],
-            y=roll_df["rolling_icir"],
-            name=f"Rolling ICIR ({roll_window})",
-            yaxis="y2",
-            line=dict(width=2, color="orange"),
-        ))
-        fig_roll.add_hline(y=0.5,  line_dash="dash", line_color="green",
-                           annotation_text="ICIR = 0.5 (actionable)")
+        fig_roll.add_trace(
+            go.Bar(
+                x=roll_df["date"],
+                y=roll_df["ic"],
+                name="IC (period)",
+                opacity=0.40,
+                marker_color="steelblue",
+            )
+        )
+        fig_roll.add_trace(
+            go.Scatter(
+                x=roll_df["date"],
+                y=roll_df["rolling_icir"],
+                name=f"Rolling ICIR ({roll_window})",
+                yaxis="y2",
+                line=dict(width=2, color="orange"),
+            )
+        )
+        fig_roll.add_hline(
+            y=0.5, line_dash="dash", line_color="green", annotation_text="ICIR = 0.5 (actionable)"
+        )
         fig_roll.add_hline(y=-0.5, line_dash="dash", line_color="red")
         fig_roll.update_layout(
             yaxis=dict(title="IC"),
@@ -898,8 +943,8 @@ def render_ic_analysis_tab(
     n_d = int(ic_df["date"].nunique())
     n_s = int(ic_df["n_stocks"].median())
     m1, m2, m3 = st.columns(3)
-    m1.metric("Snapshot dates",         n_d)
-    m2.metric("Median universe size",   n_s)
+    m1.metric("Snapshot dates", n_d)
+    m2.metric("Median universe size", n_s)
     m3.metric("Factor × horizon pairs", len(summary) if not summary.empty else 0)
 
     st.divider()
@@ -909,8 +954,8 @@ def render_ic_analysis_tab(
     if not summary.empty:
         disp = summary.copy()
         disp["factor"] = disp["factor"].map(lambda x: _FRIENDLY.get(x, x))
-        disp.columns   = [c.replace("_", " ").title() for c in disp.columns]
-        num_cols       = disp.select_dtypes("number").columns.tolist()
+        disp.columns = [c.replace("_", " ").title() for c in disp.columns]
+        num_cols = disp.select_dtypes("number").columns.tolist()
 
         def _color_ic(val: object):
             if not isinstance(val, float):
@@ -921,7 +966,7 @@ def render_ic_analysis_tab(
                 return "color: #cc0000; font-weight: bold"
             return "color: #888888"
 
-        styled   = disp.style.format({c: "{:.4f}" for c in num_cols})
+        styled = disp.style.format({c: "{:.4f}" for c in num_cols})
         mean_col = next((c for c in disp.columns if "Mean" in c and "Ic" in c), None)
         if mean_col:
             styled = styled.map(_color_ic, subset=[mean_col])
@@ -938,18 +983,24 @@ def render_ic_analysis_tab(
         fig_d = go.Figure()
         for factor in decay["factor"].unique():
             grp = decay[decay["factor"] == factor].sort_values("horizon_days")
-            fig_d.add_trace(go.Scatter(
-                x=grp["horizon_days"], y=grp["mean_ic"],
-                mode="lines+markers",
-                name=_FRIENDLY.get(factor, factor),
-                marker=dict(size=7),
-            ))
-        fig_d.add_hline(y=0.05,  line_dash="dash", line_color="green", line_width=1)
-        fig_d.add_hline(y=-0.05, line_dash="dash", line_color="red",   line_width=1)
-        fig_d.add_hline(y=0,     line_dash="solid", line_color="gray",  line_width=0.5)
+            fig_d.add_trace(
+                go.Scatter(
+                    x=grp["horizon_days"],
+                    y=grp["mean_ic"],
+                    mode="lines+markers",
+                    name=_FRIENDLY.get(factor, factor),
+                    marker=dict(size=7),
+                )
+            )
+        fig_d.add_hline(y=0.05, line_dash="dash", line_color="green", line_width=1)
+        fig_d.add_hline(y=-0.05, line_dash="dash", line_color="red", line_width=1)
+        fig_d.add_hline(y=0, line_dash="solid", line_color="gray", line_width=0.5)
         fig_d.update_layout(
-            xaxis_title="Horizon (days)", yaxis_title="Mean IC",
-            height=360, margin=dict(t=10), legend_title="Factor",
+            xaxis_title="Horizon (days)",
+            yaxis_title="Mean IC",
+            height=360,
+            margin=dict(t=10),
+            legend_title="Factor",
         )
         st.plotly_chart(fig_d, width="stretch")
     else:
@@ -960,7 +1011,9 @@ def render_ic_analysis_tab(
     # Cumulative IC
     st.subheader("Cumulative IC")
     cum_horizon = st.selectbox(
-        "Horizon", sorted(sel_horizons), key="ria_cum_horizon",
+        "Horizon",
+        sorted(sel_horizons),
+        key="ria_cum_horizon",
     )
     with st.spinner("Computing cumulative IC…"):
         try:
@@ -972,12 +1025,18 @@ def render_ic_analysis_tab(
         fig_c = go.Figure()
         for factor in cum_df["factor"].unique():
             grp = cum_df[cum_df["factor"] == factor].sort_values("date")
-            fig_c.add_trace(go.Scatter(
-                x=grp["date"], y=grp["cumulative_ic"],
-                mode="lines", name=_FRIENDLY.get(factor, factor),
-            ))
+            fig_c.add_trace(
+                go.Scatter(
+                    x=grp["date"],
+                    y=grp["cumulative_ic"],
+                    mode="lines",
+                    name=_FRIENDLY.get(factor, factor),
+                )
+            )
         fig_c.add_hline(y=0, line_dash="solid", line_color="gray", line_width=0.5)
-        fig_c.update_layout(xaxis_title="Date", yaxis_title="Cumulative IC", height=300, margin=dict(t=10))
+        fig_c.update_layout(
+            xaxis_title="Date", yaxis_title="Cumulative IC", height=300, margin=dict(t=10)
+        )
         st.plotly_chart(fig_c, width="stretch")
     else:
         st.info("Not enough data for cumulative IC at this horizon.")
@@ -988,10 +1047,11 @@ def render_ic_analysis_tab(
     st.subheader("Rolling ICIR")
     st.caption("ICIR = mean(IC) / std(IC) — measures consistency of predictive signal.")
     ra, rb_ = st.columns(2)
-    roll_factor  = ra.selectbox("Factor",  sel_factors, key="ria_roll_factor",
-                                format_func=lambda x: _FRIENDLY.get(x, x))
+    roll_factor = ra.selectbox(
+        "Factor", sel_factors, key="ria_roll_factor", format_func=lambda x: _FRIENDLY.get(x, x)
+    )
     roll_horizon = rb_.selectbox("Horizon", sorted(sel_horizons), key="ria_roll_horizon")
-    roll_window  = st.slider("Rolling window (periods)", 3, 24, 8, key="ria_roll_win")
+    roll_window = st.slider("Rolling window (periods)", 3, 24, 8, key="ria_roll_win")
     with st.spinner("Computing rolling ICIR…"):
         try:
             roll_df = _compute_rolling_icir(roll_factor, roll_horizon, roll_window)
@@ -1000,22 +1060,33 @@ def render_ic_analysis_tab(
             st.caption(f"Error: {exc}")
     if not roll_df.empty and "rolling_icir" in roll_df.columns:
         fig_r = go.Figure()
-        fig_r.add_trace(go.Bar(
-            x=roll_df["date"], y=roll_df["ic"],
-            name="IC (period)", opacity=0.40, marker_color="steelblue",
-        ))
-        fig_r.add_trace(go.Scatter(
-            x=roll_df["date"], y=roll_df["rolling_icir"],
-            name=f"Rolling ICIR ({roll_window})",
-            yaxis="y2", line=dict(width=2, color="orange"),
-        ))
-        fig_r.add_hline(y=0.5,  line_dash="dash", line_color="green",
-                        annotation_text="ICIR = 0.5 (actionable)")
+        fig_r.add_trace(
+            go.Bar(
+                x=roll_df["date"],
+                y=roll_df["ic"],
+                name="IC (period)",
+                opacity=0.40,
+                marker_color="steelblue",
+            )
+        )
+        fig_r.add_trace(
+            go.Scatter(
+                x=roll_df["date"],
+                y=roll_df["rolling_icir"],
+                name=f"Rolling ICIR ({roll_window})",
+                yaxis="y2",
+                line=dict(width=2, color="orange"),
+            )
+        )
+        fig_r.add_hline(
+            y=0.5, line_dash="dash", line_color="green", annotation_text="ICIR = 0.5 (actionable)"
+        )
         fig_r.add_hline(y=-0.5, line_dash="dash", line_color="red")
         fig_r.update_layout(
             yaxis=dict(title="IC"),
             yaxis2=dict(title="Rolling ICIR", overlaying="y", side="right"),
-            height=320, margin=dict(t=10),
+            height=320,
+            margin=dict(t=10),
             legend=dict(orientation="h", y=1.08),
         )
         st.plotly_chart(fig_r, width="stretch")
@@ -1026,20 +1097,25 @@ def render_ic_analysis_tab(
         if not ic_df.empty:
             st.dataframe(
                 ic_df.sort_values(["horizon_days", "factor", "date"]),
-                width="stretch", hide_index=True,
+                width="stretch",
+                hide_index=True,
             )
             st.download_button(
-                "Download IC CSV", ic_df.to_csv(index=False), "factor_ic.csv", "text/csv",
+                "Download IC CSV",
+                ic_df.to_csv(index=False),
+                "factor_ic.csv",
+                "text/csv",
             )
 
 
 def render_decile_tab(sel_factors: list[str], sel_horizons: list[int]) -> None:
     """Decile spread / monotonicity for Research → Rank & Deciles."""
     da, db, dc = st.columns(3)
-    dec_factor  = da.selectbox("Factor",  sel_factors,          key="rdt_dec_factor",
-                               format_func=lambda x: _FRIENDLY.get(x, x))
+    dec_factor = da.selectbox(
+        "Factor", sel_factors, key="rdt_dec_factor", format_func=lambda x: _FRIENDLY.get(x, x)
+    )
     dec_horizon = db.selectbox("Horizon", sorted(sel_horizons), key="rdt_dec_horizon")
-    n_deciles   = dc.selectbox("Deciles", [5, 10], index=1,    key="rdt_n_deciles")
+    n_deciles = dc.selectbox("Deciles", [5, 10], index=1, key="rdt_n_deciles")
 
     with st.spinner("Computing decile spread…"):
         try:
@@ -1050,18 +1126,21 @@ def render_decile_tab(sel_factors: list[str], sel_horizons: list[int]) -> None:
 
     if not decile_df.empty:
         colors = ["#00b300" if r >= 0 else "#cc0000" for r in decile_df["mean_forward_return"]]
-        fig_dec = go.Figure(go.Bar(
-            x=decile_df["decile"],
-            y=(decile_df["mean_forward_return"] * 100).round(2),
-            marker_color=colors,
-            text=[f"{r:.1%}" for r in decile_df["mean_forward_return"]],
-            textposition="outside",
-        ))
+        fig_dec = go.Figure(
+            go.Bar(
+                x=decile_df["decile"],
+                y=(decile_df["mean_forward_return"] * 100).round(2),
+                marker_color=colors,
+                text=[f"{r:.1%}" for r in decile_df["mean_forward_return"]],
+                textposition="outside",
+            )
+        )
         fig_dec.add_hline(y=0, line_dash="solid", line_color="gray")
         fig_dec.update_layout(
             xaxis_title=f"Decile (1 = lowest {_FRIENDLY.get(dec_factor, dec_factor)}, {n_deciles} = highest)",
             yaxis_title="Mean Forward Return (%)",
-            height=320, margin=dict(t=10),
+            height=320,
+            margin=dict(t=10),
         )
         st.plotly_chart(fig_dec, width="stretch")
         if len(decile_df) >= 2:
@@ -1075,14 +1154,17 @@ def render_decile_tab(sel_factors: list[str], sel_horizons: list[int]) -> None:
 def render_regime_tab(sel_factors: list[str], sel_horizons: list[int], ic_type: str) -> None:
     """Regime-conditioned IC heatmap for Research → Regime Analysis."""
     regime_horizon = st.selectbox(
-        "Horizon for regime IC", sorted(sel_horizons), key="rrt_regime_horizon",
+        "Horizon for regime IC",
+        sorted(sel_horizons),
+        key="rrt_regime_horizon",
         help="Forward-return horizon for regime IC computation.",
     )
     with st.spinner("Fetching regime history and computing regime-conditioned IC…"):
         try:
             regime_df = _compute_regime_ic(
                 tuple(f for f in sel_factors if f != "value_metric"),
-                regime_horizon, ic_type,
+                regime_horizon,
+                ic_type,
             )
         except Exception as exc:
             regime_df = pd.DataFrame()

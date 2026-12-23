@@ -6,6 +6,7 @@ Builds per-date graph snapshots from the dated ``news_YYYY_MM_DD*.csv`` files in
 data dir, reusing the ETL builder (data.comention_graph). Returns tidy structures the
 UI renders with plotly/networkx. SAFE: read-only, never writes config/orders/data.
 """
+
 from __future__ import annotations
 
 import glob
@@ -18,6 +19,7 @@ import pandas as pd
 
 def _data_dir():
     from core.paths import DATA_DIR
+
     return DATA_DIR
 
 
@@ -58,6 +60,7 @@ def build_graph_for_date(date: str, held_symbols: set[str] | None = None):
         build_comention_graph,
         compute_graph_features,
     )
+
     news_df = _load_news_for_date(date)
     if news_df.empty:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
@@ -86,24 +89,42 @@ def graph_evolution_summary(held_symbols: set[str] | None = None) -> pd.DataFram
         n_conn = len(connected)
         n_edges = len(edges)
         density = (2.0 * n_edges / (n_conn * (n_conn - 1))) if n_conn > 1 else 0.0
-        n_comm = int(feats["news_community"].nunique()) if not feats.empty and "news_community" in feats else 0
-        largest = int(feats["news_community_size"].max()) if not feats.empty and "news_community_size" in feats else 0
+        n_comm = (
+            int(feats["news_community"].nunique())
+            if not feats.empty and "news_community" in feats
+            else 0
+        )
+        largest = (
+            int(feats["news_community_size"].max())
+            if not feats.empty and "news_community_size" in feats
+            else 0
+        )
         sent = nodes["sentiment"] if "sentiment" in nodes.columns else pd.Series(dtype=float)
-        disp = feats["news_sent_dispersion"] if not feats.empty and "news_sent_dispersion" in feats else pd.Series(dtype=float)
-        n_held = int(connected["symbol"].isin(held).sum()) if held and "symbol" in connected.columns else 0
-        rows.append({
-            "date": date,
-            "n_nodes": n_nodes,
-            "n_edges": n_edges,
-            "n_connected": n_conn,
-            "density": round(density, 5),
-            "n_communities": n_comm,
-            "largest_community": largest,
-            "mean_sentiment": round(float(sent.mean()), 4) if len(sent) else 0.0,
-            "neg_fraction": round(float((sent < 0).mean()), 4) if len(sent) else 0.0,
-            "mean_dispersion": round(float(disp.mean()), 4) if len(disp) else 0.0,
-            "n_held_in_graph": n_held,
-        })
+        disp = (
+            feats["news_sent_dispersion"]
+            if not feats.empty and "news_sent_dispersion" in feats
+            else pd.Series(dtype=float)
+        )
+        n_held = (
+            int(connected["symbol"].isin(held).sum())
+            if held and "symbol" in connected.columns
+            else 0
+        )
+        rows.append(
+            {
+                "date": date,
+                "n_nodes": n_nodes,
+                "n_edges": n_edges,
+                "n_connected": n_conn,
+                "density": round(density, 5),
+                "n_communities": n_comm,
+                "largest_community": largest,
+                "mean_sentiment": round(float(sent.mean()), 4) if len(sent) else 0.0,
+                "neg_fraction": round(float((sent < 0).mean()), 4) if len(sent) else 0.0,
+                "mean_dispersion": round(float(disp.mean()), 4) if len(disp) else 0.0,
+                "n_held_in_graph": n_held,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -123,8 +144,10 @@ def graph_evolution_by_sector(
     ``cross_edges`` = edges where endpoints are in different groups.
     """
     import numpy as np
+
     try:
         from util import read_data_as_pd
+
         agg = read_data_as_pd("agg_data")
         if group_by not in agg.columns or "symbol" not in agg.columns:
             return pd.DataFrame()
@@ -142,11 +165,7 @@ def graph_evolution_by_sector(
         edges, nodes, _feats = build_graph_for_date(date)
         if nodes.empty:
             continue
-        connected = (
-            nodes[nodes["degree"] > 0].copy()
-            if "degree" in nodes.columns
-            else nodes.copy()
-        )
+        connected = nodes[nodes["degree"] > 0].copy() if "degree" in nodes.columns else nodes.copy()
         connected["group"] = connected["symbol"].map(sym_to_group)
         connected = connected.dropna(subset=["group"])
         if connected.empty:
@@ -161,7 +180,11 @@ def graph_evolution_by_sector(
             src_grps = tgt_grps = pd.Series(dtype=object)
 
         for grp, grp_nodes in connected.groupby("group"):
-            sent = grp_nodes["sentiment"] if "sentiment" in grp_nodes.columns else pd.Series(dtype=float)
+            sent = (
+                grp_nodes["sentiment"]
+                if "sentiment" in grp_nodes.columns
+                else pd.Series(dtype=float)
+            )
             n_nodes = len(grp_nodes)
             intra = cross = 0
             cross_ratio = 0.0
@@ -178,17 +201,19 @@ def graph_evolution_by_sector(
             _sv = np.asarray(sent, dtype=float) if len(sent) else np.array([], dtype=float)
             mean_sent = float(_sv.mean()) if len(_sv) else 0.0
             neg_frac = float((_sv < 0).mean()) if len(_sv) else 0.0
-            rows.append({
-                "date": date,
-                "group": grp,
-                "n_nodes": n_nodes,
-                "mean_sentiment": round(mean_sent, 4),
-                "neg_fraction": round(neg_frac, 4),
-                "intra_edges": intra,
-                "cross_edges": cross,
-                "cross_ratio": cross_ratio,  # cross / (intra+cross), bounded [0,1]
-                "attention_share": round(n_nodes / total_conn, 4),
-            })
+            rows.append(
+                {
+                    "date": date,
+                    "group": grp,
+                    "n_nodes": n_nodes,
+                    "mean_sentiment": round(mean_sent, 4),
+                    "neg_fraction": round(neg_frac, 4),
+                    "intra_edges": intra,
+                    "cross_edges": cross,
+                    "cross_ratio": cross_ratio,  # cross / (intra+cross), bounded [0,1]
+                    "attention_share": round(n_nodes / total_conn, 4),
+                }
+            )
 
     return pd.DataFrame(rows) if rows else pd.DataFrame()
 
@@ -241,8 +266,16 @@ def _article_records_for_date(date: str) -> pd.DataFrame:
     ``related_symbols``, and all primary symbols carrying the same article identity.
     """
     cols = [
-        "date", "article_key", "title", "publisher", "link", "pub_date",
-        "formatted_date", "symbols", "primary_symbols", "related_symbols",
+        "date",
+        "article_key",
+        "title",
+        "publisher",
+        "link",
+        "pub_date",
+        "formatted_date",
+        "symbols",
+        "primary_symbols",
+        "related_symbols",
         "sentiment",
     ]
     news_df = _load_news_for_date(date)
@@ -267,19 +300,22 @@ def _article_records_for_date(date: str) -> pd.DataFrame:
             key = _article_key(art)
             if not key:
                 continue
-            rec = by_key.setdefault(key, {
-                "date": date,
-                "article_key": key,
-                "title": str(art.get("title") or ""),
-                "publisher": str(art.get("publisher") or ""),
-                "link": str(art.get("link") or ""),
-                "pub_date": str(art.get("pub_date") or ""),
-                "formatted_date": str(art.get("formatted_date") or ""),
-                "symbols": set(),
-                "primary_symbols": set(),
-                "related_symbols": set(),
-                "sentiment": title_sentiment(str(art.get("title") or "")),
-            })
+            rec = by_key.setdefault(
+                key,
+                {
+                    "date": date,
+                    "article_key": key,
+                    "title": str(art.get("title") or ""),
+                    "publisher": str(art.get("publisher") or ""),
+                    "link": str(art.get("link") or ""),
+                    "pub_date": str(art.get("pub_date") or ""),
+                    "formatted_date": str(art.get("formatted_date") or ""),
+                    "symbols": set(),
+                    "primary_symbols": set(),
+                    "related_symbols": set(),
+                    "sentiment": title_sentiment(str(art.get("title") or "")),
+                },
+            )
             rec["symbols"].add(primary)
             rec["primary_symbols"].add(primary)
             for other in art.get("related_symbols") or []:
@@ -290,12 +326,14 @@ def _article_records_for_date(date: str) -> pd.DataFrame:
 
     rows = []
     for rec in by_key.values():
-        rows.append({
-            **rec,
-            "symbols": sorted(rec["symbols"]),
-            "primary_symbols": sorted(rec["primary_symbols"]),
-            "related_symbols": sorted(rec["related_symbols"]),
-        })
+        rows.append(
+            {
+                **rec,
+                "symbols": sorted(rec["symbols"]),
+                "primary_symbols": sorted(rec["primary_symbols"]),
+                "related_symbols": sorted(rec["related_symbols"]),
+            }
+        )
     return pd.DataFrame(rows, columns=cols)
 
 
@@ -308,8 +346,14 @@ def ego_articles_for_date(
     symbol = str(symbol).strip().upper()
     neighbors = {str(s).strip().upper() for s in (neighbor_symbols or set()) if str(s).strip()}
     out_cols = [
-        "date", "title", "publisher", "pub_date", "link", "matched_neighbors",
-        "symbols", "sentiment",
+        "date",
+        "title",
+        "publisher",
+        "pub_date",
+        "link",
+        "matched_neighbors",
+        "symbols",
+        "sentiment",
     ]
     arts = _article_records_for_date(date)
     if arts.empty or not symbol:
@@ -320,16 +364,18 @@ def ego_articles_for_date(
         syms = set(getattr(r, "symbols", []) or [])
         matched = sorted(neighbors & syms)
         if symbol in syms or matched:
-            rows.append({
-                "date": date,
-                "title": getattr(r, "title", ""),
-                "publisher": getattr(r, "publisher", ""),
-                "pub_date": getattr(r, "pub_date", ""),
-                "link": getattr(r, "link", ""),
-                "matched_neighbors": ", ".join(matched),
-                "symbols": ", ".join(sorted(syms)),
-                "sentiment": getattr(r, "sentiment", 0.0),
-            })
+            rows.append(
+                {
+                    "date": date,
+                    "title": getattr(r, "title", ""),
+                    "publisher": getattr(r, "publisher", ""),
+                    "pub_date": getattr(r, "pub_date", ""),
+                    "link": getattr(r, "link", ""),
+                    "matched_neighbors": ", ".join(matched),
+                    "symbols": ", ".join(sorted(syms)),
+                    "sentiment": getattr(r, "sentiment", 0.0),
+                }
+            )
     return pd.DataFrame(rows, columns=out_cols)
 
 
@@ -372,8 +418,11 @@ def ego_network_evolution(
         n["date"] = date
         n["is_ego"] = n["symbol"].astype(str).str.upper().map(lambda s: bool(s == symbol))
         n["first_seen"] = n["symbol"].astype(str).str.upper().map(first_seen)
-        n["status"] = n["symbol"].astype(str).str.upper().map(
-            lambda s, added=added: "new" if s in added else "continuing"
+        n["status"] = (
+            n["symbol"]
+            .astype(str)
+            .str.upper()
+            .map(lambda s, added=added: "new" if s in added else "continuing")
         )
         node_frames.append(n)
 
@@ -389,27 +438,38 @@ def ego_network_evolution(
             touch = sub_e[(sub_e["source"] == symbol) | (sub_e["target"] == symbol)].copy()
             if not touch.empty:
                 touch["neighbor"] = touch.apply(
-                    lambda r: r["target"] if r["source"] == symbol else r["source"], axis=1,
+                    lambda r: r["target"] if r["source"] == symbol else r["source"],
+                    axis=1,
                 )
-                top_neighbors = touch.sort_values("weight", ascending=False)["neighbor"].head(8).tolist()
+                top_neighbors = (
+                    touch.sort_values("weight", ascending=False)["neighbor"].head(8).tolist()
+                )
 
-        summary_rows.append({
-            "date": date,
-            "n_neighbors": len(neighbors),
-            "n_edges": len(sub_e),
-            "total_edge_weight": int(sub_e["weight"].sum()) if not sub_e.empty and "weight" in sub_e else 0,
-            "news_degree": int(ego_row.get("news_degree", 0)),
-            "news_wdegree": int(ego_row.get("news_wdegree", 0)),
-            "news_sentiment": float(ego_row.get("news_sentiment", 0.0)),
-            "news_peer_sentiment": float(ego_row.get("news_peer_sentiment", 0.0)),
-            "new_nodes": ", ".join(sorted(added - {symbol})),
-            "removed_nodes": ", ".join(sorted(removed - {symbol})),
-            "top_neighbors": ", ".join(top_neighbors),
-            "n_articles": len(arts),
-        })
+        summary_rows.append(
+            {
+                "date": date,
+                "n_neighbors": len(neighbors),
+                "n_edges": len(sub_e),
+                "total_edge_weight": int(sub_e["weight"].sum())
+                if not sub_e.empty and "weight" in sub_e
+                else 0,
+                "news_degree": int(ego_row.get("news_degree", 0)),
+                "news_wdegree": int(ego_row.get("news_wdegree", 0)),
+                "news_sentiment": float(ego_row.get("news_sentiment", 0.0)),
+                "news_peer_sentiment": float(ego_row.get("news_peer_sentiment", 0.0)),
+                "new_nodes": ", ".join(sorted(added - {symbol})),
+                "removed_nodes": ", ".join(sorted(removed - {symbol})),
+                "top_neighbors": ", ".join(top_neighbors),
+                "n_articles": len(arts),
+            }
+        )
         prev_nodes = current
 
     summary = pd.DataFrame(summary_rows)
-    edges = pd.concat(edge_frames, ignore_index=True) if edge_frames else pd.DataFrame(columns=["date", "source", "target", "weight"])
+    edges = (
+        pd.concat(edge_frames, ignore_index=True)
+        if edge_frames
+        else pd.DataFrame(columns=["date", "source", "target", "weight"])
+    )
     nodes = pd.concat(node_frames, ignore_index=True) if node_frames else pd.DataFrame()
     return summary, edges, nodes

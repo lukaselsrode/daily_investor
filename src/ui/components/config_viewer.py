@@ -10,31 +10,31 @@ import yaml
 from ui.utils import CFG_PATH, load_config_raw, ui_config
 
 _SECTIONS = [
-    ("scoring",              "Scoring Engine"),
-    ("score_weights",        "Score Weights"),
+    ("scoring", "Scoring Engine"),
+    ("score_weights", "Score Weights"),
     ("valuation_guardrails", "Valuation Guardrails"),
-    ("sell_rules",           "Sell Rules"),
-    ("risk",                 "Risk Limits"),
-    ("harvest",              "Profit Harvesting"),
-    ("regime",               "Market Regime"),
-    ("bear_market",          "Bear Market"),
-    ("etf_risk",             "ETF Risk"),
-    ("analyst_ratings",      "Analyst Ratings"),
-    ("backtest",             "Backtest / Tuner"),
-    ("tuning",               "Tuning Frozen Params"),
-    ("reliability",          "Reliability Gating"),
-    ("stability",            "Stability"),
-    ("candidate_rotation",   "Candidate Rotation"),
-    ("snapshots",            "Snapshots"),
-    ("dividends",            "Dividends"),
-    ("research",             "Research"),
-    ("earnings",             "Earnings"),
-    ("ui",                   "UI Settings"),
+    ("sell_rules", "Sell Rules"),
+    ("risk", "Risk Limits"),
+    ("harvest", "Profit Harvesting"),
+    ("regime", "Market Regime"),
+    ("bear_market", "Bear Market"),
+    ("etf_risk", "ETF Risk"),
+    ("analyst_ratings", "Analyst Ratings"),
+    ("backtest", "Backtest / Tuner"),
+    ("tuning", "Tuning Frozen Params"),
+    ("reliability", "Reliability Gating"),
+    ("stability", "Stability"),
+    ("candidate_rotation", "Candidate Rotation"),
+    ("snapshots", "Snapshots"),
+    ("dividends", "Dividends"),
+    ("research", "Research"),
+    ("earnings", "Earnings"),
+    ("ui", "UI Settings"),
 ]
 
-_PILL_TRUE  = '<span style="background:#145a32;color:#abebc6;padding:2px 11px;border-radius:10px;font-size:0.8em;font-weight:700;letter-spacing:.03em">YES</span>'
+_PILL_TRUE = '<span style="background:#145a32;color:#abebc6;padding:2px 11px;border-radius:10px;font-size:0.8em;font-weight:700;letter-spacing:.03em">YES</span>'
 _PILL_FALSE = '<span style="background:#641e16;color:#f1948a;padding:2px 11px;border-radius:10px;font-size:0.8em;font-weight:700;letter-spacing:.03em">NO</span>'
-_TAG_STYLE  = "background:#1c2b3a;color:#7fb3d3;padding:2px 8px;border-radius:6px;font-size:0.78em;margin:2px 3px 2px 0;display:inline-block"
+_TAG_STYLE = "background:#1c2b3a;color:#7fb3d3;padding:2px 8px;border-radius:6px;font-size:0.78em;margin:2px 3px 2px 0;display:inline-block"
 _LABEL_STYLE = "color:#6c757d;font-size:0.76em;display:block;margin-bottom:3px;text-transform:uppercase;letter-spacing:.04em"
 _SUB_HEADER = "color:#8e9aaa;font-size:0.8em;font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin:14px 0 6px 0"
 
@@ -57,19 +57,19 @@ def _kv_card(label: str, value) -> str:
     return (
         f'<div style="padding:8px 0 4px 0">'
         f'<span style="{_LABEL_STYLE}">{label.replace("_", " ")}</span>'
-        f'{_fmt_value(value)}'
-        f'</div>'
+        f"{_fmt_value(value)}"
+        f"</div>"
     )
 
 
 def _render_readonly(data: dict, prefix: str = "") -> None:
-    flat   = {k: v for k, v in data.items() if not isinstance(v, dict)}
+    flat = {k: v for k, v in data.items() if not isinstance(v, dict)}
     nested = {k: v for k, v in data.items() if isinstance(v, dict)}
 
     if flat:
         items = list(flat.items())
         ncols = min(4, len(items))
-        cols  = st.columns(ncols)
+        cols = st.columns(ncols)
         for i, (k, v) in enumerate(items):
             cols[i % ncols].markdown(_kv_card(k, v), unsafe_allow_html=True)
 
@@ -135,13 +135,13 @@ def _edit_widget(section_key: str, path: str, label: str, value):
 
 
 def _render_editable(section_key: str, data: dict, edits: dict, prefix: str = "") -> None:
-    flat   = {k: v for k, v in data.items() if not isinstance(v, dict)}
+    flat = {k: v for k, v in data.items() if not isinstance(v, dict)}
     nested = {k: v for k, v in data.items() if isinstance(v, dict)}
 
     if flat:
         items = list(flat.items())
         ncols = min(3, len(items))
-        cols  = st.columns(ncols)
+        cols = st.columns(ncols)
         for i, (k, v) in enumerate(items):
             path = f"{prefix}{k}"
             label = k.replace("_", " ").title()
@@ -172,8 +172,8 @@ def render() -> None:
         st.error(f"Config file not found: `{CFG_PATH}`")
         return
 
-    cfg       = load_config_raw()
-    ui_cfg    = ui_config()
+    cfg = load_config_raw()
+    ui_cfg = ui_config()
     allow_write = ui_cfg.get("allow_config_writes", False)
 
     # ---- Mode toggle -------------------------------------------------------
@@ -183,7 +183,9 @@ def render() -> None:
             edit_mode = st.toggle("Edit mode", value=False, key="cv_edit_mode")
     else:
         edit_mode = False
-        st.info("🔒 Read-only. Set `ui.allow_config_writes: true` in `config.yaml` to enable editing.")
+        st.info(
+            "🔒 Read-only. Set `ui.allow_config_writes: true` in `config.yaml` to enable editing."
+        )
 
     st.divider()
 
@@ -195,13 +197,13 @@ def render() -> None:
         if edit_mode:
             items = list(scalars.items())
             ncols = min(3, len(items))
-            cols  = st.columns(ncols)
+            cols = st.columns(ncols)
             for i, (k, v) in enumerate(items):
                 with cols[i % ncols]:
                     top_level_edits[k] = _edit_widget("toplevel", k, k.replace("_", " ").title(), v)
         else:
             items = list(scalars.items())
-            cols  = st.columns(min(5, len(items)))
+            cols = st.columns(min(5, len(items)))
             for i, (k, v) in enumerate(items):
                 cols[i % len(cols)].markdown(_kv_card(k, v), unsafe_allow_html=True)
 
@@ -262,7 +264,9 @@ def render() -> None:
                     new_cfg[section_key] = _apply_edits(new_cfg[section_key], edits)
             try:
                 CFG_PATH.write_text(
-                    yaml.dump(new_cfg, default_flow_style=False, sort_keys=False, allow_unicode=True)
+                    yaml.dump(
+                        new_cfg, default_flow_style=False, sort_keys=False, allow_unicode=True
+                    )
                 )
                 st.success("✅ Saved. Reloading…")
                 st.rerun()

@@ -26,30 +26,47 @@ from .constants import (
 
 logger = logging.getLogger(__name__)
 
-_LLM_ALLOWED_PARAMS = frozenset([
-    "score_weights", "metric_threshold", "index_pct",
-    "take_profit_pct", "trailing_stop_pct", "sell_weak_value_below",
-    "value_pe_weight", "scoring_momentum_inputs_weights",
-])
-_LLM_FORBIDDEN_PARAMS = frozenset([
-    "max_single_position_pct", "max_sector_pct", "max_order_pct_of_cash",
-    "min_order_amount", "min_liquidity_volume", "allow_whole_share_fallback",
-    "max_whole_share_buys_per_run", "max_whole_share_allocation_multiplier",
-    "stop_loss_pct", "weekly_investment",
-])
+_LLM_ALLOWED_PARAMS = frozenset(
+    [
+        "score_weights",
+        "metric_threshold",
+        "index_pct",
+        "take_profit_pct",
+        "trailing_stop_pct",
+        "sell_weak_value_below",
+        "value_pe_weight",
+        "scoring_momentum_inputs_weights",
+    ]
+)
+_LLM_FORBIDDEN_PARAMS = frozenset(
+    [
+        "max_single_position_pct",
+        "max_sector_pct",
+        "max_order_pct_of_cash",
+        "min_order_amount",
+        "min_liquidity_volume",
+        "allow_whole_share_fallback",
+        "max_whole_share_buys_per_run",
+        "max_whole_share_allocation_multiplier",
+        "stop_loss_pct",
+        "weekly_investment",
+    ]
+)
 
 
 # Tuned slots whose YAML values are integers (counts / day-counts); every other
 # tail slot writes as a 4-decimal float. Kept in sync with the int coercions the
 # simulator applies via the *_cfg_from_params extractors in constants.py.
-_INT_CONFIG_PATHS = frozenset({
-    "risk.max_buys_per_rebalance",
-    "candidate_selection.max_candidates",
-    "exit_decision.opportunity_cost.stall_max_days",
-    "backtest.rebalance_frequency_days",
-    "backtest.cooldown_days_after_sell",
-    "backtest.cooldown_days_after_stopout",
-})
+_INT_CONFIG_PATHS = frozenset(
+    {
+        "risk.max_buys_per_rebalance",
+        "candidate_selection.max_candidates",
+        "exit_decision.opportunity_cost.stall_max_days",
+        "backtest.rebalance_frequency_days",
+        "backtest.cooldown_days_after_sell",
+        "backtest.cooldown_days_after_stopout",
+    }
+)
 
 
 def _set_config_path(cfg: dict, path: str, value) -> None:
@@ -88,15 +105,15 @@ def apply_config_params(params: np.ndarray) -> None:
     cfg["metric_threshold"] = round(float(params[5]), 4)
 
     cfg.setdefault("score_weights", {})
-    cfg["score_weights"]["value"]    = round(float(sw[0]), 4)
-    cfg["score_weights"]["quality"]  = round(float(sw[1]), 4)
-    cfg["score_weights"]["income"]   = round(float(sw[2]), 4)
+    cfg["score_weights"]["value"] = round(float(sw[0]), 4)
+    cfg["score_weights"]["quality"] = round(float(sw[1]), 4)
+    cfg["score_weights"]["income"] = round(float(sw[2]), 4)
     cfg["score_weights"]["momentum"] = round(float(sw[3]), 4)
 
     cfg.setdefault("sell_rules", {})
-    cfg["sell_rules"]["take_profit_pct"]       = round(float(params[6]), 4)
+    cfg["sell_rules"]["take_profit_pct"] = round(float(params[6]), 4)
     cfg["sell_rules"]["sell_weak_value_below"] = round(float(params[7]), 4)
-    cfg["sell_rules"]["trailing_stop_pct"]     = round(float(params[8]), 4)
+    cfg["sell_rules"]["trailing_stop_pct"] = round(float(params[8]), 4)
 
     sc = cfg.setdefault("scoring", {})
     factors = sc.setdefault("factors", {}).setdefault("value", {})
@@ -108,8 +125,7 @@ def apply_config_params(params: np.ndarray) -> None:
     # normalizing only the first 6 here would rescale them relative to rel_volume
     # and persist a different blend than the one the optimizer validated).
     mom_raw = np.abs(params[10:16])
-    rel_raw = (abs(float(params[_REL_VOLUME_SLOT]))
-               if len(params) > _REL_VOLUME_SLOT else None)
+    rel_raw = abs(float(params[_REL_VOLUME_SLOT])) if len(params) > _REL_VOLUME_SLOT else None
     mom_total = max(float(mom_raw.sum()) + (rel_raw or 0.0), 1e-9)
     mom_norm = mom_raw / mom_total
     mom_keys = ["rs_3m", "rs_6m", "risk_adj_3m", "trend_structure", "return_1m", "return_5d"]
@@ -195,17 +211,13 @@ def apply_etf_allocation_params(params: np.ndarray, provenance: dict | None = No
     # Round + drop ~zero buckets for readability; only non-trivial weights are written.
     regime_weights: dict[str, dict[str, float]] = {}
     for _r, _bw in slot_p["regime_weights"].items():
-        regime_weights[_r] = {
-            _b: round(float(_w), 4) for _b, _w in _bw.items() if _w and _w > 1e-4
-        }
+        regime_weights[_r] = {_b: round(float(_w), 4) for _b, _w in _bw.items() if _w and _w > 1e-4}
     base["enabled"] = True
     base["mode"] = "regime_weights"
     base["regime_weights"] = regime_weights
 
     # Serialize just the etf_allocation sub-tree and replace the existing block.
-    block_body = yaml.dump(
-        {"etf_allocation": base}, default_flow_style=False, sort_keys=False
-    )
+    block_body = yaml.dump({"etf_allocation": base}, default_flow_style=False, sort_keys=False)
     prov_lines = ["# ── etf_allocation written by tune-etf-allocation ──"]
     for k, v in (provenance or {}).items():
         prov_lines.append(f"#   {k}: {v}")
@@ -276,35 +288,41 @@ def _diff_table(
 
     mom_keys = ["rs_3m", "rs_6m", "risk_adj_3m", "trend_structure", "return_1m"]
     rows = [
-        ("score_weights.value",              cur_sw_norm[0],  norm_sw[0]),
-        ("score_weights.quality",            cur_sw_norm[1],  norm_sw[1]),
-        ("score_weights.income",             cur_sw_norm[2],  norm_sw[2]),
-        ("score_weights.momentum",           cur_sw_norm[3],  norm_sw[3]),
-        ("index_pct",                        cur[4],           best_params[4]),
-        ("metric_threshold",                 cur[5],           best_params[5]),
-        ("sell_rules.take_profit",           cur[6],           best_params[6]),
-        ("sell_rules.sell_weak",             cur[7],           best_params[7]),
-        ("sell_rules.trailing_stop",         cur[8],           best_params[8]),
-        ("scoring.value_pe_weight",          cur[9],           best_params[9]),
-        ("scoring.momentum_inputs.weights.rs_3m",        cur_mom_norm[0],   mom_norm[0]),
-        ("scoring.momentum_inputs.weights.rs_6m",        cur_mom_norm[1],   mom_norm[1]),
-        ("scoring.momentum_inputs.weights.risk_adj_3m",  cur_mom_norm[2],   mom_norm[2]),
-        ("scoring.momentum_inputs.weights.trend",        cur_mom_norm[3],   mom_norm[3]),
-        ("scoring.momentum_inputs.weights.return_1m",    cur_mom_norm[4],   mom_norm[4]),
+        ("score_weights.value", cur_sw_norm[0], norm_sw[0]),
+        ("score_weights.quality", cur_sw_norm[1], norm_sw[1]),
+        ("score_weights.income", cur_sw_norm[2], norm_sw[2]),
+        ("score_weights.momentum", cur_sw_norm[3], norm_sw[3]),
+        ("index_pct", cur[4], best_params[4]),
+        ("metric_threshold", cur[5], best_params[5]),
+        ("sell_rules.take_profit", cur[6], best_params[6]),
+        ("sell_rules.sell_weak", cur[7], best_params[7]),
+        ("sell_rules.trailing_stop", cur[8], best_params[8]),
+        ("scoring.value_pe_weight", cur[9], best_params[9]),
+        ("scoring.momentum_inputs.weights.rs_3m", cur_mom_norm[0], mom_norm[0]),
+        ("scoring.momentum_inputs.weights.rs_6m", cur_mom_norm[1], mom_norm[1]),
+        ("scoring.momentum_inputs.weights.risk_adj_3m", cur_mom_norm[2], mom_norm[2]),
+        ("scoring.momentum_inputs.weights.trend", cur_mom_norm[3], mom_norm[3]),
+        ("scoring.momentum_inputs.weights.return_1m", cur_mom_norm[4], mom_norm[4]),
     ]
     # peer-2 add-on slots (raw values; rel_volume renormalizes with the momentum
     # group at write time).
     if len(best_params) > _REL_VOLUME_SLOT and len(cur) > _REL_VOLUME_SLOT:
-        rows.append((
-            "scoring.momentum_inputs.weights.rel_volume",
-            cur[_REL_VOLUME_SLOT], best_params[_REL_VOLUME_SLOT],
-        ))
+        rows.append(
+            (
+                "scoring.momentum_inputs.weights.rel_volume",
+                cur[_REL_VOLUME_SLOT],
+                best_params[_REL_VOLUME_SLOT],
+            )
+        )
     _vb_slot = _REL_VOLUME_SLOT + 1
     if len(best_params) > _vb_slot and len(cur) > _vb_slot:
-        rows.append((
-            "scoring.factors.value.benchmark_blend",
-            cur[_vb_slot], best_params[_vb_slot],
-        ))
+        rows.append(
+            (
+                "scoring.factors.value.benchmark_blend",
+                cur[_vb_slot],
+                best_params[_vb_slot],
+            )
+        )
 
     # Append archetype lifecycle rows when the params vector includes them.
     if len(best_params) > _ARCH_SLOT_OFFSET and len(cur) > _ARCH_SLOT_OFFSET:
@@ -313,25 +331,30 @@ def _diff_table(
                 _idx = _ARCH_SLOT_OFFSET + _ai * len(_ARCH_FIELDS) + _fi
                 if _idx >= len(best_params):
                     continue
-                rows.append((
-                    f"archetype_management.{_alabel}.{_field}",
-                    float(cur[_idx]),
-                    float(best_params[_idx]),
-                ))
+                rows.append(
+                    (
+                        f"archetype_management.{_alabel}.{_field}",
+                        float(cur[_idx]),
+                        float(best_params[_idx]),
+                    )
+                )
 
     # Append candidate-filter rows when the params vector includes them (slots 40-42).
     try:
         from .constants import _CS_FILTER_FIELDS, _CS_FILTER_SLOT_OFFSET
+
         if len(best_params) > _CS_FILTER_SLOT_OFFSET and len(cur) > _CS_FILTER_SLOT_OFFSET:
             for _i, (_, _cs_field, _) in enumerate(_CS_FILTER_FIELDS):
                 _idx = _CS_FILTER_SLOT_OFFSET + _i
                 if _idx >= len(best_params):
                     continue
-                rows.append((
-                    f"candidate_selection.{_cs_field}",
-                    float(cur[_idx]),
-                    float(best_params[_idx]),
-                ))
+                rows.append(
+                    (
+                        f"candidate_selection.{_cs_field}",
+                        float(cur[_idx]),
+                        float(best_params[_idx]),
+                    )
+                )
     except ImportError:
         pass
 
@@ -420,8 +443,9 @@ def build_llm_review_payload(
     for c in candidates:
         safe = {
             "candidate_id": c.get("candidate_id", ""),
-            "alpha_params": {k: v for k, v in c.get("alpha_params", {}).items()
-                             if k in _LLM_ALLOWED_PARAMS},
+            "alpha_params": {
+                k: v for k, v in c.get("alpha_params", {}).items() if k in _LLM_ALLOWED_PARAMS
+            },
             "train": {
                 "total_return": c.get("train_return"),
                 "sharpe": c.get("train_sharpe"),
@@ -485,6 +509,7 @@ def request_llm_tune_review(payload: dict) -> dict:
         raise RuntimeError("ANTHROPIC_API_KEY not set in environment")
 
     from util import BACKTEST_PARAMS
+
     model = BACKTEST_PARAMS.get("llm_review_model", "claude-sonnet-4-6")
 
     schema = (
@@ -530,8 +555,14 @@ def validate_llm_review_response(
 ) -> tuple[bool, list[str]]:
     errors: list[str] = []
 
-    required = ["recommended_candidate_id", "apply_candidate_as_is",
-                 "proposed_adjustments", "rationale", "risk_warnings", "confidence"]
+    required = [
+        "recommended_candidate_id",
+        "apply_candidate_as_is",
+        "proposed_adjustments",
+        "rationale",
+        "risk_warnings",
+        "confidence",
+    ]
     for key in required:
         if key not in response:
             errors.append(f"Missing required key: {key}")

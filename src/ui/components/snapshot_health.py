@@ -7,6 +7,7 @@ Shows:
   - decision_outcomes.parquet row count / fill rate
   - Reports directory inventory
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,9 +23,9 @@ def _file_size(p: Path) -> str:
     b = p.stat().st_size
     if b < 1024:
         return f"{b} B"
-    if b < 1024 ** 2:
-        return f"{b/1024:.1f} KB"
-    return f"{b/1024**2:.1f} MB"
+    if b < 1024**2:
+        return f"{b / 1024:.1f} KB"
+    return f"{b / 1024**2:.1f} MB"
 
 
 def _render_csv_inventory() -> None:
@@ -36,13 +37,17 @@ def _render_csv_inventory() -> None:
 
     rows = []
     for p in files:
-        rows.append({
-            "File": p.name,
-            "Size": _file_size(p),
-            "Modified": pd.Timestamp(p.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"),
-        })
+        rows.append(
+            {
+                "File": p.name,
+                "Size": _file_size(p),
+                "Modified": pd.Timestamp(p.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"),
+            }
+        )
     st.dataframe(pd.DataFrame(rows), width="stretch")
-    st.caption(f"{len(files)} CSV files, total {sum(p.stat().st_size for p in files) / 1024:.0f} KB")
+    st.caption(
+        f"{len(files)} CSV files, total {sum(p.stat().st_size for p in files) / 1024:.0f} KB"
+    )
 
 
 def _render_snapshot_inventory() -> None:
@@ -72,6 +77,7 @@ def _render_outcomes_health() -> None:
 
     try:
         from portfolio.outcome_tracker import load_outcomes
+
         df = load_outcomes()
     except Exception as exc:
         st.error(f"Could not load outcomes: {exc}")
@@ -83,25 +89,35 @@ def _render_outcomes_health() -> None:
 
     # Row counts
     total = len(df)
-    by_type = df["record_type"].value_counts() if "record_type" in df.columns else pd.Series(dtype=int)
+    by_type = (
+        df["record_type"].value_counts() if "record_type" in df.columns else pd.Series(dtype=int)
+    )
     holding_count = int(by_type.get("holding", 0))
     candidate_count = int(by_type.get("candidate", 0))
 
-    metric_row([
-        ("Total records", total, None),
-        ("Holding decisions", holding_count, None),
-        ("Candidate decisions", candidate_count, None),
-    ])
+    metric_row(
+        [
+            ("Total records", total, None),
+            ("Holding decisions", holding_count, None),
+            ("Candidate decisions", candidate_count, None),
+        ]
+    )
 
     # Outcome fill rates
-    outcome_cols = [c for c in ("future_30d_return", "future_90d_return", "premature_exit", "bad_hold") if c in df.columns]
+    outcome_cols = [
+        c
+        for c in ("future_30d_return", "future_90d_return", "premature_exit", "bad_hold")
+        if c in df.columns
+    ]
     if outcome_cols:
         st.divider()
         st.caption("Outcome fill rates (null = not yet backfilled)")
         fill_rows = []
         for col in outcome_cols:
             non_null = df[col].notna().sum()
-            fill_rows.append({"Column": col, "Filled": non_null, "Fill %": f"{non_null/total:.1%}"})
+            fill_rows.append(
+                {"Column": col, "Filled": non_null, "Fill %": f"{non_null / total:.1%}"}
+            )
         st.dataframe(pd.DataFrame(fill_rows), width="stretch")
 
     # Date range
@@ -126,11 +142,13 @@ def _render_reports_inventory() -> None:
 
     rows = []
     for p in sorted(report_files, key=lambda x: x.stat().st_mtime, reverse=True)[:100]:
-        rows.append({
-            "File": str(p.relative_to(reports_dir)),
-            "Size": _file_size(p),
-            "Modified": pd.Timestamp(p.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"),
-        })
+        rows.append(
+            {
+                "File": str(p.relative_to(reports_dir)),
+                "Size": _file_size(p),
+                "Modified": pd.Timestamp(p.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"),
+            }
+        )
     st.dataframe(pd.DataFrame(rows), width="stretch")
 
 

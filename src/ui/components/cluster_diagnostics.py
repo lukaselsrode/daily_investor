@@ -4,6 +4,7 @@ ui/components/cluster_diagnostics.py — Walk-forward cluster concentration char
 Renders timeline of max cluster weight, stacked cluster composition, and
 violation summary from a ClusterTrackingResult.
 """
+
 from __future__ import annotations
 
 import streamlit as st
@@ -14,7 +15,9 @@ def render_cluster_diagnostics(cluster_result) -> None:
     Render cluster concentration diagnostics from a ClusterTrackingResult.
     """
     if cluster_result is None or not cluster_result.snapshots:
-        st.info("Cluster concentration data not available. Run backtest with cluster tracking enabled.")
+        st.info(
+            "Cluster concentration data not available. Run backtest with cluster tracking enabled."
+        )
         return
 
     try:
@@ -25,9 +28,9 @@ def render_cluster_diagnostics(cluster_result) -> None:
         return
 
     snapshots = cluster_result.snapshots
-    days      = [s.day for s in snapshots]
-    max_wts   = [s.max_cluster_weight for s in snapshots]
-    n_held    = [s.n_held for s in snapshots]
+    days = [s.day for s in snapshots]
+    max_wts = [s.max_cluster_weight for s in snapshots]
+    n_held = [s.n_held for s in snapshots]
     n_clusters = cluster_result.n_clusters
 
     # ── Summary cards ─────────────────────────────────────────────────────
@@ -39,24 +42,34 @@ def render_cluster_diagnostics(cluster_result) -> None:
 
     # ── Max cluster weight timeline ───────────────────────────────────────
     fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=days, y=[w * 100 for w in max_wts],
-        mode="lines", name="Max cluster weight %",
-        line=dict(color="#4c8ef5", width=2),
-        hovertemplate="Day %{x}<br>Max cluster: %{y:.1f}%<extra></extra>",
-    ))
+    fig.add_trace(
+        go.Scatter(
+            x=days,
+            y=[w * 100 for w in max_wts],
+            mode="lines",
+            name="Max cluster weight %",
+            line=dict(color="#4c8ef5", width=2),
+            hovertemplate="Day %{x}<br>Max cluster: %{y:.1f}%<extra></extra>",
+        )
+    )
     fig.add_hline(
-        y=35.0, line_dash="dot", line_color="orange",
-        annotation_text="35% threshold", annotation_position="right",
+        y=35.0,
+        line_dash="dot",
+        line_color="orange",
+        annotation_text="35% threshold",
+        annotation_position="right",
     )
     # Shade violations
     violation_days = [s.day for s in snapshots if s.violation]
     if violation_days:
         for vd in violation_days:
             fig.add_vrect(
-                x0=vd - 2, x1=vd + 2,
-                fillcolor="red", opacity=0.10,
-                layer="below", line_width=0,
+                x0=vd - 2,
+                x1=vd + 2,
+                fillcolor="red",
+                opacity=0.10,
+                layer="below",
+                line_width=0,
             )
     fig.update_layout(
         title="Max Cluster Weight Over Time",
@@ -71,18 +84,28 @@ def render_cluster_diagnostics(cluster_result) -> None:
     if cluster_result.cluster_timeline is not None:
         timeline = cluster_result.cluster_timeline
         cluster_colors = [
-            "#4c8ef5", "#f5a623", "#7ed321", "#d0021b", "#9b59b6", "#aaaaaa",
-            "#1abc9c", "#e67e22", "#34495e", "#f39c12",
+            "#4c8ef5",
+            "#f5a623",
+            "#7ed321",
+            "#d0021b",
+            "#9b59b6",
+            "#aaaaaa",
+            "#1abc9c",
+            "#e67e22",
+            "#34495e",
+            "#f39c12",
         ]
         fig2 = go.Figure()
         for cid in range(min(n_clusters, timeline.shape[1])):
-            fig2.add_trace(go.Bar(
-                x=days,
-                y=[timeline[ri, cid] * 100 for ri in range(len(snapshots))],
-                name=f"Cluster {cid}",
-                marker_color=cluster_colors[cid % len(cluster_colors)],
-                hovertemplate=f"Cluster {cid}<br>Day %{{x}}<br>Weight: %{{y:.1f}}%<extra></extra>",
-            ))
+            fig2.add_trace(
+                go.Bar(
+                    x=days,
+                    y=[timeline[ri, cid] * 100 for ri in range(len(snapshots))],
+                    name=f"Cluster {cid}",
+                    marker_color=cluster_colors[cid % len(cluster_colors)],
+                    hovertemplate=f"Cluster {cid}<br>Day %{{x}}<br>Weight: %{{y:.1f}}%<extra></extra>",
+                )
+            )
         fig2.add_hline(y=35.0, line_dash="dot", line_color="orange", opacity=0.5)
         fig2.update_layout(
             barmode="stack",
@@ -98,17 +121,20 @@ def render_cluster_diagnostics(cluster_result) -> None:
     # ── Violation table ────────────────────────────────────────────────────
     if cluster_result.n_violation_days > 0:
         import pandas as pd
+
         rows = []
         for s in snapshots:
             if s.violation:
                 top_cluster = max(s.cluster_weights, key=lambda k: s.cluster_weights[k], default=-1)
-                rows.append({
-                    "Day":              s.day,
-                    "Max cluster weight": f"{s.max_cluster_weight:.1%}",
-                    "Top cluster ID":   top_cluster,
-                    "Top cluster wt":   f"{s.cluster_weights.get(top_cluster, 0):.1%}",
-                    "Positions held":   s.n_held,
-                })
+                rows.append(
+                    {
+                        "Day": s.day,
+                        "Max cluster weight": f"{s.max_cluster_weight:.1%}",
+                        "Top cluster ID": top_cluster,
+                        "Top cluster wt": f"{s.cluster_weights.get(top_cluster, 0):.1%}",
+                        "Positions held": s.n_held,
+                    }
+                )
         with st.expander(f"Violation details ({cluster_result.n_violation_days} days)"):
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
@@ -143,24 +169,27 @@ def render_cluster_attribution_table(sim_result) -> None:
     import pandas as pd
 
     from util import CONCENTRATION_LIMIT_PARAMS as _CLP
+
     max_allowed = float(_CLP.get("max_cluster_weight", 0.35))
 
     st.subheader("Cluster attribution")
     clusters = sorted(set(list(sw) + list(pnl) + list(counts)))
     rows = []
     for c in clusters:
-        rows.append({
-            "cluster": c,
-            "active_weight": f"{sw.get(c, 0.0):.1%}",
-            "max_allowed": f"{max_allowed:.1%}",
-            "PnL": f"${pnl.get(c, 0.0):+,.2f}",
-            "excess_vs_SPY": f"{excess.get(c, 0.0):+.1%}" if c in excess else "—",
-            "trades": counts.get(c, 0),
-            "win_rate": f"{wins.get(c, 0.0):.0%}" if c in wins else "—",
-            "avg_hold (d)": f"{holds.get(c, 0.0):.0f}" if c in holds else "—",
-            "dominant_sectors": dom_sect.get(c, "—"),
-            "dominant_archetypes": dom_arch.get(c, "—"),
-        })
+        rows.append(
+            {
+                "cluster": c,
+                "active_weight": f"{sw.get(c, 0.0):.1%}",
+                "max_allowed": f"{max_allowed:.1%}",
+                "PnL": f"${pnl.get(c, 0.0):+,.2f}",
+                "excess_vs_SPY": f"{excess.get(c, 0.0):+.1%}" if c in excess else "—",
+                "trades": counts.get(c, 0),
+                "win_rate": f"{wins.get(c, 0.0):.0%}" if c in wins else "—",
+                "avg_hold (d)": f"{holds.get(c, 0.0):.0f}" if c in holds else "—",
+                "dominant_sectors": dom_sect.get(c, "—"),
+                "dominant_archetypes": dom_arch.get(c, "—"),
+            }
+        )
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     if dec_counts:

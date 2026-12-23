@@ -144,6 +144,7 @@ discretionary:
     - BABA                  # Qwen inflection + deep-value turnaround — a thesis the algo can't quantify
     - BABU                  # 2x-leveraged BABA — high-conviction expression of the same thesis
                             # (note: leveraged ETFs decay in choppy/sideways tapes — sized for conviction)
+    - NVDA                  # user-pinned conviction hold (2026-12-10)
   # Per-symbol sector/industry reclassification. The source feed (Robinhood/TRBC)
   # mislabels several platform businesses as retailers. Applied right after
   # fundamentals load, so the correction flows EVERYWHERE: the PE/PB valuation
@@ -1051,179 +1052,17 @@ candidate_selection:
   min_post_cooldown_candidates: 5
 ui:
   allow_config_writes: true
-# ── 0DTE social-sentiment watchlist (ANALYSIS / PAPER ONLY) ───────────────────
-# Decision-support tool: pulls public Reddit (and X only if X_BEARER_TOKEN is set) to score
-# ticker hype/sentiment/momentum and print a 0DTE *idea* report. NOT financial advice; places
-# NO orders. `enabled` only gates the 0DTE report; the CLI `odte-social-report` runs on demand
-# regardless. Reddit is fetched via official OAuth when REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET
-# (and optional REDDIT_USER_AGENT) are set, else public JSON, else the Atom/RSS feed.
-#
-# Social news-sentiment enrichment is ALWAYS best-effort and fail-closed: during fetch-data /
-# force-refresh, Reddit/X items are normalized and merged (with source/provenance) into the
-# news substrate the active-sleeve sentiment LLM reads — independent of `enabled`. Set
-# disable_social_news_enrichment: true to opt out.
-options_social:
-  enabled: false                  # gates only the 0DTE report (NOT news enrichment)
-  disable_social_news_enrichment: false  # true = do NOT merge social into news sentiment
-  budget_dollars: 50        # max PAPER budget; start at 0 (observe only)
-  weekday: null             # 0=Mon..6=Sun; the one day/week to look (user-set later)
-  sources: [reddit, x]      # X requires X_BEARER_TOKEN env var + active X API credits
+# ── Social news enrichment (read-only, best effort) ─────────────────────────
+# Normalizes Reddit/X items into the news substrate for active-sleeve sentiment.
+social_news:
+  disable_social_news_enrichment: false
+  sources: [reddit, x]      # X requires X_BEARER_TOKEN and API access
   subreddit: wallstreetbets
   reddit_limit: 50
-  # Optional, bounded comments enrichment (people analyze WSB *comments*, not just posts):
-  # folds the top comments of the top posts into the post text for the sentiment substrate.
-  # OFF by default so always-on news enrichment stays cheap (no extra HTTP during fetch-data).
-  reddit_comments_enrich: false   # true = fetch+fold top comments (OAuth → public JSON; cached)
-  reddit_comments_top_posts: 3    # how many top posts to pull comments for
-  reddit_comments_per_post: 5     # how many top comments per post
-  # X/social collection query. Bounded by design: it asks about the always-watch liquid core
-  # (true-daily 0DTE index ETFs + the most-chattered mega-caps) OR the 0DTE/ODTE terms — it does
-  # NOT enumerate the whole core_universe (that would bloat the query and the API spend). The rest
-  # of the universe still gets X coverage on demand via cross_source_x_enrich, which gives the
-  # tickers actually trending in WSB their own X search. NVDA is intentionally NOT a cashtag here
-  # (employer-restricted; never a trade vehicle). -crypto/-gold/-xauusd drop forex/crypto spam.
-  x_query: "($SPY OR $QQQ OR $IWM OR $SMH OR $AAPL OR $MSFT OR $AMZN OR $META OR $TSLA OR $AMD OR $MU OR $AVGO OR $HOOD OR $COIN OR 0DTE OR ODTE) lang:en -is:retweet -crypto -gold -xauusd"
+  reddit_comments_enrich: false
+  reddit_comments_top_posts: 3
+  reddit_comments_per_post: 5
+  x_query: "($SPY OR $QQQ OR $IWM OR $SMH OR $AAPL OR $MSFT OR $AMZN OR $META OR $TSLA OR $AMD OR $MU OR $AVGO OR $HOOD OR $COIN) lang:en -is:retweet -crypto -gold -xauusd"
   x_limit: 50
-  max_tickers: 10
-  min_mentions: 3
-  # ── Options/0DTE scanning WATCHLIST (NOT an auto-trade list) ────────────────────────────────
-  # This allow-list is what the 0DTE report ranks chatter against, so the report surfaces liquid,
-  # options-suitable underlyings instead of arbitrary all-caps false positives. Surfacing a name
-  # here ≠ trading it: every candidate is still re-checked live (price/chain fetch + spread caps),
-  # and it is decision-support only — the tool places NO orders.
-  #
-  # Selection criteria (evidence-backed; see docs/odte_universe_selection.md for sources):
-  #   • Liquidity: heavy underlying volume + high option open interest ⇒ many MMs quoting ⇒ tight
-  #     fills. Penny-ish ATM bid-ask spreads keep slippage from dominating a tiny-account position.
-  #   • Short-dated availability: SPY/QQQ/IWM carry TRUE daily 0DTE chains (expire every session,
-  #     per Cboe's 6-product set: SPX/SPY/XSP/NDX/QQQ/IWM); the mega-caps & sector ETFs carry
-  #     Mon/Wed/Fri (top names also Tue/Thu in 2026) short-dated chains + standard weeklies.
-  #   • Sector coverage: broad index ETFs + sector ETFs (semis/financials/energy/tech/biotech/
-  #     rates/gold) so the scan isn't single-name-concentrated and diffuses single-stock event risk.
-  #   • Account-fit & compliance: only names this account can actually trade; NO illiquid/meme
-  #     tickers; NVDA is OMITTED as a trade vehicle (employer restriction). If NVDA appears in
-  #     chatter the code surfaces it ONLY as a read-only RESTRICTED_EMPLOYER context card with all
-  #     contracts stripped (RESTRICTED_EMPLOYER_TICKERS in src/data/social_sentiment.py) — enforced
-  #     in code, so this list never needs (and must never be relied on) to keep NVDA out.
-  core_universe:
-  - SPY        # true-daily 0DTE; deepest, penny-wide ATM — the index-ETF backbone
-  - QQQ        # true-daily 0DTE; Nasdaq-100
-  - IWM        # true-daily 0DTE; Russell 2000 small-caps
-  - XSP        # true-daily 0DTE, cash-settled mini-SPX (1/10 SPX notional) — tiny-account-friendly
-               #   IF broker liquidity/spreads are acceptable; SCAN-ONLY, not in the live exec core
-  - SMH        # semis sector ETF (liquid weeklies; semis exposure WITHOUT trading NVDA)
-  - XLF        # financials sector ETF
-  - XLE        # energy sector ETF
-  - XLK        # technology sector ETF
-  - XBI        # biotech sector ETF (event-driven, deep options)
-  - TLT        # long-duration Treasuries (rates/macro hedge leg)
-  - GLD        # gold ETF (macro/risk-off leg; short-dated chains)
-  - AAPL       # mega-cap; among most-liquid single-name short-dated chains
-  - MSFT       # mega-cap
-  - AMZN       # mega-cap
-  - GOOGL      # mega-cap
-  - META       # mega-cap; most-liquid single-name 0DTE tier
-  - TSLA       # mega-cap; highest single-name 0DTE volume tier
-  - AMD        # liquid semis single name (already account-tradable)
-  - MU         # liquid semis single name (already account-tradable)
-  - AVGO       # liquid semis/mega-cap
-  - JPM        # money-center bank; deep, liquid chains
-  - BAC        # money-center bank
-  - HOOD       # fintech/broker the account already trades; liquid weeklies
-  - COIN       # crypto-proxy single name the account already trades; liquid weeklies
-  # Freshness: which posts the 0DTE report counts as "fresh". market_window anchors to US
-  # equity sessions (America/New_York): weekend → since last Friday 16:00 ET; weekday pre-open
-  # → since the previous close; weekday at/after open → since today 09:30 ET. This retains
-  # weekend-accumulated sentiment for Monday prep instead of relying on the UTC calendar day.
-  freshness_mode: market_window   # market_window | rolling (plain max_lookback_hours window)
-  max_lookback_hours: 96          # hard cap on how far back the window can reach
-  market_open_et: "09:30"         # regular-session open (ET)
-  market_close_et: "16:00"        # regular-session close (ET)
-  include_paper_options: true   # attach a PAPER-ONLY same-day option chain idea (yfinance; no orders)
-
-# ── 0DTE execution-conversion knobs (2026-08-02 risk-on retune) ───────────────
-# Read by src/data/odte_config.py; every key has a code default, so deleting a
-# key (or this whole section) reverts that knob. These tune the CONVERSION
-# layer only — the execution-safety invariants (60s lease hard cap, 1-contract
-# PARTIAL_ACCOUNT limit, single-use leases, FULL_ACCOUNT_A_PLUS proof) are NOT
-# config-tunable by design.
-# Context: week of 2026-07-27 produced 0 trades — every qualified setup died on
-# a 60s freshness cascade, a precompute-anchored no-chase rail, a flat $120
-# debit ceiling, or the CHOP→A+-only bar. User directive 2026-08-02: risk-on
-# but disciplined; 2 trades/day cap; 3-4 trades/week target.
-odte:
-  scan_universe: [SPY, QQQ, XSP, IWM]   # tape counted for confirmation/dissent
-  executable_universe: [SPY, QQQ, IWM]  # candidates may convert; XSP is scan-only
-  chase_band_fraction: 0.15       # max fill above the CONFIRM_ENTRY anchor quote
-  max_debit_fraction: 0.60        # full-tier debit cap as fraction of BP (was 0.50)
-  b_plus_debit_fraction: 0.30     # half-size tier for B+ setups on CHOP days
-  a_plus_min_confirmations: 3     # A+ = confirmed + >=3 confirmers + 0 dissenters
-  b_plus_min_confirmations: 2     # B+ = confirmed + >=2 confirmers + <=1 dissenter
-  b_plus_max_dissenters: 1
-  b_plus_min_vehicle_score: 3     # WATCH verdict acceptable for B+ at/above this score
-  good_day_min_score: 4           # unchanged default; tune only on telemetry evidence
-  daily_trade_budget: 1           # E0 RE-ARM 2026-08-21 evening (operator GO "do it" on the
-                                  # early-entry study): the halt's long-side revival trigger is
-                                  # exercised early on a QUALIFIED pass — E0-15MIN first-break
-                                  # is the only family ever to clear placebo + incumbent + the
-                                  # structural breakeven on holdout (60.9% scalp / 64 entries;
-                                  # data/odte/reports/early_entry_study_2026-08-21.md). Bounded
-                                  # by the 4-bullet stop rule below; the 2026-08-21 FINAL-HALT
-                                  # rationale (seller side triple-locked) is unchanged and its
-                                  # $2k+margin+L3 trigger still stands.
-  # ── E0-15MIN entry family (2026-08-21 study; armed for 2026-08-24 open) ──
-  # The signal RULE (15-min range, first-break on bar close + VWAP, SPY ref, -0.60 raced stop)
-  # is FROZEN in src/data/odte_e0.py and deliberately not tunable here.
-  entry_family: e0_15min          # 'alignment' restores the incumbent 3-index chain
-  e0_confirm_window_minutes: 10   # a fire older than this parks — lateness is the failure mode
-  e0_stop_rule_armed_at: "2026-08-24"  # 4-bullet self-halt clock starts Monday's open
-  e0_stop_rule_bullets: 4         # gate refuses once 4 closed since armed_at at net <= 0
-  # Regime gate (2026-08-26 week-one review): live entries only while the paper forward walk's
-  # trailing-10 decided record >= 50% (walk-forward replay: taken fires 58% vs skipped 45%; no
-  # market feature involved — nothing to curve-fit). Parked at flip time (2-of-10); re-arms
-  # itself when the paper record recovers. Veto: e0_regime_cold. Delete key to disable.
-  e0_regime_gate_trailing: 10
-  e0_regime_gate_min_winrate: 0.50
-  daily_budget_aplus_uncapped: false  # STAYS false (was the halt setting): a_plus was the losing
-                                  # cohort — it gets NO budget bypass under the resume spec.
-                                  # (a net-red day hard-stops at the cap — anti-tilt survives).
-                                  # NOTE: absent OR wrong-typed falls back to the code default,
-                                  # which is True — a quoted "false" leaves this ON. Use a bare
-                                  # false to disable.
-  reentry_cooldown_minutes: 20    # min gap between a close and the next entry
-  green_reentry_min_bp_multiple: 1.5  # re-entry after green armed when BP >= mult*cost
-  green_reentry_auto_arm: true    # back ON 2026-08-14 PM with the STRICT bar below — the -$49/4
-                                  # losers were all SAME-tier re-entries under the old
-                                  # same-or-better bar; strictly-better blocks exactly them.
-  green_reentry_require_better_tier: true  # re-entry tier must EXCEED the winning tier
-  lease_ttl_seconds: 60           # default lease TTL (hard cap 60s stays in code)
-  snapshot_ttl_seconds: 120       # market+broker snapshot freshness at authorize
-  confirm_conversion_sla_seconds: 180  # CONFIRM_ENTRY -> disposition accountability SLA
-  spread_cap_fraction: 0.25       # computed spread_cap_check ceiling in odte-convert
-  # ── W33 entry fences (2026-08-14, pre-registered; delete a key to roll it back) ──
-  min_entry_premium: 0.60         # all recent losers entered <= $0.50; every winner >= $0.64
-  midday_full_tier_after_et_hour: 13   # after 13:00 ET new entries need tier >= full (1w/6, -$49)
-  daily_loss_floor_dollars: 45    # 2026-08-20 (operator, mid-session): "don't kill the day —
-                                  # this shouldn't be the end of the day" after the -$32 IWM
-                                  # stop tripped the -$15 resume floor. Intent: the BUDGET caps
-                                  # the day, not the first loss. At 45 one stop never ends the
-                                  # day; worst day ~= two stops (~-$70 absolute worst w/ 2-lot
-                                  # second entry). Was 15 (resume), 30 (W33).
-  tier_max_contracts_full: 2      # 2026-08-18 evening (operator): tier sizing restored to 2 on
-  tier_max_contracts_aplus: 2     # the resume — the lateness autopsy convicted the ENTRY timing,
-                                  # not the sizing; with budget 1/day + freshness gate the worst
-                                  # day is ONE fresh 2-lot stop (~-$40). b_plus stays 1.
-  max_signal_age_minutes: 20      # RESUME 2026-08-18 FRESHNESS GATE (the autopsy's core finding):
-                                  # entries >15m after the move's first signal went 0-for-7
-                                  # (-$156); winners entered ~11m in. Veto: entry_signal_stale.
-  shadow_validation_enabled: true # 2026-08-18 halt: track vetoed-but-clean confirms with real
-                                  # quotes (would-be entries) to validate the freshness spec at
-                                  # zero dollars — see reports/entry_signal_autopsy_2026-08-18.md
-  confirm_detector_enabled: true  # 2026-08-18 latency fix: daemon-side confirm detection +
-                                  # controller poke (median 297s / p90 417s tick-spacing gap
-                                  # -> seconds). Delete key (or false) + daemon restart = off.
-  confirm_poke_cooldown_seconds: 90   # re-poke floor per (symbol,direction) while confirm holds
-  watchdog_realert_minutes: 10    # re-alert when a candidate persists unchanged
-  weekly_trade_target_min: 3
-  weekly_trade_target_max: 4
-  zero_trade_tripwire_weekday: 2  # 0=Mon; advisory fires if 0 trades by Wednesday
+  # Baseline ticker recognition; current news and cached universe symbols are added at runtime.
+  core_universe: [SPY, QQQ, IWM, XSP, SMH, XLF, XLE, XLK, XBI, TLT, GLD, AAPL, MSFT, AMZN, GOOGL, META, TSLA, AMD, MU, AVGO, JPM, BAC, HOOD, COIN]

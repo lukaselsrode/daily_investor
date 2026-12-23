@@ -99,27 +99,38 @@ class BacktestEngine:
             save_artifacts:  If True, persist CSV/JSON artifacts to reports/backtests/.
             run_label:       Optional human-readable tag appended to artifact file names.
         """
-        precomp  = load_and_precompute(n_days, mode=mode)
+        precomp = load_and_precompute(n_days, mode=mode)
         if regime_scope != "all":
             from .regime_scope import apply_regime_scope
+
             precomp, regime_meta = apply_regime_scope(precomp, regime_scope)
             logger.info(
                 "Regime-scoped backtest: %s -> %s (%s/%s days, slice=%s:%s)",
-                regime_meta["requested"], regime_meta["effective"],
-                regime_meta["selected_days"], regime_meta["total_days"],
-                regime_meta["start_day"], regime_meta["end_day"],
+                regime_meta["requested"],
+                regime_meta["effective"],
+                regime_meta["selected_days"],
+                regime_meta["total_days"],
+                regime_meta["start_day"],
+                regime_meta["end_day"],
             )
         actual_n = precomp.prices.shape[0]
 
         train_slice, val_slice = split_price_window(actual_n, train_pct)
         effective_val = val_slice if with_validation else None
 
-        report = run_backtest_report(precomp, params, train_slice, effective_val,
-                                     cluster_tracking=cluster_tracking, scope=scope)
+        report = run_backtest_report(
+            precomp,
+            params,
+            train_slice,
+            effective_val,
+            cluster_tracking=cluster_tracking,
+            scope=scope,
+        )
 
         if save_artifacts:
             try:
                 from .artifacts import save_backtest_result
+
                 saved_paths = save_backtest_result(report, run_label=run_label, scope=scope)
                 logger.info("Backtest artifacts saved: %s", list(saved_paths.values()))
             except Exception as exc:
@@ -152,7 +163,7 @@ class BacktestEngine:
         Use .should_apply() to get the write-or-not decision including the
         apply_flag / force_apply / auto_apply_if_valid logic.
         """
-        precomp  = load_and_precompute(n_days, mode=mode)
+        precomp = load_and_precompute(n_days, mode=mode)
         actual_n = precomp.prices.shape[0]
 
         return self._validator.split_and_validate(

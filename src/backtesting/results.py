@@ -15,6 +15,7 @@ from .types import BacktestReport, SimResult
 @dataclass
 class BacktestResult:
     """Extended result container returned by BacktestEngine."""
+
     report: BacktestReport
     n_days: int
     mode: str
@@ -74,6 +75,7 @@ class BacktestResult:
 @dataclass
 class ValidationResult:
     """Output of WalkForwardValidator.split_and_validate()."""
+
     passed: bool
     reasons: list[str]
     report: BacktestReport

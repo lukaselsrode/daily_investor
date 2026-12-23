@@ -3,6 +3,7 @@ ui/components/common.py — Shared UI utilities.
 
 Import these helpers instead of repeating display patterns in every component.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,6 +15,7 @@ import streamlit as st
 # ---------------------------------------------------------------------------
 # Metric display
 # ---------------------------------------------------------------------------
+
 
 def metric_row(metrics: list[tuple[str, Any, str | None]], cols: int = 4) -> None:
     """Render a row of st.metric cards. Each tuple: (label, value, delta)."""
@@ -35,10 +37,10 @@ def pct_metric(label: str, val: float, ref: float = 0.0, col=None) -> None:
 # ---------------------------------------------------------------------------
 
 _BADGE_COLOURS = {
-    "ok":      ("#27ae60", "✓"),
-    "warn":    ("#e67e22", "⚠"),
-    "error":   ("#e74c3c", "✗"),
-    "info":    ("#2980b9", "ℹ"),
+    "ok": ("#27ae60", "✓"),
+    "warn": ("#e67e22", "⚠"),
+    "error": ("#e74c3c", "✗"),
+    "info": ("#2980b9", "ℹ"),
     "neutral": ("#7f8c8d", "·"),
 }
 
@@ -56,6 +58,7 @@ def status_badge(text: str, level: str = "info") -> None:
 # Warning / info banners
 # ---------------------------------------------------------------------------
 
+
 def warn_banner(msg: str) -> None:
     st.warning(f"⚠️ {msg}")
 
@@ -72,6 +75,7 @@ def error_banner(msg: str) -> None:
 # Empty state
 # ---------------------------------------------------------------------------
 
+
 def empty_state(title: str, hint: str = "") -> None:
     st.markdown(
         f"<div style='text-align:center;padding:2rem;color:#888'>"
@@ -86,6 +90,7 @@ def empty_state(title: str, hint: str = "") -> None:
 # ---------------------------------------------------------------------------
 # DataFrame helpers
 # ---------------------------------------------------------------------------
+
 
 def df_download(df: pd.DataFrame, filename: str, label: str = "⬇ Download CSV") -> None:
     """Add a download button for a DataFrame."""
@@ -124,6 +129,7 @@ def styled_df(
 # Config diff viewer
 # ---------------------------------------------------------------------------
 
+
 def yaml_diff_viewer(diff_text: str) -> None:
     """Render a unified diff with syntax-like colouring."""
     lines = diff_text.splitlines()
@@ -139,9 +145,7 @@ def yaml_diff_viewer(diff_text: str) -> None:
             rendered.append(line)
     st.markdown(
         "<pre style='background:#1e1e1e;color:#d4d4d4;padding:1rem;"
-        "border-radius:4px;overflow:auto;font-size:12px'>"
-        + "\n".join(rendered)
-        + "</pre>",
+        "border-radius:4px;overflow:auto;font-size:12px'>" + "\n".join(rendered) + "</pre>",
         unsafe_allow_html=True,
     )
 
@@ -149,6 +153,7 @@ def yaml_diff_viewer(diff_text: str) -> None:
 # ---------------------------------------------------------------------------
 # Run command preview
 # ---------------------------------------------------------------------------
+
 
 def cmd_preview(cmd: str, note: str = "") -> None:
     st.code(cmd, language="bash")
@@ -160,6 +165,7 @@ def cmd_preview(cmd: str, note: str = "") -> None:
 # Section divider with label
 # ---------------------------------------------------------------------------
 
+
 def section(title: str, caption: str = "") -> None:
     st.divider()
     st.subheader(title)
@@ -170,6 +176,7 @@ def section(title: str, caption: str = "") -> None:
 # ---------------------------------------------------------------------------
 # Freshness label
 # ---------------------------------------------------------------------------
+
 
 def freshness_label(path: Path | None) -> str:
     """Return a human-readable freshness string from a dated filename."""

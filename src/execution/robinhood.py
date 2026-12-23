@@ -20,6 +20,30 @@ from .base import BrokerAdapter, OrderResult
 logger = logging.getLogger(__name__)
 
 
+class _PaginationFilter:
+    """Text stream that swallows robin_stocks' per-page progress lines."""
+
+    _NOISE = ("Loading page ", "Found Additional pages.")
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self._drop_newline = False
+
+    def write(self, text: str) -> int:
+        # print() writes the message and its newline as two separate calls.
+        if any(text.startswith(n) for n in self._NOISE):
+            self._drop_newline = True
+            return len(text)
+        if self._drop_newline and text == "\n":
+            self._drop_newline = False
+            return 1
+        self._drop_newline = False
+        return self._inner.write(text)
+
+    def flush(self) -> None:
+        self._inner.flush()
+
+
 class RobinhoodBroker(BrokerAdapter):
     """
     Live broker backed by robin_stocks.
@@ -41,10 +65,48 @@ class RobinhoodBroker(BrokerAdapter):
     def __init__(self) -> None:
         try:
             import robin_stocks.robinhood as rb
+
             self._rb = rb
         except ImportError as e:
             raise RuntimeError("robin_stocks not installed") from e
         self._orders_cache: list | None = None
+        self._install_default_request_timeout()
+        self._quiet_pagination_output()
+
+    # robin_stocks issues every GET as SESSION.get(url) with NO timeout, so one
+    # half-open connection blocks forever (2026-12-22: quote batch 36 hung for four
+    # hours and no snapshot was written). POSTs already pass timeout=16.
+    _DEFAULT_REQUEST_TIMEOUT_S: float = 30.0
+
+    def _quiet_pagination_output(self) -> None:
+        """Drop robin_stocks' "Found Additional pages." / "Loading page N ..." chatter.
+
+        The library prints one line per page through its own output stream; a full
+        order-history read is 14+ such lines that carry no information. Everything
+        else it prints (login prompts, ticker warnings) still reaches the terminal.
+        """
+        helper = getattr(self._rb, "helper", None)
+        if helper is None or isinstance(helper.get_output(), _PaginationFilter):
+            return
+        helper.set_output(_PaginationFilter(helper.get_output()))
+
+    def _install_default_request_timeout(self) -> None:
+        try:
+            session = self._rb.helper.SESSION
+        except AttributeError:
+            return
+        if getattr(session, "_di_default_timeout", False):
+            return
+        _request = session.request
+        _timeout = self._DEFAULT_REQUEST_TIMEOUT_S
+
+        def _request_with_timeout(method, url, **kwargs):
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = _timeout
+            return _request(method, url, **kwargs)
+
+        session.request = _request_with_timeout
+        session._di_default_timeout = True
 
     # Robinhood pays fractional orders from cash (never margin) and validates
     # quantity × ask at submission. robin_stocks converts dollars to a share count
@@ -60,17 +122,22 @@ class RobinhoodBroker(BrokerAdapter):
     # and the sleeve accounting never noticed). Poll briefly for a terminal state.
     _ORDER_SETTLE_TIMEOUT_S: float = 8.0
     _ORDER_SETTLE_POLL_S: float = 2.0
-    _ORDER_FAILED_STATES: frozenset[str] = frozenset({"rejected", "cancelled", "canceled", "failed"})
+    _ORDER_FAILED_STATES: frozenset[str] = frozenset(
+        {"rejected", "cancelled", "canceled", "failed"}
+    )
 
     # ------------------------------------------------------------------
     # Auth
     # ------------------------------------------------------------------
 
-    def login(self, username: str | None, password: str | None, mfa_secret: str | None = None) -> None:
+    def login(
+        self, username: str | None, password: str | None, mfa_secret: str | None = None
+    ) -> None:
         if not username or not password:
             raise ValueError("Missing required env vars: RB_ACCT and RB_CREDS must be set in .env")
 
         import pyotp
+
         mfa_code = None
         if mfa_secret:
             mfa_secret = mfa_secret.strip().replace(" ", "").replace("-", "").upper()
@@ -108,12 +175,13 @@ class RobinhoodBroker(BrokerAdapter):
                 )
 
         try:
-            resp = self._rb.login(username=username, password=password, mfa_code=mfa_code, store_session=True)
+            resp = self._login_with_deadline(username, password, mfa_code)
             _verify(resp, "automatic login")
             logger.info("Logged in to Robinhood")
         except Exception as e:
             if "mfa_required" in str(e).lower() and not mfa_code:
-                mfa_code = input("Enter MFA code: ").strip()
+                from core.progress import read_input
+                mfa_code = read_input("Enter MFA code: ").strip()
                 resp = self._rb.login(
                     username=username, password=password, mfa_code=mfa_code, store_session=True
                 )
@@ -122,19 +190,80 @@ class RobinhoodBroker(BrokerAdapter):
             else:
                 raise
 
+    # A device-approval challenge lives 5 minutes; past that it can never validate.
+    _LOGIN_DEADLINE_S: int = 330
+
+    def _login_with_deadline(self, username: str, password: str, mfa_code: str | None):
+        """rb.login with a hard deadline.
+
+        robin_stocks polls the push-approval status in a `while True` that only
+        exits on "validated" — an "expired" challenge spins forever (2026-12-02).
+        The expired challenge came from a stale ~/.tokens/robinhood.pickle: its
+        old device token goes into the login payload and Robinhood answers with
+        that device's dead challenge. On deadline, move the pickle aside so the
+        next run starts from a fresh device token and a fresh prompt.
+        """
+        import signal
+        import threading
+
+        def _call():
+            return self._rb.login(
+                username=username, password=password, mfa_code=mfa_code, store_session=True
+            )
+
+        if threading.current_thread() is not threading.main_thread() or not hasattr(
+            signal, "SIGALRM"
+        ):
+            return _call()
+
+        # BaseException, not TimeoutError: robin_stocks wraps the approval poll in
+        # `except Exception: print(...)` and returns None, and urllib3 turns a
+        # builtin TimeoutError raised mid-read into a ReadTimeout — either way the
+        # cleanup below never ran. `fired` also covers a deadline that is swallowed.
+        class _LoginDeadline(BaseException):
+            pass
+
+        fired = False
+
+        def _on_deadline(_signum, _frame):
+            nonlocal fired
+            fired = True
+            raise _LoginDeadline("device approval was not validated in time")
+
+        previous = signal.signal(signal.SIGALRM, _on_deadline)
+        signal.alarm(self._LOGIN_DEADLINE_S)
+        try:
+            resp = _call()
+            if not fired:
+                return resp
+            raise _LoginDeadline("device approval was not validated in time")
+        except _LoginDeadline as e:
+            pickle_path = os.path.join(os.path.expanduser("~"), ".tokens", "robinhood.pickle")
+            if os.path.isfile(pickle_path):
+                os.replace(pickle_path, pickle_path + ".stale")
+            raise RuntimeError(
+                f"Robinhood login timed out after {self._LOGIN_DEADLINE_S}s ({e}). "
+                f"Any stale session file was moved aside — re-run and approve the "
+                f"NEW prompt in the Robinhood app within 5 minutes."
+            ) from e
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
     # ------------------------------------------------------------------
     # Internal retry helper
     # ------------------------------------------------------------------
 
     def _retry(self, fn, *args, max_retries: int = 3, retry_on_none: bool = False, **kwargs):
         import random
+
         for attempt in range(max_retries):
             try:
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 msg = str(exc).lower()
                 if "429" in msg or "too many requests" in msg or "throttle" in msg:
-                    wait = (2 ** attempt) * (1.0 + random.random())
+                    wait = (2**attempt) * (1.0 + random.random())
                     logger.warning(
                         f"Rate-limited on {fn.__name__} (attempt {attempt + 1}/{max_retries}), "
                         f"sleeping {wait:.1f}s"
@@ -143,7 +272,7 @@ class RobinhoodBroker(BrokerAdapter):
                     continue
                 raise
             if result is None and retry_on_none and attempt < max_retries - 1:
-                wait = (2 ** attempt) * (1.0 + random.random())
+                wait = (2**attempt) * (1.0 + random.random())
                 logger.warning(
                     f"{fn.__name__} returned None (possible 429) — "
                     f"attempt {attempt + 1}/{max_retries}, sleeping {wait:.1f}s"
@@ -188,7 +317,9 @@ class RobinhoodBroker(BrokerAdapter):
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
         try:
             res = self._retry(
-                self._rb.orders.order_buy_fractional_by_price, symbol, amount,
+                self._rb.orders.order_buy_fractional_by_price,
+                symbol,
+                amount,
                 retry_on_none=True,
             )
         except Exception as e:
@@ -222,7 +353,9 @@ class RobinhoodBroker(BrokerAdapter):
     def buy_whole(self, symbol: str, quantity: int) -> OrderResult:
         try:
             res = self._retry(
-                self._rb.orders.order_buy_market, symbol, quantity,
+                self._rb.orders.order_buy_market,
+                symbol,
+                quantity,
                 retry_on_none=True,
             )
         except Exception as e:
@@ -269,7 +402,8 @@ class RobinhoodBroker(BrokerAdapter):
                 instruments = self._rb.get_instruments_by_symbols(symbol) or []
                 inst_url = next(
                     (
-                        i["url"] for i in instruments
+                        i["url"]
+                        for i in instruments
                         if i and i.get("url") and i.get("symbol") == symbol
                     ),
                     None,
@@ -280,13 +414,13 @@ class RobinhoodBroker(BrokerAdapter):
             # Prefer open positions (cheaper; get_all_positions includes every
             # position ever traded, with qty 0 for closed ones).
             get_positions = (
-                getattr(self._rb, "get_open_stock_positions", None)
-                or self._rb.get_all_positions
+                getattr(self._rb, "get_open_stock_positions", None) or self._rb.get_all_positions
             )
             live_positions = get_positions() or []
             live_pos = next(
                 (
-                    p for p in live_positions
+                    p
+                    for p in live_positions
                     if (inst_url is not None and p.get("instrument") == inst_url)
                     or p.get("symbol") == symbol  # fallback for sources that include it
                 ),
@@ -314,12 +448,17 @@ class RobinhoodBroker(BrokerAdapter):
         try:
             if is_fractional:
                 res = self._retry(
-                    self._rb.orders.order_sell_fractional_by_quantity, symbol, quantity,
+                    self._rb.orders.order_sell_fractional_by_quantity,
+                    symbol,
+                    quantity,
                     retry_on_none=True,
                 )
             else:
                 res = self._retry(
-                    self._rb.order_sell_market, symbol, int(quantity), timeInForce="gfd",
+                    self._rb.order_sell_market,
+                    symbol,
+                    int(quantity),
+                    timeInForce="gfd",
                     retry_on_none=True,
                 )
         except Exception as e:
@@ -330,7 +469,9 @@ class RobinhoodBroker(BrokerAdapter):
 
         if not res:
             logger.warning(f"Sell order returned None for {symbol}")
-            return OrderResult(symbol, "sell", 0.0, quantity, False, None, "rejected", "None response")
+            return OrderResult(
+                symbol, "sell", 0.0, quantity, False, None, "rejected", "None response"
+            )
 
         order_id = res.get("id")
         if not order_id:
@@ -338,9 +479,13 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"Sell rejected for {symbol}: {detail}")
             return OrderResult(symbol, "sell", 0.0, quantity, False, None, "rejected", detail)
 
+        # Same confirmation the buy path does: an order id only means "accepted".
+        state, reject = self._await_order_state(order_id, res.get("state", "confirmed"))
+        if reject:
+            logger.warning(f"{symbol}: sell qty={quantity} placed then {state} — {reject}")
+            return OrderResult(symbol, "sell", 0.0, quantity, False, order_id, state, reject)
         logger.info(
-            f"Sell order placed for {symbol}: qty={quantity}, "
-            f"state={res.get('state')}, id={order_id[:8]}..."
+            f"Sell order placed for {symbol}: qty={quantity}, state={state}, id={order_id[:8]}..."
         )
         return OrderResult(
             symbol=symbol,
@@ -349,7 +494,7 @@ class RobinhoodBroker(BrokerAdapter):
             quantity=quantity,
             success=True,
             order_id=order_id,
-            state=res.get("state", "confirmed"),
+            state=state,
         )
 
     # ------------------------------------------------------------------
@@ -459,7 +604,8 @@ class RobinhoodBroker(BrokerAdapter):
             wanted = (os.getenv("RB_DEPOSIT_BANK") or "").strip().lower()
             if wanted:
                 accounts = [
-                    a for a in accounts
+                    a
+                    for a in accounts
                     if str(a.get("bank_account_nickname", "")).strip().lower() == wanted
                 ]
                 if not accounts:
@@ -511,16 +657,18 @@ class RobinhoodBroker(BrokerAdapter):
 
         rows = []
         for d in dividends:
-            url    = d.get("instrument", "")
+            url = d.get("instrument", "")
             symbol = url_to_symbol.get(url, "")
             amount = float(d.get("amount") or 0)
-            rows.append({
-                "symbol":      symbol,
-                "record_date": d.get("record_date", ""),
-                "paid_at":     d.get("paid_at", ""),
-                "state":       d.get("state", ""),
-                "amount":      amount,
-            })
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "record_date": d.get("record_date", ""),
+                    "paid_at": d.get("paid_at", ""),
+                    "state": d.get("state", ""),
+                    "amount": amount,
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -556,7 +704,7 @@ class RobinhoodBroker(BrokerAdapter):
                 positions = self._rb.get_open_stock_positions() or []
                 phase1 = 0
                 for pos in positions:
-                    inst_url   = pos.get("instrument")
+                    inst_url = pos.get("instrument")
                     created_at = pos.get("created_at")
                     if not inst_url or not created_at:
                         continue

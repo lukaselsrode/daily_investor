@@ -26,10 +26,12 @@ import streamlit as st
 # Data helpers (cached)
 # ---------------------------------------------------------------------------
 
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _list_snaps() -> list[tuple[datetime.date, str]]:
     try:
         from strategy.snapshots import list_snapshots
+
         return [(d, str(p)) for d, p in list_snapshots()]
     except Exception:
         return []
@@ -38,11 +40,13 @@ def _list_snaps() -> list[tuple[datetime.date, str]]:
 @st.cache_data(ttl=300, show_spinner=False)
 def _run_ic(horizon_days: int, factor_cols: tuple[str, ...]) -> pd.DataFrame:
     from strategy.snapshots import compute_forward_ic
+
     return compute_forward_ic(horizon_days=horizon_days, factor_cols=list(factor_cols))
 
 
 def _backfill() -> int:
     from strategy.snapshots import backfill_from_csvs
+
     return backfill_from_csvs()
 
 
@@ -51,17 +55,17 @@ def _backfill() -> int:
 # ---------------------------------------------------------------------------
 
 _FACTOR_LABELS = {
-    "value_score":    "Value",
+    "value_score": "Value",
     "momentum_score": "Momentum",
-    "quality_score":  "Quality",
-    "income_score":   "Income",
+    "quality_score": "Quality",
+    "income_score": "Income",
 }
 
 _HORIZON_OPTIONS = {
-    "1 week  (7 d)":  7,
+    "1 week  (7 d)": 7,
     "2 weeks (14 d)": 14,
     "1 month (21 d)": 21,
-    "3 months (63 d)":63,
+    "3 months (63 d)": 63,
 }
 
 _IC_VERDICT = [
@@ -71,6 +75,7 @@ _IC_VERDICT = [
     (-0.05, "weak negative"),
     (float("-inf"), "negative"),
 ]
+
 
 def _ic_label(ic: float) -> str:
     for threshold, label in _IC_VERDICT:
@@ -94,6 +99,7 @@ def _ic_color(ic: float) -> str:
 # ---------------------------------------------------------------------------
 # Main render
 # ---------------------------------------------------------------------------
+
 
 def render() -> None:
     st.title("📡 Rolling IC Analysis")
@@ -124,7 +130,7 @@ def render() -> None:
     span_days = (last_date - first_date).days
 
     cov1, cov2, cov3 = st.columns(3)
-    cov1.metric("Snapshots",  n_snaps)
+    cov1.metric("Snapshots", n_snaps)
     cov2.metric("Date range", f"{first_date} → {last_date}")
     cov3.metric("Span", f"{span_days} days")
 
@@ -166,7 +172,11 @@ def render() -> None:
     with cc3:
         rolling_window = st.number_input(
             "Rolling ICIR window (periods)",
-            min_value=2, max_value=20, value=3, step=1, key="ic_roll_win",
+            min_value=2,
+            max_value=20,
+            value=3,
+            step=1,
+            key="ic_roll_win",
         )
 
     if not chosen_factors:
@@ -206,20 +216,22 @@ def render() -> None:
         if s.empty:
             continue
         mean_ic = float(s.mean())
-        std_ic  = float(s.std()) if len(s) > 1 else float("nan")
-        icir    = mean_ic / std_ic if std_ic and std_ic > 0 else float("nan")
-        t_stat  = mean_ic / (std_ic / np.sqrt(len(s))) if std_ic and std_ic > 0 else float("nan")
-        hit     = float((s > 0).mean())
-        summary_rows.append({
-            "Factor":    _FACTOR_LABELS.get(factor, factor),
-            "Mean IC":   round(mean_ic, 4),
-            "Std IC":    round(std_ic,  4),
-            "ICIR":      round(icir,    3) if not np.isnan(icir) else None,
-            "t-stat":    round(t_stat,  2) if not np.isnan(t_stat) else None,
-            "Hit rate":  f"{hit:.0%}",
-            "Periods":   len(s),
-            "Signal":    _ic_label(mean_ic),
-        })
+        std_ic = float(s.std()) if len(s) > 1 else float("nan")
+        icir = mean_ic / std_ic if std_ic and std_ic > 0 else float("nan")
+        t_stat = mean_ic / (std_ic / np.sqrt(len(s))) if std_ic and std_ic > 0 else float("nan")
+        hit = float((s > 0).mean())
+        summary_rows.append(
+            {
+                "Factor": _FACTOR_LABELS.get(factor, factor),
+                "Mean IC": round(mean_ic, 4),
+                "Std IC": round(std_ic, 4),
+                "ICIR": round(icir, 3) if not np.isnan(icir) else None,
+                "t-stat": round(t_stat, 2) if not np.isnan(t_stat) else None,
+                "Hit rate": f"{hit:.0%}",
+                "Periods": len(s),
+                "Signal": _ic_label(mean_ic),
+            }
+        )
 
     if not summary_rows:
         st.info("Not enough data to build summary table.")
@@ -260,21 +272,36 @@ def render() -> None:
             color = colors[i % len(colors)]
             label = _FACTOR_LABELS.get(factor, factor)
 
-            fig.add_trace(go.Scatter(
-                x=s.index, y=s.values,
-                mode="lines+markers",
-                name=label,
-                line=dict(color=color, width=2),
-                marker=dict(size=5),
-                hovertemplate=f"{label}<br>Date: %{{x}}<br>IC: %{{y:.4f}}<extra></extra>",
-            ))
+            fig.add_trace(
+                go.Scatter(
+                    x=s.index,
+                    y=s.values,
+                    mode="lines+markers",
+                    name=label,
+                    line=dict(color=color, width=2),
+                    marker=dict(size=5),
+                    hovertemplate=f"{label}<br>Date: %{{x}}<br>IC: %{{y:.4f}}<extra></extra>",
+                )
+            )
 
             # Zero line reference
-        fig.add_hline(y=0,    line_dash="solid", line_color="black",  line_width=1)
-        fig.add_hline(y=0.05, line_dash="dot",   line_color="green",  line_width=1,
-                      annotation_text="IC=0.05 (useful)", annotation_position="right")
-        fig.add_hline(y=-0.05,line_dash="dot",   line_color="red",    line_width=1,
-                      annotation_text="IC=−0.05", annotation_position="right")
+        fig.add_hline(y=0, line_dash="solid", line_color="black", line_width=1)
+        fig.add_hline(
+            y=0.05,
+            line_dash="dot",
+            line_color="green",
+            line_width=1,
+            annotation_text="IC=0.05 (useful)",
+            annotation_position="right",
+        )
+        fig.add_hline(
+            y=-0.05,
+            line_dash="dot",
+            line_color="red",
+            line_width=1,
+            annotation_text="IC=−0.05",
+            annotation_position="right",
+        )
 
         fig.update_layout(
             title=f"Factor IC — {horizon_label} forward horizon",
@@ -304,7 +331,7 @@ def render() -> None:
         if len(s) < rolling_window:
             continue
         roll_mean = s.rolling(rolling_window).mean()
-        roll_std  = s.rolling(rolling_window).std()
+        roll_std = s.rolling(rolling_window).std()
         roll_icir = roll_mean / roll_std.replace(0, float("nan"))
         roll_rows[_FACTOR_LABELS.get(factor, factor)] = roll_icir
 
@@ -312,20 +339,39 @@ def render() -> None:
         roll_df = pd.DataFrame(roll_rows)
         try:
             import plotly.graph_objects as go
+
             fig2 = go.Figure()
             for col in roll_df.columns:
-                fig2.add_trace(go.Scatter(
-                    x=roll_df.index, y=roll_df[col],
-                    mode="lines", name=col, line=dict(width=2),
-                ))
+                fig2.add_trace(
+                    go.Scatter(
+                        x=roll_df.index,
+                        y=roll_df[col],
+                        mode="lines",
+                        name=col,
+                        line=dict(width=2),
+                    )
+                )
             fig2.add_hline(y=0, line_dash="solid", line_color="black", line_width=1)
-            fig2.add_hline(y=0.5,  line_dash="dot", line_color="green", line_width=1,
-                           annotation_text="ICIR=0.5", annotation_position="right")
-            fig2.add_hline(y=-0.5, line_dash="dot", line_color="red",   line_width=1,
-                           annotation_text="ICIR=−0.5", annotation_position="right")
+            fig2.add_hline(
+                y=0.5,
+                line_dash="dot",
+                line_color="green",
+                line_width=1,
+                annotation_text="ICIR=0.5",
+                annotation_position="right",
+            )
+            fig2.add_hline(
+                y=-0.5,
+                line_dash="dot",
+                line_color="red",
+                line_width=1,
+                annotation_text="ICIR=−0.5",
+                annotation_position="right",
+            )
             fig2.update_layout(
                 title=f"Rolling {rolling_window}-period ICIR",
-                xaxis_title="Date", yaxis_title="ICIR",
+                xaxis_title="Date",
+                yaxis_title="ICIR",
                 legend=dict(orientation="h", y=-0.15),
                 height=380,
             )

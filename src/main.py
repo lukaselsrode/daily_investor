@@ -15,6 +15,7 @@ import time
 
 from dotenv import load_dotenv
 
+from core import progress as _progress
 from data.market import get_data as generate_daily_undervalued_stocks
 from execution.robinhood import RobinhoodBroker
 from portfolio.funding import (
@@ -42,8 +43,8 @@ from util import (
 
 load_dotenv()
 
-_broker  = RobinhoodBroker()
-_risk    = RiskManager()
+_broker = RobinhoodBroker()
+_risk = RiskManager()
 _harvest = HarvestManager()
 
 logging.basicConfig(
@@ -59,15 +60,25 @@ logger = logging.getLogger("investment_bot")
 _DIVIDEND_HISTORY_CSV = os.path.join(DATA_DIRECTORY, "dividend_history.csv")
 
 _HOLDINGS_SCHEMA = [
-    "symbol", "name", "quantity", "average_buy_price", "equity",
-    "percent_change", "equity_change", "percentage", "current_price",
-    "type", "pe_ratio", "id",
+    "symbol",
+    "name",
+    "quantity",
+    "average_buy_price",
+    "equity",
+    "percent_change",
+    "equity_change",
+    "percentage",
+    "current_price",
+    "type",
+    "pe_ratio",
+    "id",
 ]
 
 
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
+
 
 def login() -> None:
     _broker.login(os.getenv("RB_ACCT"), os.getenv("RB_CREDS"), os.getenv("RB_MFA_SECRET"))
@@ -77,18 +88,20 @@ def login() -> None:
 # Utilities
 # ---------------------------------------------------------------------------
 
+
 def confirm(prompt: str) -> bool:
     if AUTO_APPROVE:
         logger.info(f"AUTO-APPROVED: {prompt}")
         return True
-    return input(f"{prompt} [y/n] ").strip().lower() in ("y", "yes")
+    return _progress.read_input(f"{prompt} [y/n] ").strip().lower() in ("y", "yes")
 
 
 def save_holdings_csv(holdings: dict) -> None:
     if not holdings:
         return
-    rows = [[symbol] + [d.get(k, "") for k in _HOLDINGS_SCHEMA[1:]]
-            for symbol, d in holdings.items()]
+    rows = [
+        [symbol] + [d.get(k, "") for k in _HOLDINGS_SCHEMA[1:]] for symbol, d in holdings.items()
+    ]
     try:
         store_data_as_csv("holdings", _HOLDINGS_SCHEMA, rows)
         logger.info(f"Saved holdings CSV: {len(rows)} positions")
@@ -144,9 +157,11 @@ def add_funds_to_account(target_amount: float | None = None) -> None:
     if AUTO_APPROVE:
         logger.info(f"AUTO-APPROVED: deposit ${plan.amount:,.2f} ({plan.reason})")
     else:
-        resp = input(
-            f"{plan.reason}. Deposit ${plan.amount:,.2f}? [y/n] "
-        ).strip().lower()
+        resp = (
+            _progress.read_input(f"{plan.reason}. Deposit ${plan.amount:,.2f}? [y/n] ")
+            .strip()
+            .lower()
+        )
         if resp not in ("y", "yes"):
             logger.info("Deposit declined at prompt")
             return
@@ -167,6 +182,7 @@ def _contribution_timing_recommendation() -> float | None:
     Returns the adjusted weekly amount, or None when the overlay is disabled or
     the signal could not be computed (caller falls back to WEEKLY_INVESTMENT)."""
     from util import CONTRIBUTION_TIMING_PARAMS as _ct
+
     if not _ct.get("enabled", False):
         return None
     try:
@@ -178,9 +194,12 @@ def _contribution_timing_recommendation() -> float | None:
             load_live_state,
             record_live_decision,
         )
+
         hist = yf.download(
-            _ct.get("benchmark_symbol", "SPY"), period="400d",
-            auto_adjust=True, progress=False,
+            _ct.get("benchmark_symbol", "SPY"),
+            period="400d",
+            auto_adjust=True,
+            progress=False,
         )
         closes = hist["Close"]
         if hasattr(closes, "squeeze"):
@@ -191,6 +210,7 @@ def _contribution_timing_recommendation() -> float | None:
             return None
         try:
             from strategy.regimes.detector import get_current_regime
+
             regime = get_current_regime()
         except Exception:
             regime = None
@@ -223,11 +243,13 @@ def _fetch_and_save_dividends() -> None:
 # Strategy
 # ---------------------------------------------------------------------------
 
+
 def _maybe_fill_outcomes() -> None:
     """Backfill realized return outcomes for past decisions if config flag is set."""
     import yaml
 
     from core.paths import CONFIG_FILE
+
     try:
         with open(CONFIG_FILE) as f:
             cfg = yaml.safe_load(f) or {}
@@ -260,16 +282,16 @@ def _maybe_fill_outcomes() -> None:
         # yfinance uses "-" for share classes where Robinhood uses "."
         # (PBR.A -> PBR-A); fetch under the yf alias, key results back to ours.
         yf_alias = {s: s.replace(".", "-") for s in fetch_syms}
-        today  = datetime.date.today()
-        start  = (today - datetime.timedelta(days=125)).isoformat()
-        hist   = yf.download(
+        today = datetime.date.today()
+        start = (today - datetime.timedelta(days=125)).isoformat()
+        hist = yf.download(
             sorted(set(yf_alias.values())),
             start=start,
             auto_adjust=True,
             progress=False,
             timeout=10,
         )
-        close  = hist["Close"] if "Close" in hist.columns else hist
+        close = hist["Close"] if "Close" in hist.columns else hist
 
         current_prices: dict[str, float] = {}
         spy_price_history: dict[str, float] = {}
@@ -301,7 +323,9 @@ def _maybe_fill_outcomes() -> None:
 def run_daily_strat() -> None:
     logger.info(f"=== Daily Investment Strategy {datetime.datetime.now():%Y-%m-%d %H:%M} ===")
     if USE_SENTIMENT_ANALYSIS:
-        logger.info(f"Sentiment ON | METRIC_THRESHOLD={METRIC_THRESHOLD} | CONFIDENCE={CONFIDENCE_THRESHOLD}%")
+        logger.info(
+            f"Sentiment ON | METRIC_THRESHOLD={METRIC_THRESHOLD} | CONFIDENCE={CONFIDENCE_THRESHOLD}%"
+        )
 
     if not AUTO_APPROVE and not confirm("Generate new picks and run strategy?"):
         logger.info("Cancelled")
@@ -314,6 +338,7 @@ def run_daily_strat() -> None:
 
         skip_data = "--skip-data" in sys.argv
         if not skip_data:
+            _progress.stage("Account", "valuation benchmarks · deposit · dividends")
             update_industry_valuations(verbose=True)
             add_funds_to_account(target_amount=recommended_contribution)
             _fetch_and_save_dividends()
@@ -325,22 +350,36 @@ def run_daily_strat() -> None:
     except Exception as e:
         logger.error(f"Strategy setup failed: {e}")
         if not AUTO_APPROVE:
-            input("Press Enter to exit...")
+            _progress.read_input("Press Enter to exit...")
         return
 
     cash = _broker.get_cash()
     if cash <= 0:
         logger.error("No funds available — aborting strategy")
         if not AUTO_APPROVE:
-            input("Press Enter to exit...")
+            _progress.read_input("Press Enter to exit...")
         return
     if cash < WEEKLY_INVESTMENT:
-        logger.info(f"Proceeding with ${cash:,.2f} available (below ${WEEKLY_INVESTMENT:,.2f} weekly target)")
+        logger.info(
+            f"Proceeding with ${cash:,.2f} available (below ${WEEKLY_INVESTMENT:,.2f} weekly target)"
+        )
 
     regime = get_current_regime()
-    pm = PortfolioManager(_broker, _risk, _harvest)
+    _progress.metric("Cash", f"${float(cash):,.2f}")
+    _progress.metric("Regime", str(getattr(regime, "label", regime)))
+    # --op-mode rebinds this module's AUTO_APPROVE / USE_SENTIMENT_ANALYSIS; the
+    # manager must be handed them or it falls back to the config values and
+    # `safe` places every order unprompted (2026-11-18).
+    pm = PortfolioManager(
+        _broker,
+        _risk,
+        _harvest,
+        auto_approve=AUTO_APPROVE,
+        use_sentiment=USE_SENTIMENT_ANALYSIS,
+    )
     pm.rebalance(df, regime)
 
+    _progress.stage("Wrap-up", "outcome backfill")
     _maybe_fill_outcomes()
 
 
@@ -348,9 +387,11 @@ def run_daily_strat() -> None:
 # Tuner CLI
 # ---------------------------------------------------------------------------
 
+
 def _run_tuner_cli(n_days: int, objective: str) -> None:
     from tuning.reports import print_config_diff
     from tuning.tuner import run_tuner
+
     try:
         best_params, best_result = run_tuner(
             n_days=n_days,
@@ -370,6 +411,7 @@ def _run_stability_scan_cli(
 ) -> None:
     """CLI entry point for --stability-scan. RESEARCH / DIAGNOSTIC ONLY — never writes config.yaml."""
     from tuning.stability import run_stability_scan
+
     try:
         run_stability_scan(windows=windows, mode=mode, output_dir=output_dir)
     except RuntimeError as e:
@@ -386,14 +428,17 @@ def _run_auto_tune_cli(
 ) -> None:
     from tuning.reports import _diff_table
     from tuning.tuner import run_auto_tune
+
     try:
-        avg_params, sharpe_result, calmar_result, avg_result, sharpe_params, calmar_params = run_auto_tune(
-            n_days=n_days,
-            starting_capital=10_000.0,
-            mode=mode,
-            apply=apply,
-            force_apply=force_apply,
-            llm_review=llm_review,
+        avg_params, sharpe_result, calmar_result, avg_result, sharpe_params, calmar_params = (
+            run_auto_tune(
+                n_days=n_days,
+                starting_capital=10_000.0,
+                mode=mode,
+                apply=apply,
+                force_apply=force_apply,
+                llm_review=llm_review,
+            )
         )
         _diff_table(
             avg_params,
@@ -418,10 +463,12 @@ def _run_auto_tune_cli(
 # Entry point
 # ---------------------------------------------------------------------------
 
+
 def _raise_fd_limit() -> None:
     """Raise the open-file-descriptor soft limit to avoid EMFILE during bulk yfinance downloads."""
     try:
         import resource
+
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         target = min(hard, 4096)
         if soft < target:
@@ -447,8 +494,8 @@ DATA OPTIONS
   --skip-data          Reuse existing agg_data.csv instead of fetching fresh fundamentals.
                        Useful for repeated tuning runs without re-downloading data.
   --skip-fetch-news    Refresh all other data but reuse the latest cached news scrape
-                       (skips the slowest stage, any age). 0DTE options sentiment is
-                       unaffected. NEWS_FORCE_REFETCH=1 overrides the default 8h reuse.
+                       (skips the slowest stage, any age). NEWS_FORCE_REFETCH=1 overrides
+                       the default 8h reuse.
 
 BACKTEST / TUNING OPTIONS
   --tune DAYS          Single-objective back-simulation over DAYS trading days.
@@ -523,7 +570,9 @@ VALIDATION GATES (auto-tune)
         apply = "--apply" in args
         force_apply = "--force-apply" in args
         llm_review = "--llm-review" in args
-        _run_auto_tune_cli(n_days, mode=mode, apply=apply, force_apply=force_apply, llm_review=llm_review)
+        _run_auto_tune_cli(
+            n_days, mode=mode, apply=apply, force_apply=force_apply, llm_review=llm_review
+        )
         return
 
     if "--tune" in args:
@@ -572,8 +621,8 @@ VALIDATION GATES (auto-tune)
 
 
 _OP_MODES = {
-    "safe":         {"auto_approve": False, "use_sentiment_analysis": True},
-    "automated":    {"auto_approve": True,  "use_sentiment_analysis": True},
+    "safe": {"auto_approve": False, "use_sentiment_analysis": True},
+    "automated": {"auto_approve": True, "use_sentiment_analysis": True},
     "no-sentiment": {"auto_approve": False, "use_sentiment_analysis": False},
 }
 
@@ -585,7 +634,7 @@ def _apply_op_mode(mode: str) -> None:
         print(f"Unknown --op-mode '{mode}'. Valid options: {', '.join(_OP_MODES)}")
         sys.exit(1)
     settings = _OP_MODES[mode]
-    AUTO_APPROVE           = settings["auto_approve"]
+    AUTO_APPROVE = settings["auto_approve"]
     USE_SENTIMENT_ANALYSIS = settings["use_sentiment_analysis"]
     logger.info(
         f"Op-mode '{mode}': auto_approve={AUTO_APPROVE}  "

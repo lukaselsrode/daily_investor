@@ -18,13 +18,13 @@ import pandas as pd
 import streamlit as st
 
 _ARCHETYPE_LABELS = {
-    "quality_compounder":   ("Quality Compounder",   "#1e88e5"),
-    "legacy_turnaround":    ("Legacy Turnaround",     "#e53935"),
-    "speculative_momentum": ("Speculative Momentum",  "#fb8c00"),
-    "value_recovery":       ("Value Recovery",        "#43a047"),
-    "defensive_income":     ("Defensive Income",      "#8e24aa"),
-    "core_default":         ("Core Default",          "#757575"),
-    "etf_core":             ("ETF / Core",            "#00acc1"),
+    "quality_compounder": ("Quality Compounder", "#1e88e5"),
+    "legacy_turnaround": ("Legacy Turnaround", "#e53935"),
+    "speculative_momentum": ("Speculative Momentum", "#fb8c00"),
+    "value_recovery": ("Value Recovery", "#43a047"),
+    "defensive_income": ("Defensive Income", "#8e24aa"),
+    "core_default": ("Core Default", "#757575"),
+    "etf_core": ("ETF / Core", "#00acc1"),
 }
 
 
@@ -32,6 +32,7 @@ _ARCHETYPE_LABELS = {
 def _load_summary():
     try:
         from portfolio.outcome_tracker import get_archetype_calibration_summary
+
         return get_archetype_calibration_summary(), None
     except Exception as exc:
         return {}, str(exc)
@@ -41,6 +42,7 @@ def _load_summary():
 def _load_raw():
     try:
         from portfolio.outcome_tracker import load_outcomes
+
         df = load_outcomes()
         if "archetype" not in df.columns:
             return pd.DataFrame(), None
@@ -82,16 +84,18 @@ def render() -> None:
     rows = []
     for arch, m in sorted(summary.items(), key=lambda x: -(x[1].get("n_total") or 0)):
         label, _ = _ARCHETYPE_LABELS.get(arch, (arch, "#999"))
-        rows.append({
-            "Archetype":          label,
-            "n":                  m.get("n_total", 0),
-            "Trim success":       _pct(m.get("trim_success_rate")),
-            "Premature exit":     _pct(m.get("premature_exit_rate")),
-            "Bad hold":           _pct(m.get("bad_hold_rate")),
-            "Harvest regret":     _pct(m.get("harvest_regret_rate")),
-            "Avg 30d return":     _pct(m.get("avg_30d_return")),
-            "Avg hold (days)":    _f1(m.get("avg_holding_days")),
-        })
+        rows.append(
+            {
+                "Archetype": label,
+                "n": m.get("n_total", 0),
+                "Trim success": _pct(m.get("trim_success_rate")),
+                "Premature exit": _pct(m.get("premature_exit_rate")),
+                "Bad hold": _pct(m.get("bad_hold_rate")),
+                "Harvest regret": _pct(m.get("harvest_regret_rate")),
+                "Avg 30d return": _pct(m.get("avg_30d_return")),
+                "Avg hold (days)": _f1(m.get("avg_holding_days")),
+            }
+        )
 
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
@@ -100,7 +104,9 @@ def render() -> None:
     st.markdown("**Decision counts by archetype**")
 
     cols = st.columns(min(len(summary), 4))
-    for i, (arch, m) in enumerate(sorted(summary.items(), key=lambda x: -(x[1].get("n_total") or 0))):
+    for i, (arch, m) in enumerate(
+        sorted(summary.items(), key=lambda x: -(x[1].get("n_total") or 0))
+    ):
         label, color = _ARCHETYPE_LABELS.get(arch, (arch, "#999"))
         col = cols[i % len(cols)]
         with col:
@@ -110,7 +116,7 @@ def render() -> None:
                 f"<span style='font-size:0.85em; color:#888'>"
                 f"Trim: {_pct(m.get('trim_success_rate'))} ✓ &nbsp;"
                 f"Exit: {_pct(m.get('premature_exit_rate'))} early &nbsp;"
-                f"n={m.get('n_total',0)}"
+                f"n={m.get('n_total', 0)}"
                 f"</span></div>",
                 unsafe_allow_html=True,
             )
@@ -127,17 +133,29 @@ def render() -> None:
         return
 
     arch_options = sorted(raw_df["archetype"].unique())
-    arch_labels  = [_ARCHETYPE_LABELS.get(a, (a, ""))[0] for a in arch_options]
+    arch_labels = [_ARCHETYPE_LABELS.get(a, (a, ""))[0] for a in arch_options]
     selected_label = st.selectbox("Select archetype", arch_labels, key="arch_attr_select")
-    selected_arch  = arch_options[arch_labels.index(selected_label)]
+    selected_arch = arch_options[arch_labels.index(selected_label)]
 
     sub = raw_df[raw_df["archetype"] == selected_arch].copy()
 
-    display_cols = [c for c in [
-        "decision_date", "symbol", "decision_state", "percent_change",
-        "archetype_confidence", "future_30d_return", "good_trim",
-        "premature_exit", "bad_hold", "holding_days", "sector",
-    ] if c in sub.columns]
+    display_cols = [
+        c
+        for c in [
+            "decision_date",
+            "symbol",
+            "decision_state",
+            "percent_change",
+            "archetype_confidence",
+            "future_30d_return",
+            "good_trim",
+            "premature_exit",
+            "bad_hold",
+            "holding_days",
+            "sector",
+        ]
+        if c in sub.columns
+    ]
 
     st.dataframe(
         sub[display_cols].sort_values("decision_date", ascending=False),

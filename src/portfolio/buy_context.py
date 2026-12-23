@@ -36,20 +36,22 @@ _CONTEXT_COLS = [
 
 _SCORE_COLS = {
     "composite_score_at_buy": "value_metric",
-    "quality_score_at_buy":   "quality_score",
-    "momentum_score_at_buy":  "momentum_score",
-    "income_score_at_buy":    "income_score",
-    "value_score_at_buy":     "value_score",
+    "quality_score_at_buy": "quality_score",
+    "momentum_score_at_buy": "momentum_score",
+    "income_score_at_buy": "income_score",
+    "value_score_at_buy": "value_score",
 }
 
 
 def _context_path() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR / "buy_context.csv"
 
 
 def _buy_history_path() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR / "buy_history.csv"
 
 
@@ -86,10 +88,15 @@ def _load_buy_prices() -> dict[str, float]:
     """Attempt to get average_buy_price from latest holdings CSV."""
     try:
         from data.cache import read_data_as_pd
+
         df = read_data_as_pd("holdings")
         if df is not None and "symbol" in df.columns and "average_buy_price" in df.columns:
             df["average_buy_price"] = pd.to_numeric(df["average_buy_price"], errors="coerce")
-            return df.dropna(subset=["average_buy_price"]).set_index("symbol")["average_buy_price"].to_dict()
+            return (
+                df.dropna(subset=["average_buy_price"])
+                .set_index("symbol")["average_buy_price"]
+                .to_dict()
+            )
     except Exception:
         pass
     return {}
@@ -99,6 +106,7 @@ def _load_all_snapshots() -> dict[datetime.date, pd.DataFrame]:
     """Load all snapshot parquets into a date → DataFrame map."""
     try:
         from strategy.snapshots import list_snapshots
+
         result: dict[datetime.date, pd.DataFrame] = {}
         for date, path in list_snapshots():
             try:
@@ -134,11 +142,11 @@ def backfill_buy_context() -> pd.DataFrame:
     Returns the updated DataFrame.
     """
     existing = load_buy_context()
-    already  = set(existing["symbol"].dropna().tolist()) if "symbol" in existing.columns else set()
+    already = set(existing["symbol"].dropna().tolist()) if "symbol" in existing.columns else set()
 
-    buy_hist  = _load_buy_history()
-    prices    = _load_buy_prices()
-    snaps     = _load_all_snapshots()
+    buy_hist = _load_buy_history()
+    prices = _load_buy_prices()
+    snaps = _load_all_snapshots()
 
     new_rows: list[dict] = []
 
@@ -168,19 +176,21 @@ def backfill_buy_context() -> pd.DataFrame:
                 # Universe rank percentile at buy
                 if "value_metric" in snap_df.columns:
                     vm_series = pd.to_numeric(snap_df["value_metric"], errors="coerce").dropna()
-                    sym_vm    = scores.get("composite_score_at_buy")
+                    sym_vm = scores.get("composite_score_at_buy")
                     if sym_vm is not None and len(vm_series) > 1:
                         rank_pct = float((vm_series < sym_vm).mean())
                         scores["universe_rank_pct_at_buy"] = round(rank_pct, 3)
 
-        new_rows.append({
-            "symbol":            sym,
-            "buy_date":          buy_date_str,
-            "buy_price":         prices.get(sym),
-            **{c: scores.get(c) for c in _SCORE_COLS},
-            "universe_rank_pct_at_buy": scores.get("universe_rank_pct_at_buy"),
-            "regime_at_buy":     None,
-        })
+        new_rows.append(
+            {
+                "symbol": sym,
+                "buy_date": buy_date_str,
+                "buy_price": prices.get(sym),
+                **{c: scores.get(c) for c in _SCORE_COLS},
+                "universe_rank_pct_at_buy": scores.get("universe_rank_pct_at_buy"),
+                "regime_at_buy": None,
+            }
+        )
 
     if new_rows:
         new_df = pd.DataFrame(new_rows, columns=_CONTEXT_COLS)

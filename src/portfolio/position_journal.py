@@ -26,8 +26,10 @@ _JOURNAL_COLS = [
     "rationale",
 ]
 
+
 def _journal_path() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR / "position_journal.csv"
 
 

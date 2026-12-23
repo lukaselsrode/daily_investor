@@ -47,13 +47,13 @@ logger = logging.getLogger(__name__)
 # component names). Config-fixed, NOT tuner slots — correlated DOF on a small
 # snapshot substrate is pure overfit surface.
 _COMPONENT_WEIGHTS = {
-    "roe_ttm":                0.22,
-    "fcf_to_assets":          0.20,
-    "neg_accruals":           0.15,
-    "gross_margin_ttm":       0.12,
-    "low_leverage":           0.12,
+    "roe_ttm": 0.22,
+    "fcf_to_assets": 0.20,
+    "neg_accruals": 0.15,
+    "gross_margin_ttm": 0.12,
+    "low_leverage": 0.12,
     "share_count_shrink_yoy": 0.10,
-    "gm_trend_yoy":           0.09,
+    "gm_trend_yoy": 0.09,
 }
 
 _DEFAULT_MIN_COVERAGE = 0.30
@@ -63,14 +63,14 @@ _NO_FUNDAMENTALS = "no_fundamentals"
 
 def _component_series(df: pd.DataFrame) -> dict[str, pd.Series]:
     return {
-        "roe_ttm":                safe_col(df, "roe_ttm"),
-        "fcf_to_assets":          safe_col(df, "fcf_to_assets"),
-        "neg_accruals":           safe_col(df, "neg_accruals"),
-        "gross_margin_ttm":       safe_col(df, "gross_margin_ttm"),
+        "roe_ttm": safe_col(df, "roe_ttm"),
+        "fcf_to_assets": safe_col(df, "fcf_to_assets"),
+        "neg_accruals": safe_col(df, "neg_accruals"),
+        "gross_margin_ttm": safe_col(df, "gross_margin_ttm"),
         # Negated so the shared higher-is-better ranking orders low leverage first.
-        "low_leverage":           -safe_col(df, "debt_to_assets"),
+        "low_leverage": -safe_col(df, "debt_to_assets"),
         "share_count_shrink_yoy": safe_col(df, "share_count_shrink_yoy"),
-        "gm_trend_yoy":           safe_col(df, "gm_trend_yoy"),
+        "gm_trend_yoy": safe_col(df, "gm_trend_yoy"),
     }
 
 
@@ -91,9 +91,7 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
 
     components = _component_series(df)
 
-    cfg_weights = {
-        str(k): float(v) for k, v in (cfg.get("quality_components") or {}).items()
-    }
+    cfg_weights = {str(k): float(v) for k, v in (cfg.get("quality_components") or {}).items()}
     weights_cfg = {k: v for k, v in cfg_weights.items() if k in components and v > 0.0}
     if not weights_cfg:
         if cfg_weights:
@@ -111,7 +109,8 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
         cfg.get("quality_fundamentals", {}).get("min_coverage", _DEFAULT_MIN_COVERAGE)
     )
     active = {
-        name: w for name, w in weights_cfg.items()
+        name: w
+        for name, w in weights_cfg.items()
         if float(components[name].notna().mean()) >= min_coverage
     }
     dropped = sorted(set(weights_cfg) - set(active))
@@ -121,7 +120,8 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
     if not active:
         logger.warning(
             "quality: no fundamental component clears min_coverage=%.2f — "
-            "neutral-scoring the whole frame", min_coverage,
+            "neutral-scoring the whole frame",
+            min_coverage,
         )
         df["quality_score"] = 0.0
         df["quality_industry_rank"] = 0.0
@@ -141,7 +141,10 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
         values = components[comp_name]
         w = w_raw / w_sum
         blended, ind, sec, mkt, reason = compute_peer_relative(
-            values, df, cfg, higher_is_better=True,
+            values,
+            df,
+            cfg,
+            higher_is_better=True,
         )
         blended_total = blended_total + w * blended
         ind_total = ind_total + w * ind.fillna(0.0)
@@ -158,9 +161,7 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
 
     # Symbols absent from the fundamentals cache: every active input NaN → hard
     # neutral, explicitly labeled so coverage is auditable per snapshot.
-    no_fund = pd.concat(
-        [components[name].isna() for name in active], axis=1
-    ).all(axis=1)
+    no_fund = pd.concat([components[name].isna() for name in active], axis=1).all(axis=1)
     if no_fund.any():
         score.loc[no_fund] = 0.0
         worst.loc[no_fund] = _NO_FUNDAMENTALS
@@ -175,14 +176,15 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
 
     df["quality_score"] = score.round(3)
     df["quality_industry_rank"] = ind_total.round(4)
-    df["quality_sector_rank"]   = sec_total.round(4)
-    df["quality_market_rank"]   = mkt_total.round(4)
+    df["quality_sector_rank"] = sec_total.round(4)
+    df["quality_market_rank"] = mkt_total.round(4)
     df["quality_fallback_reason"] = worst
 
     logger.info(
-        "quality: n=%d | mean=%.3f std=%.3f | industry-rank: %d | no-fundamentals: %d | "
-        "active: %s",
-        len(score), float(score.mean()), float(score.std()),
+        "quality: n=%d | mean=%.3f std=%.3f | industry-rank: %d | no-fundamentals: %d | active: %s",
+        len(score),
+        float(score.mean()),
+        float(score.std()),
         int((df["quality_fallback_reason"] == "industry").sum()),
         int((df["quality_fallback_reason"] == _NO_FUNDAMENTALS).sum()),
         ",".join(sorted(active)),

@@ -18,6 +18,7 @@ Derivations (all causal):
 Cache-only (allow_fetch=False) — never hits the network. Returns None / 0.0 on missing data
 so the caller can neutral-score exactly as the live path does.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -62,9 +63,9 @@ def fundamentals_asof(symbol: str, asof: str, price: float) -> dict | None:
         return float(l4[col].astype(float).sum()) if col in l4 else np.nan
 
     ttm_eps = _sum("epsDiluted")
-    ttm_ni  = _sum("netIncome")
+    ttm_ni = _sum("netIncome")
     ttm_rev = _sum("revenue")
-    ttm_gp  = _sum("grossProfit")
+    ttm_gp = _sum("grossProfit")
 
     q = l4.iloc[0]
     eps_q = float(q.get("epsDiluted") or 0.0)
@@ -81,19 +82,19 @@ def fundamentals_asof(symbol: str, asof: str, price: float) -> dict | None:
         )
         if len(b):
             equity = float(b.iloc[0].get("totalStockholdersEquity") or np.nan)
-            debt   = float(b.iloc[0].get("totalDebt") or np.nan)
+            debt = float(b.iloc[0].get("totalDebt") or np.nan)
             assets = float(b.iloc[0].get("totalAssets") or np.nan)
 
     pos = lambda x: x if (np.isfinite(x) and x > 0) else np.nan  # noqa: E731
     return {
-        "pe":           price / ttm_eps if ttm_eps > 0 else np.nan,
-        "pb":           mcap / pos(equity) if np.isfinite(mcap) else np.nan,
-        "market_cap":   mcap,
-        "roe":          ttm_ni / pos(equity),
-        "net_margin":   ttm_ni / pos(ttm_rev),
+        "pe": price / ttm_eps if ttm_eps > 0 else np.nan,
+        "pb": mcap / pos(equity) if np.isfinite(mcap) else np.nan,
+        "market_cap": mcap,
+        "roe": ttm_ni / pos(equity),
+        "net_margin": ttm_ni / pos(ttm_rev),
         "gross_margin": ttm_gp / pos(ttm_rev),
-        "leverage":     debt / pos(assets) if np.isfinite(debt) else np.nan,
-        "ttm_eps":      ttm_eps,
+        "leverage": debt / pos(assets) if np.isfinite(debt) else np.nan,
+        "ttm_eps": ttm_eps,
     }
 
 
@@ -120,25 +121,34 @@ def causal_ttm_series(symbol: str) -> pd.DataFrame | None:
     if len(inc) < 4:
         return None
     eps = pd.to_numeric(inc.get("epsDiluted"), errors="coerce")
-    ni  = pd.to_numeric(inc.get("netIncome"), errors="coerce")
-    out = pd.DataFrame({
-        "_fd": inc["_fd"].to_numpy(),
-        "ttm_eps": eps.rolling(4).sum().to_numpy(),       # trailing 4 quarters incl. this filing
-        "shares": (ni / eps.replace(0, np.nan)).to_numpy(),
-    })
+    ni = pd.to_numeric(inc.get("netIncome"), errors="coerce")
+    out = pd.DataFrame(
+        {
+            "_fd": inc["_fd"].to_numpy(),
+            "ttm_eps": eps.rolling(4).sum().to_numpy(),  # trailing 4 quarters incl. this filing
+            "shares": (ni / eps.replace(0, np.nan)).to_numpy(),
+        }
+    )
     bal = fmp.statement(symbol, "balance-sheet-statement", allow_fetch=False)
     if bal is not None and "filingDate" in bal:
         bal = bal.copy()
         bal["_bfd"] = pd.to_datetime(bal["filingDate"], errors="coerce")
         bal = bal.dropna(subset=["_bfd"]).sort_values("_bfd")
-        bser = pd.DataFrame({
-            "_bfd": bal["_bfd"].to_numpy(),
-            "book": pd.to_numeric(bal.get("totalStockholdersEquity"), errors="coerce").to_numpy(),
-        }).dropna()
+        bser = pd.DataFrame(
+            {
+                "_bfd": bal["_bfd"].to_numpy(),
+                "book": pd.to_numeric(
+                    bal.get("totalStockholdersEquity"), errors="coerce"
+                ).to_numpy(),
+            }
+        ).dropna()
         if len(bser):
             out = pd.merge_asof(
-                out.sort_values("_fd"), bser.sort_values("_bfd"),
-                left_on="_fd", right_on="_bfd", direction="backward",
+                out.sort_values("_fd"),
+                bser.sort_values("_bfd"),
+                left_on="_fd",
+                right_on="_bfd",
+                direction="backward",
             ).drop(columns=["_bfd"])
     if "book" not in out.columns:
         out["book"] = np.nan

@@ -26,6 +26,25 @@ import tuning.reports as _t
 logger = logging.getLogger(__name__)
 
 
+# Stage plans: (title, typical seconds). The titles must match the `progress.stage()`
+# calls in the pipeline; the seconds only weight the end-to-end bar and its estimate
+# (taken from the 2026-12 run logs — news dominates a full refresh).
+_DATA_PLAN: list[tuple[str, float]] = [
+    ("Account", 25),
+    ("Universe", 60),
+    ("Fundamentals", 20),
+    ("Price history", 780),
+    ("Scoring", 80),
+    ("News", 12600),
+    ("Market structure", 180),
+    ("Snapshot", 30),
+]
+_FETCH_PLAN = [*_DATA_PLAN, ("Wrap-up", 10)]
+_TRADE_PLAN: list[tuple[str, float]] = [("Sell phase", 120), ("Buy phase", 300), ("Wrap-up", 10)]
+_RUN_PLAN = [*_DATA_PLAN, *_TRADE_PLAN]
+_RUN_PLAN_CACHED = _TRADE_PLAN
+
+
 def _login_with_timeout(login_fn: Callable[[], Any], timeout_seconds: float | None = None) -> Any:
     """Bound legacy login so a device challenge cannot stall data refresh."""
     if timeout_seconds is None:
@@ -92,48 +111,70 @@ def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
             authed = False
             logger.warning(
                 "Robinhood login failed (%s) — running UNAUTHENTICATED: "
-                "dividends and holdings steps will be skipped.", exc,
+                "dividends and holdings steps will be skipped.",
+                exc,
             )
-    logger.info("=== Fetch-Data run (no trades) ===")
+    from cli.run_dashboard import run_with_dashboard
+    from core import progress as _progress
 
-    logger.info("Step 1/5: industry valuations")
-    update_industry_valuations(verbose=True)
+    def _pipeline() -> None:
+        _progress.reset_run_clock()
+        _progress.plan(_FETCH_PLAN)
+        logger.info("=== Fetch-Data run (no trades) ===")
 
-    logger.info("Step 2/5: dividends")
-    if authed:
-        _fetch_and_save_dividends()
-    else:
-        logger.warning("Skipped (not logged in)")
+        _progress.stage("Account", "valuation benchmarks · dividends · holdings")
+        logger.info("Step 1/5: industry valuations")
+        update_industry_valuations(verbose=True)
 
-    logger.info("Step 3/5: holdings")
-    if not authed:
-        logger.warning("Skipped (not logged in) — existing holdings snapshot preserved")
-    else:
-        try:
-            holdings = _broker.get_holdings()
-            _broker.enrich_holdings_created_at(holdings)
-            if holdings:
-                save_holdings_csv(holdings)
-                logger.info("Holdings saved: %d positions", len(holdings))
-                # Daily watchtower: execution is weekly (Wednesday), so breaches,
-                # near-stops, profit levels, and regime transitions are surfaced
-                # HERE — the human is the intra-week circuit breaker.
-                from reporting.position_watch import run_position_watch
-                run_position_watch(holdings)
-            else:
-                logger.warning("0 holdings returned — snapshot NOT overwritten")
-        except Exception as exc:
-            logger.warning("Holdings fetch failed (continuing): %s", exc)
+        logger.info("Step 2/5: dividends")
+        if authed:
+            _fetch_and_save_dividends()
+        else:
+            logger.warning("Skipped (not logged in)")
 
-    logger.info("Step 4/5: universe + fundamentals + news + scoring")
-    df = generate_daily_undervalued_stocks(refresh=True)
-    if df.empty:
-        logger.error("Data fetch returned an empty DataFrame — check credentials and connectivity")
-    else:
-        logger.info("Fetch-Data complete: %d symbols written to agg_data CSV + snapshot", len(df))
+        logger.info("Step 3/5: holdings")
+        if not authed:
+            logger.warning("Skipped (not logged in) — existing holdings snapshot preserved")
+        else:
+            try:
+                holdings = _broker.get_holdings()
+                _broker.enrich_holdings_created_at(holdings)
+                if holdings:
+                    save_holdings_csv(holdings)
+                    logger.info("Holdings saved: %d positions", len(holdings))
+                    # Daily watchtower: execution is weekly (Wednesday), so breaches,
+                    # near-stops, profit levels, and regime transitions are surfaced
+                    # HERE — the human is the intra-week circuit breaker.
+                    from reporting.position_watch import run_position_watch
 
-    logger.info("Step 5/5: outcome backfill")
-    _maybe_fill_outcomes()
+                    run_position_watch(holdings)
+                else:
+                    logger.warning("0 holdings returned — snapshot NOT overwritten")
+            except Exception as exc:
+                logger.warning("Holdings fetch failed (continuing): %s", exc)
+
+        logger.info("Step 4/5: universe + fundamentals + news + scoring")
+        df = generate_daily_undervalued_stocks(refresh=True)
+        if df.empty:
+            logger.error(
+                "Data fetch returned an empty DataFrame — check credentials and connectivity"
+            )
+        else:
+            logger.info(
+                "Fetch-Data complete: %d symbols written to agg_data CSV + snapshot", len(df)
+            )
+
+        _progress.stage("Wrap-up", "outcome backfill")
+        logger.info("Step 5/5: outcome backfill")
+        _maybe_fill_outcomes()
+
+    # Login above stays on the main thread (its deadline uses SIGALRM); everything
+    # after it runs under the dashboard when the terminal is interactive.
+    run_with_dashboard(
+        _pipeline,
+        title="Fetch data",
+        subtitle="no trades" + ("" if authed else " · UNAUTHENTICATED"),
+    )
 
 
 def cmd_run(
@@ -143,10 +184,29 @@ def cmd_run(
     """Live trading run."""
     if op_mode:
         from main import _apply_op_mode
+
         _apply_op_mode(op_mode)
-    from main import login, run_daily_strat
-    login()
-    run_daily_strat()
+    import main as _main
+    from cli.run_dashboard import run_with_dashboard
+    from core import progress as _progress
+
+    _main.login()
+
+    def _pipeline() -> None:
+        _progress.reset_run_clock()
+        _progress.plan(_RUN_PLAN if not skip_data else _RUN_PLAN_CACHED)
+        for _k in ("Cash", "Regime"):
+            _progress.metric(_k, "—")
+        for _k in ("Buys", "Sells"):
+            _progress.bump(_k, 0)
+        _main.run_daily_strat()
+
+    mode = op_mode or ("automated" if _main.AUTO_APPROVE else "safe")
+    run_with_dashboard(
+        _pipeline,
+        title="Daily Investor",
+        subtitle=f"live run · {mode}" + (" · cached data" if skip_data else ""),
+    )
 
 
 def cmd_backtest(
@@ -187,45 +247,63 @@ def cmd_backtest(
         comparison = compare_candidate_selection_modes(precomp, default_params)
         print_comparison_report(comparison)
     else:
-        result = engine.run(n_days=n_days, params=params, mode=mode, scope=scope, regime_scope=regime_scope)
+        result = engine.run(
+            n_days=n_days, params=params, mode=mode, scope=scope, regime_scope=regime_scope
+        )
         print_backtest_report(result.report)
 
 
 def _print_archetype_comparison(result: dict, n_days: int) -> None:
     """Print a side-by-side uniform vs archetype-aware comparison table."""
-    u   = result["uniform"]
-    a   = result["archetype_aware"]
-    d   = result["_delta"]
+    u = result["uniform"]
+    a = result["archetype_aware"]
+    d = result["_delta"]
     bench = result["_benchmark_return"]
     actual_days = result["_n_days"]
 
-    def _fmt_pct(v):  return f"{v:+.2%}" if v is not None else "n/a"
-    def _fmt_f(v):    return f"{v:+.3f}" if v is not None else "n/a"
-    def _fmt_d(v, pct=True): return (_fmt_pct(v) if pct else _fmt_f(v)) if v is not None else "n/a"
+    def _fmt_pct(v):
+        return f"{v:+.2%}" if v is not None else "n/a"
 
-    print(f"\n{'='*60}")
+    def _fmt_f(v):
+        return f"{v:+.3f}" if v is not None else "n/a"
+
+    def _fmt_d(v, pct=True):
+        return (_fmt_pct(v) if pct else _fmt_f(v)) if v is not None else "n/a"
+
+    print(f"\n{'=' * 60}")
     print(f"  Archetype A/B comparison — {n_days}d window ({actual_days} trading days)")
     print(f"  Benchmark return: {bench:+.2%}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print(f"  {'Metric':<22}  {'Uniform':>10}  {'Arch-Aware':>10}  {'Delta':>10}")
-    print(f"  {'-'*22}  {'-'*10}  {'-'*10}  {'-'*10}")
+    print(f"  {'-' * 22}  {'-' * 10}  {'-' * 10}  {'-' * 10}")
 
     rows = [
-        ("Total return",  _fmt_pct(u.total_return),   _fmt_pct(a.total_return),   _fmt_d(d["total_return"])),
-        ("Sharpe",        _fmt_f(u.sharpe),            _fmt_f(a.sharpe),           _fmt_d(d["sharpe"], pct=False)),
-        ("Calmar",        _fmt_f(u.calmar),            _fmt_f(a.calmar),           _fmt_d(d["calmar"], pct=False)),
-        ("Max drawdown",  _fmt_pct(u.max_drawdown),    _fmt_pct(a.max_drawdown),   _fmt_d(d["max_drawdown"])),
-        ("Trades made",   str(u.trades_made),          str(a.trades_made),         str(d["trades_made"] or "")),
+        (
+            "Total return",
+            _fmt_pct(u.total_return),
+            _fmt_pct(a.total_return),
+            _fmt_d(d["total_return"]),
+        ),
+        ("Sharpe", _fmt_f(u.sharpe), _fmt_f(a.sharpe), _fmt_d(d["sharpe"], pct=False)),
+        ("Calmar", _fmt_f(u.calmar), _fmt_f(a.calmar), _fmt_d(d["calmar"], pct=False)),
+        (
+            "Max drawdown",
+            _fmt_pct(u.max_drawdown),
+            _fmt_pct(a.max_drawdown),
+            _fmt_d(d["max_drawdown"]),
+        ),
+        ("Trades made", str(u.trades_made), str(a.trades_made), str(d["trades_made"] or "")),
     ]
     for label, uv, av, dv in rows:
         print(f"  {label:<22}  {uv:>10}  {av:>10}  {dv:>10}")
 
-    print(f"{'='*60}\n")
+    print(f"{'=' * 60}\n")
 
 
 def cmd_list_presets() -> None:
     """Print available tuning presets and exit."""
     from tuning.presets import list_presets
+
     print("\nAvailable tuning presets:\n")
     for name, desc in list_presets():
         print(f"  {name:<30}  {desc}")
@@ -246,10 +324,15 @@ def cmd_tune(
                      Use --list-presets to see available presets.
     """
     from tuning.tuner import ParameterTuner
+
     tuner = ParameterTuner()
     result = tuner.tune(
-        n_days=n_days, objective=objective, mode=mode, scope=scope,
-        preset=preset, regime_scope=regime_scope,
+        n_days=n_days,
+        objective=objective,
+        mode=mode,
+        scope=scope,
+        preset=preset,
+        regime_scope=regime_scope,
     )
     _t.print_config_diff(result.params, result.sim)
 
@@ -276,6 +359,7 @@ def cmd_auto_tune(
     --leads a.npy,b.npy  Add saved lead param vectors to the tournament.
     """
     from tuning.tuner import ParameterTuner
+
     tuner = ParameterTuner()
     result = tuner.auto_tune(
         n_days=n_days,
@@ -313,6 +397,7 @@ def cmd_stability_scan(
 ) -> None:
     """Stability scan — RESEARCH ONLY, never writes config."""
     from tuning.stability import StabilityAnalyzer
+
     analyzer = StabilityAnalyzer()
     result = analyzer.scan(windows=windows, mode=mode, output_dir=output_dir)
     print(result.summary())
@@ -346,19 +431,23 @@ def cmd_auto_tune_all(
     from tuning.staged_tune import run_staged_tune, validate_full_windowed
 
     _profiles = {
-        "quick":    dict(robustness="quick",    horizon="short", maxiter=6,  popsize=4),
+        "quick": dict(robustness="quick", horizon="short", maxiter=6, popsize=4),
         "standard": dict(robustness="standard", horizon="mixed", maxiter=10, popsize=6),
-        "deep":     dict(robustness="deep",     horizon="mixed", maxiter=14, popsize=8),
+        "deep": dict(robustness="deep", horizon="mixed", maxiter=14, popsize=8),
     }
     cfg = _profiles.get(profile, _profiles["standard"])
     sel = clusters or list(DEFAULT_CLUSTERS)
     run_matrix = expand_run_matrix(cfg["robustness"], cfg["horizon"])
 
-    print(f"\nAuto-tune All — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={sel}")
+    print(
+        f"\nAuto-tune All — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={sel}"
+    )
 
     cost = projected_tune_cost(
-        run_matrix, maxiter=cfg["maxiter"], popsize=cfg["popsize"],
-        n_stages=len(sel) + 1,   # clusters + the final joint re-tune
+        run_matrix,
+        maxiter=cfg["maxiter"],
+        popsize=cfg["popsize"],
+        n_stages=len(sel) + 1,  # clusters + the final joint re-tune
     )
     print(
         f"  projected cost: {cost['sims_per_objective_call']:,} sim-runs per objective call "
@@ -372,44 +461,74 @@ def cmd_auto_tune_all(
             "--checkpoint NAME [--max-seconds N]."
         )
     if checkpoint:
-        print(f"  checkpoint: {checkpoint}{' (resuming)' if resume else ''}"
-              + (f", max {max_seconds:.0f}s per stage" if max_seconds else ""))
+        print(
+            f"  checkpoint: {checkpoint}{' (resuming)' if resume else ''}"
+            + (f", max {max_seconds:.0f}s per stage" if max_seconds else "")
+        )
 
+    from core import progress as _progress
+
+    _progress.plan([("Load data", 120), ("Tune clusters", 3600), ("Validate", 600)])
     print("Loading full-universe data …", flush=True)
     precomp = load_and_precompute(n_days, mode=mode)
 
     _t = [time.time()]
+    _progress.stage("Tune clusters", f"{len(sel)} clusters + final joint re-tune · {profile}")
+    _stage_bar = _progress.open_track(len(sel) + 1, "Tune stages", "stages")
+    _seen = [0]
 
     def _cb(done: int, total: int, label: str) -> None:
         now = time.time()
         print(f"  [{done}/{total}] {label}  (+{now - _t[-1]:.0f}s)", flush=True)
         _t.append(now)
+        _stage_bar.advance(max(done - _seen[0], 0), note=label)
+        _seen[0] = max(done, _seen[0])
 
     staged = run_staged_tune(
-        precomp, clusters=sel, run_matrix=run_matrix, scope="active_sleeve_compounding",
-        maxiter=cfg["maxiter"], popsize=cfg["popsize"], progress_callback=_cb,
-        regime_scope=regime_scope, checkpoint=checkpoint, resume=resume,
+        precomp,
+        clusters=sel,
+        run_matrix=run_matrix,
+        scope="active_sleeve_compounding",
+        maxiter=cfg["maxiter"],
+        popsize=cfg["popsize"],
+        progress_callback=_cb,
+        regime_scope=regime_scope,
+        checkpoint=checkpoint,
+        resume=resume,
         max_seconds=max_seconds,
     )
     print("\nStaged trace:")
     print(staged.trace_df().to_string(index=False))
-    print(f"\nrobust score: {staged.baseline_score:.4f} (baseline) → {staged.final_score:.4f} "
-          f"(final); promoted clusters: {staged.accepted_clusters or 'none'}")
-    print(f"noise band: {staged.noise_band:.4f} "
-          f"(largest gain from a cluster that did NOT replicate — a promotion must clear it)")
+    print(
+        f"\nrobust score: {staged.baseline_score:.4f} (baseline) → {staged.final_score:.4f} "
+        f"(final); promoted clusters: {staged.accepted_clusters or 'none'}"
+    )
+    print(
+        f"noise band: {staged.noise_band:.4f} "
+        f"(largest gain from a cluster that did NOT replicate — a promotion must clear it)"
+    )
     if staged.promotion_blocked_reason:
         print(f"\n🚫 PROMOTION BLOCKED — {staged.promotion_blocked_reason}")
         print("   Returning the incumbent unchanged.")
     elif not staged.accepted_clusters:
         print("\nNo cluster cleared replication + the noise band — the incumbent holds.")
 
+    _stage_bar.close()
+    _progress.stage("Validate", "full windowed confirmation on the standard matrix")
     print("\nValidating (full windowed confirmation) …")
-    v = validate_full_windowed(precomp, staged.final_params, run_matrix=run_matrix,
-                               scope="active_sleeve_compounding", regime_scope=regime_scope)
+    v = validate_full_windowed(
+        precomp,
+        staged.final_params,
+        run_matrix=run_matrix,
+        scope="active_sleeve_compounding",
+        regime_scope=regime_scope,
+    )
     badge = "✅ CONFIRMED" if v["confirmed"] else "❌ NOT CONFIRMED"
-    print(f"\n{badge}  —  OOS gate: {'pass' if v.get('oos_passed') else 'FAIL'} "
-          f"({'; '.join(v.get('oos_reasons', [])) or 'all gates pass'}); "
-          f"robust={v.get('robust_score', 0):.3f}, overfit={v.get('overfit_score', 1):.0%}")
+    print(
+        f"\n{badge}  —  OOS gate: {'pass' if v.get('oos_passed') else 'FAIL'} "
+        f"({'; '.join(v.get('oos_reasons', [])) or 'all gates pass'}); "
+        f"robust={v.get('robust_score', 0):.3f}, overfit={v.get('overfit_score', 1):.0%}"
+    )
     if v.get("horizon_df") is not None:
         print("\nPer-horizon robustness:")
         print(v["horizon_df"].to_string(index=False))
@@ -436,26 +555,42 @@ def cmd_interaction_screen(
     from tuning.profiles import expand_run_matrix
 
     _profiles = {
-        "quick":    dict(robustness="quick",    horizon="short",  maxiter=5,  popsize=4),
-        "standard": dict(robustness="standard", horizon="mixed",  maxiter=8,  popsize=6),
-        "deep":     dict(robustness="deep",     horizon="mixed",  maxiter=12, popsize=8),
+        "quick": dict(robustness="quick", horizon="short", maxiter=5, popsize=4),
+        "standard": dict(robustness="standard", horizon="mixed", maxiter=8, popsize=6),
+        "deep": dict(robustness="deep", horizon="mixed", maxiter=12, popsize=8),
     }
     cfg = _profiles.get(profile, _profiles["standard"])
     run_matrix = expand_run_matrix(cfg["robustness"], cfg["horizon"])
 
-    print(f"\nInteraction screen — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={len(DEFAULT_CLUSTERS)}")
+    print(
+        f"\nInteraction screen — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={len(DEFAULT_CLUSTERS)}"
+    )
+    from core import progress as _progress
+
+    _progress.plan([("Load data", 120), ("Screen clusters", 3600)])
     print("Loading full-universe data …")
     precomp = load_and_precompute(n_days, mode=mode)
 
+    _progress.stage("Screen clusters", f"{len(DEFAULT_CLUSTERS)} clusters · solo + pairwise tunes")
+    _tune_bar = _progress.open_track(None, "Tunes", "tunes")
+    _seen = [0]
+
     def _cb(done: int, total: int) -> None:
         print(f"  [{done}/{total}] tunes complete", flush=True)
+        _tune_bar.advance(max(done - _seen[0], 0), note=f"{done}/{total}")
+        _seen[0] = max(done, _seen[0])
 
     result = screen_interactions(
-        precomp, run_matrix=run_matrix, scope="active_sleeve_compounding",
-        maxiter=cfg["maxiter"], popsize=cfg["popsize"], progress_callback=_cb,
+        precomp,
+        run_matrix=run_matrix,
+        scope="active_sleeve_compounding",
+        maxiter=cfg["maxiter"],
+        popsize=cfg["popsize"],
+        progress_callback=_cb,
         regime_scope=regime_scope,
     )
 
+    _tune_bar.close()
     print("\nInteraction matrix (diagonal = marginal robust score; off-diagonal = interaction):")
     print(result.matrix_df().to_string())
     print("\nPair verdicts (sorted by synergy):")
@@ -474,6 +609,7 @@ def cmd_interaction_screen(
 def cmd_report(output_dir: str = "reports") -> None:
     """Run a quick 90-day backtest and print results."""
     from backtesting.engine import BacktestEngine
+
     engine = BacktestEngine()
     result = engine.run(n_days=90)
     print(result)
@@ -546,7 +682,7 @@ def cmd_update_outcomes() -> None:
         spy_series = close["SPY"].dropna()
         spy_current_price = float(spy_series.iloc[-1])
         for ts, px in spy_series.items():
-            date_str = str(ts)[:10]   # YYYY-MM-DD
+            date_str = str(ts)[:10]  # YYYY-MM-DD
             spy_price_history[date_str] = float(px)
 
     n_updated = fill_future_returns(
@@ -555,7 +691,9 @@ def cmd_update_outcomes() -> None:
         spy_price_history=spy_price_history,
     )
 
-    print(f"update-outcomes complete: {n_updated} outcome cells filled across {len(df)} recorded decisions.")
+    print(
+        f"update-outcomes complete: {n_updated} outcome cells filled across {len(df)} recorded decisions."
+    )
     log.info("update-outcomes: %d cells updated", n_updated)
 
 
@@ -571,6 +709,7 @@ def cmd_config(action: str, *, dry_run: bool = False, no_backup: bool = False) -
         print(f"Unknown config action: {action!r} (expected: migrate-scoring)")
         return
     from cli.migrate_scoring import cmd_migrate_scoring
+
     cmd_migrate_scoring(dry_run=dry_run, no_backup=no_backup)
 
 
@@ -661,8 +800,7 @@ def cmd_experiment(
 
     # Filter variants
     selected_ids = (
-        [v.strip() for v in variants.split(",")]
-        if variants else list(EXPERIMENT_VARIANTS)
+        [v.strip() for v in variants.split(",")] if variants else list(EXPERIMENT_VARIANTS)
     )
     bad = [v for v in selected_ids if v not in EXPERIMENT_VARIANTS]
     if bad:
@@ -673,36 +811,22 @@ def cmd_experiment(
 
     # Build precomp once per window
     print(f"\nExperiment runner: variants={selected_ids} windows={window_days} scope={scope}\n")
-    print(f"{'window':>7}  {'variant':<30}  {'TWR':>7}  {'bench':>7}  {'excess':>7}  "
-          f"{'Sharpe':>7}  {'Calmar':>7}  {'maxDD':>7}  {'trades':>6}  {'clust_viol':>10}  "
-          f"{'arch_mix':<40}")
+    print(
+        f"{'window':>7}  {'variant':<30}  {'TWR':>7}  {'bench':>7}  {'excess':>7}  "
+        f"{'Sharpe':>7}  {'Calmar':>7}  {'maxDD':>7}  {'trades':>6}  {'clust_viol':>10}  "
+        f"{'arch_mix':<40}"
+    )
     print("-" * 145)
 
     for n_days in window_days:
         precomp = load_and_precompute(n_days=n_days, mode=mode)
         train_slice, _ = split_price_window(precomp.prices.shape[0], train_pct=0.70)
 
-        def _slice(s, precomp=precomp):
-            def _o(a):
-                return a[s] if a is not None else None
-            return precomp._replace(
-                prices=precomp.prices[s],
-                etf_prices=precomp.etf_prices[s],
-                benchmark_prices=precomp.benchmark_prices[s],
-                position_52w_daily=precomp.position_52w_daily[s],
-                return_1m_daily=precomp.return_1m_daily[s],
-                bin_indices_daily=precomp.bin_indices_daily[s],
-                has_position_52w_daily=precomp.has_position_52w_daily[s],
-                ret_5d_daily=_o(precomp.ret_5d_daily),
-                ret_3m_daily=_o(precomp.ret_3m_daily),
-                ret_6m_daily=_o(precomp.ret_6m_daily),
-                rs_3m_daily=_o(precomp.rs_3m_daily),
-                rs_6m_daily=_o(precomp.rs_6m_daily),
-                vol_3m_daily=_o(precomp.vol_3m_daily),
-                above_50dma_daily=_o(precomp.above_50dma_daily),
-                above_200dma_daily=_o(precomp.above_200dma_daily),
-            )
-        train_pc = _slice(train_slice)
+        # The canonical slicer — the hand-rolled field list that lived here left newer
+        # per-day panels (PIT factors, dollar volume, VIX, dates) in full-load coordinates.
+        from backtesting.regime_scope import slice_precomp
+
+        train_pc = slice_precomp(precomp, train_slice)
         params = get_default_params()
 
         # Snapshot original globals so we can restore between variants
@@ -716,7 +840,8 @@ def cmd_experiment(
                 _apply_overrides(spec["overrides"])
                 try:
                     sim = run_simulation(
-                        train_pc, params,
+                        train_pc,
+                        params,
                         starting_capital=10_000.0,
                         slippage_bps=10.0,
                         weekly_contribution=400.0,
@@ -772,15 +897,17 @@ def _print_experiment_row(n_days: int, variant_id: str, sim, precomp) -> None:
     """Print one row of the experiment comparison table."""
     import numpy as np
 
-    bench_prices = precomp.benchmark_prices[:int(precomp.prices.shape[0] * 0.70)]
-    bench_ret = float(bench_prices[-1] / bench_prices[0] - 1.0) if (
-        len(bench_prices) >= 2 and np.isfinite(bench_prices).all() and bench_prices[0] > 0
-    ) else 0.0
+    bench_prices = precomp.benchmark_prices[: int(precomp.prices.shape[0] * 0.70)]
+    bench_ret = (
+        float(bench_prices[-1] / bench_prices[0] - 1.0)
+        if (len(bench_prices) >= 2 and np.isfinite(bench_prices).all() and bench_prices[0] > 0)
+        else 0.0
+    )
     excess = sim.total_return - bench_ret
     arch_total = sum(sim.archetype_pnl.values()) or 1.0
     arch_mix_parts = []
     for archetype, pnl in sorted(sim.archetype_pnl.items(), key=lambda kv: -kv[1])[:3]:
-        arch_mix_parts.append(f"{archetype[:8]}{pnl/arch_total:+.2f}")
+        arch_mix_parts.append(f"{archetype[:8]}{pnl / arch_total:+.2f}")
     arch_mix = " ".join(arch_mix_parts) or "—"
     print(
         f"{n_days:>5}d  {variant_id:<30}  "
@@ -852,13 +979,15 @@ def cmd_fmp(
         print(fmp_ops.backfill_delisted_roster(max_pages=max_pages).pretty())
         return
     if action == "build-dead-universe":
-        print(fmp_ops.build_dead_universe(
-            min_adv=min_adv,
-            start=start,
-            end=end,
-            max_symbols=max_symbols,
-            allow_fetch_prices=allow_fetch_prices,
-        ).pretty())
+        print(
+            fmp_ops.build_dead_universe(
+                min_adv=min_adv,
+                start=start,
+                end=end,
+                max_symbols=max_symbols,
+                allow_fetch_prices=allow_fetch_prices,
+            ).pretty()
+        )
         return
 
     if action in {"backfill-prices", "backfill-statements"}:
@@ -867,12 +996,14 @@ def cmd_fmp(
         if action == "backfill-prices":
             print(fmp_ops.backfill_prices(symbols, start=start, end=end, force=force).pretty())
         else:
-            print(fmp_ops.backfill_statements(
-                symbols,
-                kinds=kinds,
-                limit=limit,
-                force=force,
-            ).pretty())
+            print(
+                fmp_ops.backfill_statements(
+                    symbols,
+                    kinds=kinds,
+                    limit=limit,
+                    force=force,
+                ).pretty()
+            )
         return
 
     print(f"Unknown fmp action: {action!r}")
@@ -902,7 +1033,7 @@ def cmd_factor_map(
     logger.info("factor-map: loaded %d symbols", len(df))
 
     out_path = output or "reports/factor_map.html"
-    color    = "cluster" if kmeans_clusters else color_by
+    color = "cluster" if kmeans_clusters else color_by
 
     fig, df_out, diags = build_factor_map(
         df,

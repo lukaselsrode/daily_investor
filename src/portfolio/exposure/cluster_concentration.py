@@ -43,34 +43,37 @@ logger = logging.getLogger(__name__)
 # Data types
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ConcentrationViolation:
     """A single threshold breach in the active sleeve."""
-    kind:      str         # "cluster" | "sector"
-    label:     str         # cluster id (str) or sector name
-    weight:    float       # actual fraction of active sleeve equity
-    threshold: float       # configured limit
-    symbols:   list[str]   # owned positions contributing to this group
-    equity:    float       # total equity in this group
+
+    kind: str  # "cluster" | "sector"
+    label: str  # cluster id (str) or sector name
+    weight: float  # actual fraction of active sleeve equity
+    threshold: float  # configured limit
+    symbols: list[str]  # owned positions contributing to this group
+    equity: float  # total equity in this group
 
 
 @dataclass
 class ConcentrationReport:
     """Full concentration diagnostic for one portfolio snapshot."""
-    timestamp:           str
+
+    timestamp: str
     total_active_equity: float
-    n_active_positions:  int
+    n_active_positions: int
 
-    cluster_weights:     dict[str, float]   # cluster_label -> fraction of active sleeve
-    sector_weights:      dict[str, float]   # sector        -> fraction of active sleeve
-    cluster_symbols:     dict[str, list[str]]  # cluster_label -> [owned symbols]
-    sector_symbols:      dict[str, list[str]]  # sector        -> [owned symbols]
+    cluster_weights: dict[str, float]  # cluster_label -> fraction of active sleeve
+    sector_weights: dict[str, float]  # sector        -> fraction of active sleeve
+    cluster_symbols: dict[str, list[str]]  # cluster_label -> [owned symbols]
+    sector_symbols: dict[str, list[str]]  # sector        -> [owned symbols]
 
-    violations:          list[ConcentrationViolation]
+    violations: list[ConcentrationViolation]
 
-    method:              str   # "pca" | "umap"
-    n_clusters:          int
-    unmatched_symbols:   list[str]   # owned symbols with no cluster assignment
+    method: str  # "pca" | "umap"
+    n_clusters: int
+    unmatched_symbols: list[str]  # owned symbols with no cluster assignment
 
     # Full-universe symbol → cluster mapping (covers held + non-held candidates).
     # Populated by compute_concentration(); empty in the zero-active-equity early returns.
@@ -117,14 +120,15 @@ class ConcentrationReport:
 # Main computation
 # ---------------------------------------------------------------------------
 
+
 def compute_concentration(
     holdings_df: pd.DataFrame,
     agg_df: pd.DataFrame,
     etfs: list[str],
     max_cluster_weight: float = 0.35,
-    max_sector_weight:  float = 0.40,
-    n_clusters:         int   = 6,
-    method:             str   = "pca",
+    max_sector_weight: float = 0.40,
+    n_clusters: int = 6,
+    method: str = "pca",
 ) -> ConcentrationReport:
     """
     Compute factor-cluster and sector concentration for the active sleeve.
@@ -148,9 +152,14 @@ def compute_concentration(
 
     try:
         return _compute(
-            holdings_df, agg_df, etfs,
-            max_cluster_weight, max_sector_weight,
-            n_clusters, method, ts,
+            holdings_df,
+            agg_df,
+            etfs,
+            max_cluster_weight,
+            max_sector_weight,
+            n_clusters,
+            method,
+            ts,
         )
     except Exception as exc:
         logger.warning("cluster_concentration: computation failed: %s", exc)
@@ -174,14 +183,16 @@ def _compute(
     agg_df: pd.DataFrame,
     etfs: list[str],
     max_cluster_weight: float,
-    max_sector_weight:  float,
+    max_sector_weight: float,
     n_clusters: int,
     method: str,
     ts: str,
 ) -> ConcentrationReport:
     # ── Step 1: isolate active holdings ──────────────────────────────────────
     h = holdings_df.copy()
-    h["equity"] = pd.to_numeric(h.get("equity", pd.Series(dtype=float)), errors="coerce").fillna(0.0)
+    h["equity"] = pd.to_numeric(h.get("equity", pd.Series(dtype=float)), errors="coerce").fillna(
+        0.0
+    )
     if "quantity" in h.columns:
         h["quantity"] = pd.to_numeric(h["quantity"], errors="coerce").fillna(0.0)
         h = h[h["quantity"] > 0]
@@ -210,10 +221,17 @@ def _compute(
 
     if active.empty:
         return ConcentrationReport(
-            timestamp=ts, total_active_equity=0.0, n_active_positions=0,
-            cluster_weights={}, sector_weights={}, cluster_symbols={},
-            sector_symbols={}, violations=[], method=method,
-            n_clusters=n_clusters, unmatched_symbols=[],
+            timestamp=ts,
+            total_active_equity=0.0,
+            n_active_positions=0,
+            cluster_weights={},
+            sector_weights={},
+            cluster_symbols={},
+            sector_symbols={},
+            violations=[],
+            method=method,
+            n_clusters=n_clusters,
+            unmatched_symbols=[],
             universe_cluster_lookup=dict(cluster_lookup),
         )
 
@@ -228,33 +246,34 @@ def _compute(
             sector_lookup[str(row["symbol"])] = s
 
     # ── Step 3: assign cluster + sector to each active position ──────────────
-    cluster_equity:  dict[str, float]       = {}
-    cluster_symbols: dict[str, list[str]]   = {}
-    sector_equity:   dict[str, float]       = {}
-    sector_symbols:  dict[str, list[str]]   = {}
+    cluster_equity: dict[str, float] = {}
+    cluster_symbols: dict[str, list[str]] = {}
+    sector_equity: dict[str, float] = {}
+    sector_symbols: dict[str, list[str]] = {}
     unmatched: list[str] = []
 
     for _, row in active.iterrows():
         sym = str(row["symbol"])
-        eq  = float(row["equity"])
+        eq = float(row["equity"])
 
-        cl  = cluster_lookup.get(sym)
+        cl = cluster_lookup.get(sym)
         if cl is None:
             unmatched.append(sym)
             cl = "unassigned"
 
         sec = sector_lookup.get(sym, "Unknown")
 
-        cluster_equity[cl]  = cluster_equity.get(cl, 0.0) + eq
+        cluster_equity[cl] = cluster_equity.get(cl, 0.0) + eq
         cluster_symbols.setdefault(cl, []).append(sym)
 
-        sector_equity[sec]  = sector_equity.get(sec, 0.0) + eq
+        sector_equity[sec] = sector_equity.get(sec, 0.0) + eq
         sector_symbols.setdefault(sec, []).append(sym)
 
     if unmatched:
         logger.debug(
             "cluster_concentration: %d active symbol(s) not in universe map: %s",
-            len(unmatched), unmatched[:10],
+            len(unmatched),
+            unmatched[:10],
         )
 
     # ── Step 4: compute weights and flag violations ───────────────────────────
@@ -271,21 +290,29 @@ def _compute(
 
     for cl, w in cluster_weights.items():
         if w > max_cluster_weight:
-            violations.append(ConcentrationViolation(
-                kind="cluster", label=cl, weight=w,
-                threshold=max_cluster_weight,
-                symbols=cluster_symbols.get(cl, []),
-                equity=cluster_equity.get(cl, 0.0),
-            ))
+            violations.append(
+                ConcentrationViolation(
+                    kind="cluster",
+                    label=cl,
+                    weight=w,
+                    threshold=max_cluster_weight,
+                    symbols=cluster_symbols.get(cl, []),
+                    equity=cluster_equity.get(cl, 0.0),
+                )
+            )
 
     for sec, w in sector_weights.items():
         if w > max_sector_weight:
-            violations.append(ConcentrationViolation(
-                kind="sector", label=sec, weight=w,
-                threshold=max_sector_weight,
-                symbols=sector_symbols.get(sec, []),
-                equity=sector_equity.get(sec, 0.0),
-            ))
+            violations.append(
+                ConcentrationViolation(
+                    kind="sector",
+                    label=sec,
+                    weight=w,
+                    threshold=max_sector_weight,
+                    symbols=sector_symbols.get(sec, []),
+                    equity=sector_equity.get(sec, 0.0),
+                )
+            )
 
     return ConcentrationReport(
         timestamp=ts,
@@ -307,10 +334,11 @@ def _compute(
 # Convenience loader (used by UI component and manager.py)
 # ---------------------------------------------------------------------------
 
+
 def run_concentration_check(
     holdings_df: pd.DataFrame | None = None,
-    agg_df:      pd.DataFrame | None = None,
-    etfs:        list[str] | None    = None,
+    agg_df: pd.DataFrame | None = None,
+    etfs: list[str] | None = None,
 ) -> ConcentrationReport | None:
     """
     Load data from disk if not supplied, apply thresholds from config, and return report.
@@ -326,6 +354,7 @@ def run_concentration_check(
     if holdings_df is None or agg_df is None:
         try:
             from data.cache import read_data_as_pd
+
             if holdings_df is None:
                 holdings_df = read_data_as_pd("holdings")
             if agg_df is None:

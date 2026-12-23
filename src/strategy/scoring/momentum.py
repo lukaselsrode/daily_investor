@@ -29,13 +29,24 @@ logger = logging.getLogger(__name__)
 
 
 def _trend_structure_series(df: pd.DataFrame) -> pd.Series:
-    above50 = df["above_50dma"].astype(bool) if "above_50dma" in df.columns else pd.Series(False, index=df.index)
-    above200 = df["above_200dma"].astype(bool) if "above_200dma" in df.columns else pd.Series(False, index=df.index)
-    return pd.Series(np.select(
-        [above50 & above200, above50 & ~above200, ~above50 & above200],
-        [0.5, 0.1, -0.1],
-        default=-0.5,
-    ), index=df.index)
+    above50 = (
+        df["above_50dma"].astype(bool)
+        if "above_50dma" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+    above200 = (
+        df["above_200dma"].astype(bool)
+        if "above_200dma" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+    return pd.Series(
+        np.select(
+            [above50 & above200, above50 & ~above200, ~above50 & above200],
+            [0.5, 0.1, -0.1],
+            default=-0.5,
+        ),
+        index=df.index,
+    )
 
 
 def _relative_volume_series(df: pd.DataFrame) -> pd.Series:
@@ -47,17 +58,19 @@ def _relative_volume_series(df: pd.DataFrame) -> pd.Series:
 
 def _momentum_inputs(df: pd.DataFrame) -> dict[str, pd.Series]:
     return {
-        "rs_3m":           safe_col(df, "rs_3m"),
-        "rs_6m":           safe_col(df, "rs_6m"),
-        "risk_adj_3m":     safe_col(df, "risk_adj_momentum_3m"),
+        "rs_3m": safe_col(df, "rs_3m"),
+        "rs_6m": safe_col(df, "rs_6m"),
+        "risk_adj_3m": safe_col(df, "risk_adj_momentum_3m"),
         "trend_structure": _trend_structure_series(df),
-        "return_1m":       safe_col(df, "return_1m"),
-        "return_5d":       safe_col(df, "return_5d"),
-        "rel_volume":      _relative_volume_series(df),
+        "return_1m": safe_col(df, "return_1m"),
+        "return_5d": safe_col(df, "return_5d"),
+        "rel_volume": _relative_volume_series(df),
     }
 
 
-def _compute_anchor(df: pd.DataFrame, weights: dict, penalties: dict, clamp: tuple[float, float]) -> pd.Series:
+def _compute_anchor(
+    df: pd.DataFrame, weights: dict, penalties: dict, clamp: tuple[float, float]
+) -> pd.Series:
     """Cross-sectional weighted-sum of momentum input ranks (no peer grouping)."""
     raw_inputs = _momentum_inputs(df)
     score = pd.Series(0.0, index=df.index)
@@ -75,9 +88,15 @@ def _compute_anchor(df: pd.DataFrame, weights: dict, penalties: dict, clamp: tup
     ret3m = safe_col(df, "return_3m").fillna(0.0)
     vol3m = safe_col(df, "realized_vol_3m").fillna(0.0)
     pos52 = safe_col(df, "position_52w").fillna(0.0)
-    score -= (ret3m < penalties["falling_knife_3m_threshold"]).astype(float) * penalties["falling_knife_penalty"]
-    score -= (pos52 > penalties["overextension_52w_threshold"]).astype(float) * penalties["overextension_penalty"]
-    score -= (vol3m > penalties["high_vol_annual_threshold"]).astype(float) * penalties["high_vol_penalty"]
+    score -= (ret3m < penalties["falling_knife_3m_threshold"]).astype(float) * penalties[
+        "falling_knife_penalty"
+    ]
+    score -= (pos52 > penalties["overextension_52w_threshold"]).astype(float) * penalties[
+        "overextension_penalty"
+    ]
+    score -= (vol3m > penalties["high_vol_annual_threshold"]).astype(float) * penalties[
+        "high_vol_penalty"
+    ]
     return score.clip(clamp[0], clamp[1])
 
 
@@ -121,7 +140,10 @@ def apply_momentum(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
             # Zero-weight inputs must not contaminate the fallback-reason diagnostic.
             continue
         blended, ind, sec, mkt, reason = compute_peer_relative(
-            vals, df, cfg, higher_is_better=True,
+            vals,
+            df,
+            cfg,
+            higher_is_better=True,
         )
         blended_total = blended_total + w * blended
         ind_total = ind_total + w * ind.fillna(0.0)
@@ -134,12 +156,12 @@ def apply_momentum(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
     pos52 = safe_col(df, "position_52w").fillna(0.0)
 
     falling_knife = ret3m < pen["falling_knife_3m_threshold"]
-    overextended  = pos52 > pen["overextension_52w_threshold"]
-    high_vol      = vol3m > pen["high_vol_annual_threshold"]
+    overextended = pos52 > pen["overextension_52w_threshold"]
+    high_vol = vol3m > pen["high_vol_annual_threshold"]
 
     blended_total -= falling_knife.astype(float) * pen["falling_knife_penalty"]
-    blended_total -= overextended.astype(float)  * pen["overextension_penalty"]
-    blended_total -= high_vol.astype(float)      * pen["high_vol_penalty"]
+    blended_total -= overextended.astype(float) * pen["overextension_penalty"]
+    blended_total -= high_vol.astype(float) * pen["high_vol_penalty"]
 
     score = blended_total.clip(clamp_lo, clamp_hi).round(3)
 
@@ -159,8 +181,8 @@ def apply_momentum(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
 
     df["momentum_score"] = score
     df["momentum_industry_rank"] = ind_total.round(4)
-    df["momentum_sector_rank"]   = sec_total.round(4)
-    df["momentum_market_rank"]   = mkt_total.round(4)
+    df["momentum_sector_rank"] = sec_total.round(4)
+    df["momentum_market_rank"] = mkt_total.round(4)
     df["momentum_fallback_reason"] = worst
     df["momentum_penalties_applied"] = (
         falling_knife.astype(int) + overextended.astype(int) + high_vol.astype(int)
@@ -169,7 +191,11 @@ def apply_momentum(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
     logger.info(
         "momentum: n=%d | mean=%.3f std=%.3f | industry-rank: %d | "
         "penalties (knife/over/vol): %d / %d / %d",
-        len(score), float(score.mean()), float(score.std()),
+        len(score),
+        float(score.mean()),
+        float(score.std()),
         int((df["momentum_fallback_reason"] == "industry").sum()),
-        int(falling_knife.sum()), int(overextended.sum()), int(high_vol.sum()),
+        int(falling_knife.sum()),
+        int(overextended.sum()),
+        int(high_vol.sum()),
     )

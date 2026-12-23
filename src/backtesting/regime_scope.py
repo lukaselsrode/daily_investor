@@ -4,6 +4,7 @@ A regime scope does not change the strategy's live regime logic. It controls whi
 historical days/windows are eligible for an experiment so configs can be tuned and
 validated separately on bullish, neutral, defensive/bearish, or all data.
 """
+
 from __future__ import annotations
 
 import logging
@@ -18,7 +19,13 @@ logger = logging.getLogger(__name__)
 
 RegimeScope = Literal["all", "bullish", "neutral", "defensive", "bearish"]
 _EFFECTIVE_SCOPES = {"all", "bullish", "neutral", "defensive"}
-_ALIASES = {"bearish": "defensive", "defensive": "defensive", "bullish": "bullish", "neutral": "neutral", "all": "all"}
+_ALIASES = {
+    "bearish": "defensive",
+    "defensive": "defensive",
+    "bullish": "bullish",
+    "neutral": "neutral",
+    "all": "all",
+}
 
 # A regime block smaller than this is too small to tune/backtest on without severe
 # overfitting — rare regimes (esp. defensive) often span only a few dozen days in a
@@ -81,6 +88,7 @@ def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:
     in FULL-load coordinates while the window is day-relative, silently corrupting regime
     detection, residual momentum and dollar-volume sizing for any window at offset > 0.
     """
+
     def _opt(arr: np.ndarray | None) -> np.ndarray | None:
         return arr[s] if arr is not None else None
 
@@ -105,6 +113,17 @@ def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:
         regime_labels_daily=_opt(precomp.regime_labels_daily),
         vix_prices=_opt(precomp.vix_prices),
         tradeable_mask_daily=_opt(precomp.tradeable_mask_daily),
+        # Point-in-time factor panels: _pit_or_static indexes these by the WINDOW-relative
+        # day, so leaving them unsliced made every window at offset > 0 score on the
+        # fundamentals of the full load's first days (tests/test_slice_precomp_complete.py
+        # fails on any per-day field forgotten here).
+        pe_comp_daily=_opt(precomp.pe_comp_daily),
+        pb_comp_daily=_opt(precomp.pb_comp_daily),
+        quality_scores_daily=_opt(precomp.quality_scores_daily),
+        income_scores_daily=_opt(precomp.income_scores_daily),
+        value_penalty_daily=_opt(precomp.value_penalty_daily),
+        rel_volume_daily=_opt(precomp.rel_volume_daily),
+        dollar_vol_21d_daily=_opt(precomp.dollar_vol_21d_daily),
         dates=tuple(precomp.dates[s]) if precomp.dates is not None else None,
     )
 
@@ -124,7 +143,9 @@ def _longest_true_run(mask: np.ndarray) -> tuple[int, int] | None:
     return best_start, best_end
 
 
-def apply_regime_scope(precomp: PrecomputedData, regime_scope: str | None = "all") -> tuple[PrecomputedData, RegimeScopeMeta]:
+def apply_regime_scope(
+    precomp: PrecomputedData, regime_scope: str | None = "all"
+) -> tuple[PrecomputedData, RegimeScopeMeta]:
     """Return precomp restricted to the longest contiguous block for the selected regime.
 
     Non-contiguous concatenation would fabricate price paths and invalid rebalance
@@ -156,7 +177,11 @@ def apply_regime_scope(precomp: PrecomputedData, regime_scope: str | None = "all
             "Regime scope %r yields only %d contiguous days (%d total %s days in a "
             "%d-day window) — too few to tune/backtest reliably; results are "
             "noise-dominated and will not generalize. Treat as indicative only.",
-            effective, selected, int(mask.sum()), effective, n_total,
+            effective,
+            selected,
+            int(mask.sum()),
+            effective,
+            n_total,
         )
     return slice_precomp(precomp, slice(start, end)), {
         "requested": regime_scope or "all",
@@ -199,7 +224,7 @@ def eligible_window_starts(
 
     labels = regime_labels(precomp)
     wanted = labels == effective
-    starts = [s for s in range(max_start + 1) if bool(np.all(wanted[s:s + window_days]))]
+    starts = [s for s in range(max_start + 1) if bool(np.all(wanted[s : s + window_days]))]
     if not starts:
         raise ValueError(
             f"No {window_days}d windows fully inside regime_scope={regime_scope!r} ({effective})"

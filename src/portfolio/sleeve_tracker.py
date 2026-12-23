@@ -43,14 +43,14 @@ logger = logging.getLogger(__name__)
 _SCHEMA: list[str] = [
     "timestamp",
     "event_date",
-    "event_type",      # weekly_contribution | exit_proceeds | trim_proceeds |
-                       # harvest_proceeds | cash_sweep | etf_buy | stock_buy
-    "source_symbol",   # symbol being exited/trimmed (None for contributions)
-    "destination",     # "etf_sleeve" | "active_sleeve" | "cash" | "mixed"
-    "amount",          # dollar amount of the event
+    "event_type",  # weekly_contribution | exit_proceeds | trim_proceeds |
+    # harvest_proceeds | cash_sweep | etf_buy | stock_buy
+    "source_symbol",  # symbol being exited/trimmed (None for contributions)
+    "destination",  # "etf_sleeve" | "active_sleeve" | "cash" | "mixed"
+    "amount",  # dollar amount of the event
     "etf_pct_routed",  # fraction routed to ETF sleeve (0–1)
     "active_pct_routed",  # fraction routed to active sleeve (0–1)
-    "notes",           # free-text annotation
+    "notes",  # free-text annotation
 ]
 
 
@@ -58,9 +58,11 @@ _SCHEMA: list[str] = [
 # Path helpers
 # ---------------------------------------------------------------------------
 
+
 def _data_dir() -> Path:
     try:
         from core.paths import DATA_DIR
+
         return DATA_DIR
     except Exception:
         return Path(__file__).parent.parent.parent / "data"
@@ -73,6 +75,7 @@ def _events_path() -> Path:
 # ---------------------------------------------------------------------------
 # Load / save
 # ---------------------------------------------------------------------------
+
 
 def load_sleeve_events() -> pd.DataFrame:
     """Load all recorded sleeve events. Returns empty DataFrame if none exist."""
@@ -103,37 +106,39 @@ def _save_events(df: pd.DataFrame) -> None:
 # Record a single event
 # ---------------------------------------------------------------------------
 
+
 def record_event(
     event_type: str,
     amount: float,
     *,
     source_symbol: str | None = None,
-    destination: str | None   = None,
-    etf_pct_routed: float | None    = None,
+    destination: str | None = None,
+    etf_pct_routed: float | None = None,
     active_pct_routed: float | None = None,
-    notes: str | None               = None,
+    notes: str | None = None,
 ) -> None:
     """Append one sleeve capital event to sleeve_events.parquet."""
     now = datetime.datetime.now(datetime.timezone.utc)
     row = {
-        "timestamp":          now.isoformat(),
-        "event_date":         now.strftime("%Y-%m-%d"),
-        "event_type":         event_type,
-        "source_symbol":      source_symbol,
-        "destination":        destination,
-        "amount":             float(amount),
-        "etf_pct_routed":     float(etf_pct_routed)    if etf_pct_routed    is not None else None,
-        "active_pct_routed":  float(active_pct_routed) if active_pct_routed is not None else None,
-        "notes":              notes,
+        "timestamp": now.isoformat(),
+        "event_date": now.strftime("%Y-%m-%d"),
+        "event_type": event_type,
+        "source_symbol": source_symbol,
+        "destination": destination,
+        "amount": float(amount),
+        "etf_pct_routed": float(etf_pct_routed) if etf_pct_routed is not None else None,
+        "active_pct_routed": float(active_pct_routed) if active_pct_routed is not None else None,
+        "notes": notes,
     }
     existing = load_sleeve_events()
-    updated  = pd.concat([existing, pd.DataFrame([row], columns=_SCHEMA)], ignore_index=True)
+    updated = pd.concat([existing, pd.DataFrame([row], columns=_SCHEMA)], ignore_index=True)
     _save_events(updated)
 
 
 # ---------------------------------------------------------------------------
 # Allocation state snapshot
 # ---------------------------------------------------------------------------
+
 
 def get_allocation_state(broker: BrokerAdapter) -> dict:
     """
@@ -153,14 +158,14 @@ def get_allocation_state(broker: BrokerAdapter) -> dict:
     from util import ETFS, INDEX_PCT
 
     try:
-        holdings   = broker.get_holdings()
-        total      = broker.get_portfolio_value()
-        cash       = broker.get_cash()
+        holdings = broker.get_holdings()
+        total = broker.get_portfolio_value()
+        cash = broker.get_cash()
     except Exception as exc:
         logger.warning("sleeve_tracker: could not fetch broker state: %s", exc)
         return {}
 
-    etf_equity    = 0.0
+    etf_equity = 0.0
     active_equity = 0.0
 
     for symbol, data in holdings.items():
@@ -177,15 +182,15 @@ def get_allocation_state(broker: BrokerAdapter) -> dict:
     denom = max(total, 1e-9)
 
     return {
-        "total_equity":    total,
-        "etf_equity":      etf_equity,
-        "active_equity":   active_equity,
-        "cash":            cash,
-        "etf_pct":         etf_equity    / denom,
-        "active_pct":      active_equity / denom,
-        "cash_pct":        cash          / denom,
-        "target_etf_pct":  INDEX_PCT,
-        "etf_drift_pct":   (etf_equity / denom) - INDEX_PCT,
+        "total_equity": total,
+        "etf_equity": etf_equity,
+        "active_equity": active_equity,
+        "cash": cash,
+        "etf_pct": etf_equity / denom,
+        "active_pct": active_equity / denom,
+        "cash_pct": cash / denom,
+        "target_etf_pct": INDEX_PCT,
+        "etf_drift_pct": (etf_equity / denom) - INDEX_PCT,
     }
 
 
@@ -193,9 +198,11 @@ def get_allocation_state(broker: BrokerAdapter) -> dict:
 # Convenience wrappers — call these from manager.py / harvest.py
 # ---------------------------------------------------------------------------
 
+
 def log_contribution(amount: float, notes: str | None = None) -> None:
     record_event(
-        "weekly_contribution", amount,
+        "weekly_contribution",
+        amount,
         destination="mixed",
         etf_pct_routed=None,
         active_pct_routed=None,
@@ -210,7 +217,8 @@ def log_exit_proceeds(
     notes: str | None = None,
 ) -> None:
     record_event(
-        "exit_proceeds", amount,
+        "exit_proceeds",
+        amount,
         source_symbol=symbol,
         destination="etf_sleeve" if etf_pct >= 0.99 else ("mixed" if etf_pct > 0 else "cash"),
         etf_pct_routed=etf_pct,
@@ -226,7 +234,8 @@ def log_trim_proceeds(
     notes: str | None = None,
 ) -> None:
     record_event(
-        "trim_proceeds", amount,
+        "trim_proceeds",
+        amount,
         source_symbol=symbol,
         destination="mixed",
         etf_pct_routed=etf_pct,
@@ -242,7 +251,8 @@ def log_harvest_proceeds(
     notes: str | None = None,
 ) -> None:
     record_event(
-        "harvest_proceeds", amount,
+        "harvest_proceeds",
+        amount,
         source_symbol=symbol,
         destination="etf_sleeve" if etf_pct >= 0.99 else "mixed",
         etf_pct_routed=etf_pct,
@@ -253,7 +263,8 @@ def log_harvest_proceeds(
 
 def log_cash_sweep(amount: float, notes: str | None = None) -> None:
     record_event(
-        "cash_sweep", amount,
+        "cash_sweep",
+        amount,
         destination="etf_sleeve",
         etf_pct_routed=1.0,
         active_pct_routed=0.0,

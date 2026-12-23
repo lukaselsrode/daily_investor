@@ -27,6 +27,7 @@ neutral-score exactly as the live path treats missing data. Cache-only — no ne
 Cost model: O(n_symbols) statement-cache reads (once each), then vectorized panels across
 rebalance dates, then one cross-sectional scoring per rebalance date.
 """
+
 from __future__ import annotations
 
 import logging
@@ -39,8 +40,14 @@ logger = logging.getLogger(__name__)
 # Statement-derived feature columns pulled from FundamentalsCache timelines into
 # each per-rebalance frame (peer-3 quality + income coverage inputs).
 _TL_FEATURES = (
-    "roe_ttm", "gross_margin_ttm", "gm_trend_yoy", "debt_to_assets",
-    "neg_accruals", "fcf_to_assets", "share_count_shrink_yoy", "div_fcf_coverage_ttm",
+    "roe_ttm",
+    "gross_margin_ttm",
+    "gm_trend_yoy",
+    "debt_to_assets",
+    "neg_accruals",
+    "fcf_to_assets",
+    "share_count_shrink_yoy",
+    "div_fcf_coverage_ttm",
 )
 # Valuation reconstruction columns (no staleness guard — pre-peer-3 behavior kept).
 _TL_VALUATION = ("ttm_eps", "shares", "book")
@@ -142,11 +149,11 @@ def build_pit_factor_panels(
     cache = FundamentalsCache()
 
     # ── Per-symbol causal step series (one cache read per symbol) ──────────────
-    ttm_eps_panel = np.full((n_rebal, n_sym), np.nan)   # TTM EPS as-of each rebalance
-    shares_panel  = np.full((n_rebal, n_sym), np.nan)
-    book_panel    = np.full((n_rebal, n_sym), np.nan)
+    ttm_eps_panel = np.full((n_rebal, n_sym), np.nan)  # TTM EPS as-of each rebalance
+    shares_panel = np.full((n_rebal, n_sym), np.nan)
+    book_panel = np.full((n_rebal, n_sym), np.nan)
     feat_panels = {col: np.full((n_rebal, n_sym), np.nan) for col in _TL_FEATURES}
-    div_panel    = np.zeros((n_rebal, n_sym))           # TTM cash dividends as-of each rebalance
+    div_panel = np.zeros((n_rebal, n_sym))  # TTM cash dividends as-of each rebalance
     div_growth_panel = np.full((n_rebal, n_sym), np.nan)
     div_streak_panel = np.full((n_rebal, n_sym), np.nan)
     max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
@@ -163,7 +170,9 @@ def build_pit_factor_panels(
             valid = pos >= 0
             safe_pos = np.clip(pos, 0, len(fd) - 1)
             for col, panel in (
-                ("ttm_eps", ttm_eps_panel), ("shares", shares_panel), ("book", book_panel),
+                ("ttm_eps", ttm_eps_panel),
+                ("shares", shares_panel),
+                ("book", book_panel),
             ):
                 if col in tl.columns:
                     arr = tl[col].to_numpy()
@@ -180,7 +189,7 @@ def build_pit_factor_panels(
         if records is not None:
             ddates, damts = records
             cum = np.concatenate([[0.0], np.cumsum(damts)])
-            hi = np.searchsorted(ddates, rebal_ts, side="left")           # ex-date strictly < asof
+            hi = np.searchsorted(ddates, rebal_ts, side="left")  # ex-date strictly < asof
             lo1 = np.searchsorted(ddates, rebal_ts - np.timedelta64(365, "D"), side="left")
             lo2 = np.searchsorted(ddates, rebal_ts - np.timedelta64(730, "D"), side="left")
             t1 = cum[hi] - cum[lo1]
@@ -205,7 +214,7 @@ def build_pit_factor_panels(
         )
 
     # ── PE / PB / dividend-yield at each rebalance date (daily price × step fundamentals) ──
-    px_rebal = prices[rebal, :]                       # (n_rebal, n_sym)
+    px_rebal = prices[rebal, :]  # (n_rebal, n_sym)
     with np.errstate(divide="ignore", invalid="ignore"):
         pe_rebal = np.where(ttm_eps_panel > 0, px_rebal / ttm_eps_panel, np.nan)
         mcap = px_rebal * shares_panel
@@ -214,35 +223,39 @@ def build_pit_factor_panels(
 
     sectors = list(sectors)
     industries = list(industries)
-    vol_col = (np.asarray(volume, dtype=np.float64) if volume is not None
-               else np.zeros(n_sym))
+    vol_col = np.asarray(volume, dtype=np.float64) if volume is not None else np.zeros(n_sym)
 
     # ── Cross-sectional scoring per rebalance date (production peer scorers) ───
     pe_comp_r = np.zeros((n_rebal, n_sym))
     pb_comp_r = np.zeros((n_rebal, n_sym))
     val_pen_r = np.zeros((n_rebal, n_sym))
-    qual_r    = np.zeros((n_rebal, n_sym))
-    inc_r     = np.zeros((n_rebal, n_sym))
+    qual_r = np.zeros((n_rebal, n_sym))
+    inc_r = np.zeros((n_rebal, n_sym))
     for ri, d in enumerate(rebal):
         px = prices[d, :]
         tradeable = np.isfinite(px) & (px > 0)
         if not tradeable.any():
             continue
         idx = np.where(tradeable)[0]
-        pos52 = (position_52w_daily[d, idx] if position_52w_daily is not None
-                 else np.full(idx.size, np.nan))
-        fr = pd.DataFrame({
-            "symbol":         [symbols[k] for k in idx],
-            "sector":         [sectors[k] for k in idx],
-            "industry":       [industries[k] for k in idx],
-            "pe_ratio":       pe_rebal[ri, idx],
-            "pb_ratio":       pb_rebal[ri, idx],
-            "dividend_yield": dy_rebal[ri, idx],
-            "volume":         vol_col[idx],
-            "position_52w":   pos52,
-            "div_growth_1y":  div_growth_panel[ri, idx],
-            "div_streak_quarters": div_streak_panel[ri, idx],
-        })
+        pos52 = (
+            position_52w_daily[d, idx]
+            if position_52w_daily is not None
+            else np.full(idx.size, np.nan)
+        )
+        fr = pd.DataFrame(
+            {
+                "symbol": [symbols[k] for k in idx],
+                "sector": [sectors[k] for k in idx],
+                "industry": [industries[k] for k in idx],
+                "pe_ratio": pe_rebal[ri, idx],
+                "pb_ratio": pb_rebal[ri, idx],
+                "dividend_yield": dy_rebal[ri, idx],
+                "volume": vol_col[idx],
+                "position_52w": pos52,
+                "div_growth_1y": div_growth_panel[ri, idx],
+                "div_streak_quarters": div_streak_panel[ri, idx],
+            }
+        )
         for col in _TL_FEATURES:
             fr[col] = feat_panels[col][ri, idx]
 
@@ -252,8 +265,8 @@ def build_pit_factor_panels(
         pe_comp_r[ri, idx] = np.nan_to_num(pe_c, nan=0.0)
         pb_comp_r[ri, idx] = np.nan_to_num(pb_c, nan=0.0)
         val_pen_r[ri, idx] = pen
-        qual_r[ri, idx]    = np.nan_to_num(fr["quality_score"].to_numpy(), nan=0.0)
-        inc_r[ri, idx]     = np.nan_to_num(fr["income_score"].to_numpy(), nan=0.0)
+        qual_r[ri, idx] = np.nan_to_num(fr["quality_score"].to_numpy(), nan=0.0)
+        inc_r[ri, idx] = np.nan_to_num(fr["income_score"].to_numpy(), nan=0.0)
 
     # ── Forward-fill rebalance scores to every day ────────────────────────────
     def _ffill_daily(rebal_vals: np.ndarray) -> np.ndarray:
@@ -265,12 +278,14 @@ def build_pit_factor_panels(
 
     logger.info(
         "PIT precompute: %d/%d symbols with >=4q statements; %d rebalance dates scored",
-        n_with_fund, n_sym, n_rebal,
+        n_with_fund,
+        n_sym,
+        n_rebal,
     )
     return {
-        "pe_comp_daily":        _ffill_daily(pe_comp_r),
-        "pb_comp_daily":        _ffill_daily(pb_comp_r),
-        "value_penalty_daily":  _ffill_daily(val_pen_r),
+        "pe_comp_daily": _ffill_daily(pe_comp_r),
+        "pb_comp_daily": _ffill_daily(pb_comp_r),
+        "value_penalty_daily": _ffill_daily(val_pen_r),
         "quality_scores_daily": _ffill_daily(qual_r),
-        "income_scores_daily":  _ffill_daily(inc_r),
+        "income_scores_daily": _ffill_daily(inc_r),
     }

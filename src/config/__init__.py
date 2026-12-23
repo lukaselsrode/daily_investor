@@ -1,4 +1,5 @@
 """config — Typed configuration layer."""
+
 from .manager import ConfigManager
 from .schema import (
     AnalystConfig,

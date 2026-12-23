@@ -10,6 +10,7 @@ Usage in run_simulation():
     # then inside the loop, call record_cluster_snapshot() at each rebalance day
     # after the loop, call build_cluster_result()
 """
+
 from __future__ import annotations
 
 import logging
@@ -27,6 +28,7 @@ def _check_sklearn() -> bool:
     if _SKLEARN_AVAILABLE is None:
         try:
             import sklearn  # noqa: F401
+
             _SKLEARN_AVAILABLE = True
         except ImportError:
             _SKLEARN_AVAILABLE = False
@@ -37,14 +39,15 @@ def _check_sklearn() -> bool:
 # Data types
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ClusterSnapshot:
     day: int
-    cluster_weights: dict[int, float]    # cluster_id -> fraction of active equity
-    sector_weights: dict[str, float]     # sector -> fraction of active equity
+    cluster_weights: dict[int, float]  # cluster_id -> fraction of active equity
+    sector_weights: dict[str, float]  # sector -> fraction of active equity
     max_cluster_weight: float
-    violation: bool                      # exceeded config threshold
-    n_held: int                          # number of positions at this snapshot
+    violation: bool  # exceeded config threshold
+    n_held: int  # number of positions at this snapshot
 
 
 @dataclass
@@ -159,10 +162,10 @@ def _compute_cluster_labels(
     from sklearn.preprocessing import StandardScaler
 
     n_stocks = precomp.prices.shape[1]
-    result   = np.full((len(rebalance_days), n_stocks), -1, dtype=np.int32)
+    result = np.full((len(rebalance_days), n_stocks), -1, dtype=np.int32)
 
-    qs = precomp.quality_scores   # (n_stocks,)
-    is_ = precomp.income_scores   # (n_stocks,)
+    qs = precomp.quality_scores  # (n_stocks,)
+    is_ = precomp.income_scores  # (n_stocks,)
 
     for ri, day in enumerate(rebalance_days):
         try:
@@ -175,8 +178,8 @@ def _compute_cluster_labels(
                 return None
 
             for arr, name in [
-                (precomp.rs_3m_daily,  "rs_3m"),
-                (precomp.rs_6m_daily,  "rs_6m"),
+                (precomp.rs_3m_daily, "rs_3m"),
+                (precomp.rs_6m_daily, "rs_6m"),
                 (precomp.vol_3m_daily, "vol_3m"),
                 (precomp.ret_3m_daily, "ret_3m"),
                 (precomp.ret_6m_daily, "ret_6m"),
@@ -191,7 +194,7 @@ def _compute_cluster_labels(
             # Replace NaN / inf with column medians
             for j in range(X.shape[1]):
                 col_j = X[:, j]
-                mask   = ~np.isfinite(col_j)
+                mask = ~np.isfinite(col_j)
                 if mask.all():
                     X[:, j] = 0.0
                 elif mask.any():
@@ -206,11 +209,12 @@ def _compute_cluster_labels(
             Xs = scaler.fit_transform(X)
 
             n_comp = min(2, X.shape[1], int(valid_rows.sum()) - 1)
-            pca    = PCA(n_components=n_comp, random_state=42)
-            Xp     = pca.fit_transform(Xs)
+            pca = PCA(n_components=n_comp, random_state=42)
+            Xp = pca.fit_transform(Xs)
 
-            km = KMeans(n_clusters=min(n_clusters, int(valid_rows.sum())),
-                        n_init=3, random_state=42)
+            km = KMeans(
+                n_clusters=min(n_clusters, int(valid_rows.sum())), n_init=3, random_state=42
+            )
             km.fit(Xp)
             result[ri] = km.labels_
         except Exception as exc:
@@ -258,7 +262,9 @@ def record_cluster_snapshot(
     # Cluster weights
     cluster_eq: dict[int, float] = {}
     for i in np.where(held)[0]:
-        cid = int(cluster_labels[i]) if cluster_labels is not None and i < len(cluster_labels) else -1
+        cid = (
+            int(cluster_labels[i]) if cluster_labels is not None and i < len(cluster_labels) else -1
+        )
         if cid >= 0:
             cluster_eq[cid] = cluster_eq.get(cid, 0.0) + float(equity[i])
     cluster_weights = {cid: v / total_active for cid, v in cluster_eq.items()}
@@ -292,9 +298,9 @@ def build_cluster_result(
         return ClusterTrackingResult(n_clusters=n_clusters)
 
     n_violations = sum(1 for s in snapshots if s.violation)
-    max_weights  = [s.max_cluster_weight for s in snapshots]
-    avg_max      = float(np.mean(max_weights))
-    worst_max    = float(np.max(max_weights))
+    max_weights = [s.max_cluster_weight for s in snapshots]
+    avg_max = float(np.mean(max_weights))
+    worst_max = float(np.max(max_weights))
 
     # Build timeline matrix (n_snapshots, n_clusters)
     timeline = np.zeros((len(snapshots), n_clusters), dtype=np.float64)

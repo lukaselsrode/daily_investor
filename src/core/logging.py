@@ -24,7 +24,9 @@ _yf_logger.addFilter(
         (logging.Filter,),
         {
             "filter": staticmethod(
-                lambda r: not (r.levelno >= logging.ERROR and bool(_YF_FAIL_RE.match(r.getMessage())))
+                lambda r: (
+                    not (r.levelno >= logging.ERROR and bool(_YF_FAIL_RE.match(r.getMessage())))
+                )
             )
         },
     )()
@@ -46,21 +48,37 @@ def configure_logging(
     json_mode: emit JSON lines instead of human-readable text.
     Set DAILY_INVESTOR_LOG_LEVEL env var to override level at runtime.
     """
+    # DAILY_INVESTOR_LOG_FILE redirects the file handler (the test suite points it
+    # at os.devnull so it cannot write into the production log).
+    log_file = os.environ.get("DAILY_INVESTOR_LOG_FILE", log_file)
     env_level = os.environ.get("DAILY_INVESTOR_LOG_LEVEL", level).upper()
     numeric_level = getattr(logging, env_level, logging.INFO)
 
-    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
-    if log_file:
-        handlers.append(logging.FileHandler(log_file))
+    # On an interactive terminal the console gets compact coloured records that
+    # share one rich console with the progress bars (core.progress), so log lines
+    # scroll above a live bar instead of tearing it. Pipes, cron, JSON mode and
+    # DAILY_INVESTOR_PLAIN=1 keep the plain stream handler. The FILE handler always
+    # keeps the full timestamped format — the log on disk is unchanged.
+    console_handler: logging.Handler | None = None
+    if not json_mode:
+        from core.progress import make_console_log_handler
 
-    if json_mode:
-        fmt = _JsonFormatter()
-        for h in handlers:
-            h.setFormatter(fmt)
+        console_handler = make_console_log_handler()
+
+    file_formatter: logging.Formatter = (
+        _JsonFormatter() if json_mode else logging.Formatter(_FMT, datefmt=_DATE_FMT)
+    )
+    handlers: list[logging.Handler] = []
+    if console_handler is not None:
+        handlers.append(console_handler)
     else:
-        formatter = logging.Formatter(_FMT, datefmt=_DATE_FMT)
-        for h in handlers:
-            h.setFormatter(formatter)
+        stream = logging.StreamHandler(sys.stdout)
+        stream.setFormatter(file_formatter)
+        handlers.append(stream)
+    if log_file:
+        fh = logging.FileHandler(log_file)
+        fh.setFormatter(file_formatter)
+        handlers.append(fh)
 
     logging.basicConfig(level=numeric_level, handlers=handlers, force=True)
 

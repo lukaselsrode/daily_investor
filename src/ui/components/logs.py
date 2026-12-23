@@ -40,8 +40,8 @@ def render() -> None:
     # ---- Audit CSVs ------------------------------------------------------
     st.subheader("Audit files")
     audit_prefixes = [
-        ("order_intents",  "Order intents"),
-        ("order_results",  "Order results"),
+        ("order_intents", "Order intents"),
+        ("order_results", "Order results"),
     ]
 
     for prefix, label in audit_prefixes:
@@ -51,8 +51,9 @@ def render() -> None:
             continue
 
         with st.expander(f"{label} ({len(files)} files)"):
-            chosen = st.selectbox(f"File — {label}", [f.name for f in reversed(files)],
-                                   key=f"sel_{prefix}")
+            chosen = st.selectbox(
+                f"File — {label}", [f.name for f in reversed(files)], key=f"sel_{prefix}"
+            )
             chosen_path = DATA_DIR / chosen
             try:
                 df = pd.read_csv(chosen_path)
@@ -66,8 +67,12 @@ def render() -> None:
                         df = df[df["symbol"] == sym_filter]
 
                 st.dataframe(df, width="stretch")
-                st.download_button("⬇ Download", df.to_csv(index=False), file_name=chosen,
-                                   key=f"dl_{prefix}_{chosen}")
+                st.download_button(
+                    "⬇ Download",
+                    df.to_csv(index=False),
+                    file_name=chosen,
+                    key=f"dl_{prefix}_{chosen}",
+                )
             except Exception as exc:
                 st.error(f"Failed to load {chosen}: {exc}")
 
@@ -81,11 +86,18 @@ def render() -> None:
         with st.expander(f"Latest news CSV: {nf.name}"):
             try:
                 ndf = pd.read_csv(nf)
-                sym_filter = st.selectbox("Symbol", ["All"] + sorted(ndf["symbol"].dropna().unique().tolist())
-                                           if "symbol" in ndf.columns else ["All"], key="news_sym")
+                sym_filter = st.selectbox(
+                    "Symbol",
+                    ["All"] + sorted(ndf["symbol"].dropna().unique().tolist())
+                    if "symbol" in ndf.columns
+                    else ["All"],
+                    key="news_sym",
+                )
                 if sym_filter != "All" and "symbol" in ndf.columns:
                     ndf = ndf[ndf["symbol"] == sym_filter]
-                display_cols = [c for c in ["symbol", "title", "pub_date", "publisher"] if c in ndf.columns]
+                display_cols = [
+                    c for c in ["symbol", "title", "pub_date", "publisher"] if c in ndf.columns
+                ]
                 st.dataframe(ndf[display_cols] if display_cols else ndf, width="stretch")
             except Exception as exc:
                 st.error(str(exc))

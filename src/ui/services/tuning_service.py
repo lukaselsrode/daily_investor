@@ -1,6 +1,7 @@
 """
 ui/services/tuning_service.py — Thin orchestration wrapper for tuning workflows.
 """
+
 from __future__ import annotations
 
 
@@ -23,6 +24,7 @@ def run_weight_tune(
     via tuning.robust_scan.run_robust_scan rather than a single random_window_backtest call.
     """
     from tuning.random_tune import run_random_weight_tune
+
     return run_random_weight_tune(
         precomp,
         n_samples=n_samples,
@@ -41,4 +43,5 @@ def run_weight_tune(
 def run_stability_scan(mode: str | None = None, output_dir: str | None = None):
     """Run parameter stability scan across multiple time windows."""
     from tuning.stability import StabilityAnalyzer
+
     return StabilityAnalyzer().scan(mode=mode, output_dir=output_dir)

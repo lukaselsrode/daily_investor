@@ -33,9 +33,16 @@ def _regime_tilt_weights(sw: dict, regime: str | None) -> dict:
     """
     from util import REGIME_PARAMS
 
-    total = sw.get("value", 0.0) + sw.get("quality", 0.0) + sw.get("income", 0.0) + sw.get("momentum", 0.0)
-    base = {k: (sw.get(k, 0.0) / total if total > 0 else 0.0)
-            for k in ("value", "quality", "income", "momentum")}
+    total = (
+        sw.get("value", 0.0)
+        + sw.get("quality", 0.0)
+        + sw.get("income", 0.0)
+        + sw.get("momentum", 0.0)
+    )
+    base = {
+        k: (sw.get(k, 0.0) / total if total > 0 else 0.0)
+        for k in ("value", "quality", "income", "momentum")
+    }
     if regime != "bullish":
         return base
     tilt = float((REGIME_PARAMS or {}).get("bullish", {}).get("momentum_tilt", 0.0))
@@ -47,9 +54,9 @@ def _regime_tilt_weights(sw: dict, regime: str | None) -> dict:
     move = min(tilt, non_mom)
     scale = (non_mom - move) / non_mom
     return {
-        "value":    base["value"] * scale,
-        "quality":  base["quality"] * scale,
-        "income":   base["income"] * scale,
+        "value": base["value"] * scale,
+        "quality": base["quality"] * scale,
+        "income": base["income"] * scale,
         "momentum": base["momentum"] + move,
     }
 
@@ -88,8 +95,11 @@ def _apply_falling_knife_guard(df: pd.DataFrame) -> None:
         return
     try:
         from util import REGIME_PARAMS
+
         g = float((REGIME_PARAMS or {}).get("defensive", {}).get("falling_knife_guard", 0.0))
-        top_frac = float((REGIME_PARAMS or {}).get("defensive", {}).get("falling_knife_top_frac", 0.5))
+        top_frac = float(
+            (REGIME_PARAMS or {}).get("defensive", {}).get("falling_knife_top_frac", 0.5)
+        )
     except Exception:
         return
     if g <= 0.0:
@@ -110,7 +120,8 @@ def _apply_falling_knife_guard(df: pd.DataFrame) -> None:
     df.loc[trap, "value_metric"] = (df.loc[trap, "value_metric"] * (1.0 - g)).round(3)
     logger.info(
         "falling-knife guard: penalized %d below-200DMA high-composite names by %.0f%%",
-        n_trap, g * 100.0,
+        n_trap,
+        g * 100.0,
     )
 
 
@@ -165,13 +176,14 @@ def compute_metric(
     if regime == "bullish" and abs(ew["momentum"] - (sw.get("momentum", 0.0))) > 1e-9:
         logger.info(
             "regime=bullish momentum tilt applied: momentum %.3f -> %.3f",
-            sw.get("momentum", 0.0), ew["momentum"],
+            sw.get("momentum", 0.0),
+            ew["momentum"],
         )
 
     df["value_metric"] = (
-        ew["value"]    * df["value_score"]
-        + ew["quality"]  * df["quality_score"]
-        + ew["income"]   * df["income_score"]
+        ew["value"] * df["value_score"]
+        + ew["quality"] * df["quality_score"]
+        + ew["income"] * df["income_score"]
         + ew["momentum"] * df["momentum_score"]
     ).round(3)
 
@@ -186,7 +198,9 @@ def compute_metric(
 
     logger.info(
         "scoring: n=%d | value_metric mean=%.3f std=%.3f",
-        len(df), float(df["value_metric"].mean()), float(df["value_metric"].std()),
+        len(df),
+        float(df["value_metric"].mean()),
+        float(df["value_metric"].std()),
     )
 
     return df

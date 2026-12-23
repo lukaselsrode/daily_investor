@@ -39,9 +39,10 @@ logger = logging.getLogger("investment_bot")
 # Batch config
 # ---------------------------------------------------------------------------
 
-BATCH_SIZE     = 6
+BATCH_SIZE = 6
 MAX_CONCURRENT = 5
-MAX_RETRIES    = 5
+MAX_RETRIES = 5
+
 
 # Model id is config-driven (app.sentiment_model) with an env override
 # (SENTIMENT_MODEL) so the final guard can be pointed at a newer Claude without
@@ -52,11 +53,13 @@ def _resolve_model() -> str:
         return env
     try:
         from util import SENTIMENT_MODEL as _SM
+
         if _SM:
             return str(_SM)
     except Exception:
         pass
     return "claude-opus-4-8"
+
 
 _CLAUDE_MODEL = _resolve_model()
 
@@ -96,9 +99,11 @@ def _regime_prefix(regime: str | None) -> str:
     g = _REGIME_GUIDANCE.get(str(regime).lower())
     return (g + "\n\n") if g else ""
 
+
 # ---------------------------------------------------------------------------
 # LangGraph state
 # ---------------------------------------------------------------------------
+
 
 class SentimentAnalysisState(TypedDict):
     symbol: str
@@ -118,6 +123,7 @@ class SentimentAnalysisState(TypedDict):
 # ---------------------------------------------------------------------------
 # Client initialisation
 # ---------------------------------------------------------------------------
+
 
 def _make_langchain_model() -> ChatAnthropic | None:
     if not os.getenv("ANTHROPIC_API_KEY"):
@@ -139,7 +145,7 @@ def _make_async_client() -> anthropic.AsyncAnthropic | None:
     return anthropic.AsyncAnthropic()
 
 
-_lc_model     = _make_langchain_model()
+_lc_model = _make_langchain_model()
 _async_client = _make_async_client()
 
 # ---------------------------------------------------------------------------
@@ -177,12 +183,12 @@ def _format_news(news_data: dict, symbol: str) -> str:
     for a in news_data.get(symbol, [])[:3]:
         if not isinstance(a, dict):
             continue
-        title   = a.get("title", "")
-        pub     = a.get("publisher", "")
-        date    = a.get("formatted_date", "")
+        title = a.get("title", "")
+        pub = a.get("publisher", "")
+        date = a.get("formatted_date", "")
         summary = a.get("summary", "")
         if title and pub:
-            src  = a.get("api_source", "")
+            src = a.get("api_source", "")
             link = a.get("link", "")
             head = f"  Publisher: {pub}  Date: {date}"
             if src:
@@ -193,7 +199,8 @@ def _format_news(news_data: dict, symbol: str) -> str:
             if isinstance(eng, dict) and ("score" in eng or "num_comments" in eng):
                 lines.append(
                     f"  Engagement: {eng.get('score', 0)} upvotes, "
-                    f"{eng.get('num_comments', 0)} comments")
+                    f"{eng.get('num_comments', 0)} comments"
+                )
             if link:
                 lines.append(f"  Link: {link}")
             lines.append(f"  Summary: {summary[:200]}")
@@ -206,6 +213,7 @@ def _forward_signals_text(symbol: str) -> str:
     name (negative momentum) actually has the market pricing in an inflection. Never raises."""
     try:
         from data import fmp_client as fmp
+
         parts: list[str] = []
         earn = fmp.statement(symbol, "earnings", allow_fetch=True)
         if earn is not None and "epsActual" in earn.columns:
@@ -214,14 +222,18 @@ def _forward_signals_text(symbol: str) -> str:
                 r = rep.iloc[0]
                 act, est = r.get("epsActual"), r.get("epsEstimated")
                 if act is not None and est:
-                    parts.append(f"last earnings {r.get('date')}: EPS {act} vs est {est} "
-                                 f"({(float(act) - float(est)) / abs(float(est)) * 100:+.0f}% surprise)")
+                    parts.append(
+                        f"last earnings {r.get('date')}: EPS {act} vs est {est} "
+                        f"({(float(act) - float(est)) / abs(float(est)) * 100:+.0f}% surprise)"
+                    )
         grades = fmp.statement(symbol, "grades-consensus", allow_fetch=True)
         if grades is not None and len(grades):
             g = grades.iloc[0]
             buy = int(g.get("strongBuy", 0) or 0) + int(g.get("buy", 0) or 0)
             sell = int(g.get("sell", 0) or 0) + int(g.get("strongSell", 0) or 0)
-            parts.append(f"analyst consensus: {buy} buy / {int(g.get('hold', 0) or 0)} hold / {sell} sell")
+            parts.append(
+                f"analyst consensus: {buy} buy / {int(g.get('hold', 0) or 0)} hold / {sell} sell"
+            )
         return "; ".join(parts) if parts else "no forward signals available"
     except Exception:
         return "forward signals unavailable"
@@ -231,19 +243,19 @@ def _valuation_block(symbol: str, f: dict, news_text: str) -> str:
     return (
         f"STOCK: {symbol}\n"
         f"FUNDAMENTAL METRICS:\n"
-        f"  PE={f.get('pe_ratio','N/A')}  PB={f.get('pb_ratio','N/A')}\n"
-        f"  Dividend Yield={f.get('dividend_yield','N/A')}  Volume={f.get('volume','N/A')}\n"
-        f"  Current Price={f.get('current_price','N/A')}\n"
-        f"  52W Low={f.get('low_52w','N/A')}  52W High={f.get('high_52w','N/A')}\n"
-        f"  52W Position={f.get('position_52w','N/A')}  1M Return={f.get('return_1m','N/A')}\n"
-        f"  Industry={f.get('industry','N/A')}  Sector={f.get('sector','N/A')}\n\n"
+        f"  PE={f.get('pe_ratio', 'N/A')}  PB={f.get('pb_ratio', 'N/A')}\n"
+        f"  Dividend Yield={f.get('dividend_yield', 'N/A')}  Volume={f.get('volume', 'N/A')}\n"
+        f"  Current Price={f.get('current_price', 'N/A')}\n"
+        f"  52W Low={f.get('low_52w', 'N/A')}  52W High={f.get('high_52w', 'N/A')}\n"
+        f"  52W Position={f.get('position_52w', 'N/A')}  1M Return={f.get('return_1m', 'N/A')}\n"
+        f"  Industry={f.get('industry', 'N/A')}  Sector={f.get('sector', 'N/A')}\n\n"
         f"FACTOR SCORES:\n"
-        f"  VALUE_SCORE={f.get('value_score','N/A')}  INCOME_SCORE={f.get('income_score','N/A')}\n"
-        f"  QUALITY_SCORE={f.get('quality_score','N/A')}  MOMENTUM_SCORE={f.get('momentum_score','N/A')}\n"
-        f"  PE_COMP={f.get('pe_comp','N/A')}  PB_COMP={f.get('pb_comp','N/A')}\n"
-        f"  YIELD_TRAP_FLAG={f.get('yield_trap_flag','N/A')}\n"
-        f"  FINAL_VALUE_METRIC={f.get('value_metric','N/A')}\n\n"
-        f"ANALYST: Buy/Sell Ratio={f.get('buy_to_sell_ratio','N/A')}\n"
+        f"  VALUE_SCORE={f.get('value_score', 'N/A')}  INCOME_SCORE={f.get('income_score', 'N/A')}\n"
+        f"  QUALITY_SCORE={f.get('quality_score', 'N/A')}  MOMENTUM_SCORE={f.get('momentum_score', 'N/A')}\n"
+        f"  PE_COMP={f.get('pe_comp', 'N/A')}  PB_COMP={f.get('pb_comp', 'N/A')}\n"
+        f"  YIELD_TRAP_FLAG={f.get('yield_trap_flag', 'N/A')}\n"
+        f"  FINAL_VALUE_METRIC={f.get('value_metric', 'N/A')}\n\n"
+        f"ANALYST: Buy/Sell Ratio={f.get('buy_to_sell_ratio', 'N/A')}\n"
         f"FORWARD SIGNALS (catalysts the momentum factor can't see): {_forward_signals_text(symbol)}\n\n"
         f"NEWS:\n{news_text}"
     )
@@ -253,9 +265,10 @@ def _valuation_block(symbol: str, f: dict, news_text: str) -> str:
 # Response parsing
 # ---------------------------------------------------------------------------
 
+
 def _parse_response(text: str) -> dict:
     result = {
-        "action":    "HOLD",
+        "action": "HOLD",
         "sentiment": "neutral",
         "confidence": 0.0,
         "reasoning": "Could not parse response",
@@ -315,8 +328,12 @@ _SELL_SYSTEM = (
 )
 
 
-def _build_batch_prompt(batch: list[dict], action: str, regime: str | None = None) -> tuple[str, str]:
-    system = _regime_prefix(regime) + (_BUY_SYSTEM if action == "buy" else _SELL_SYSTEM) + _SCORING_GUIDE
+def _build_batch_prompt(
+    batch: list[dict], action: str, regime: str | None = None
+) -> tuple[str, str]:
+    system = (
+        _regime_prefix(regime) + (_BUY_SYSTEM if action == "buy" else _SELL_SYSTEM) + _SCORING_GUIDE
+    )
     blocks = [
         _valuation_block(
             item["symbol"],
@@ -338,8 +355,10 @@ def _api_error_sentinel() -> dict:
     as a sentiment failure (hold cash) rather than "all candidates rejected".
     """
     return {
-        "action": "HOLD", "sentiment": "neutral",
-        "confidence": 0.0, "reasoning": "API error after retries",
+        "action": "HOLD",
+        "sentiment": "neutral",
+        "confidence": 0.0,
+        "reasoning": "API error after retries",
         "api_error": True,
     }
 
@@ -366,8 +385,10 @@ def _parse_batch_response(raw: str, batch: list[dict]) -> dict[str, dict]:
         if sym not in results:
             logger.warning(f"No result parsed for {sym} — defaulting HOLD/neutral")
             results[sym] = {
-                "action": "HOLD", "sentiment": "neutral",
-                "confidence": 0.0, "reasoning": "Missing from Claude response",
+                "action": "HOLD",
+                "sentiment": "neutral",
+                "confidence": 0.0,
+                "reasoning": "Missing from Claude response",
             }
 
     return results
@@ -402,12 +423,14 @@ async def _call_batch_async(
                 return _parse_batch_response(text, batch)
 
             except anthropic.RateLimitError:
-                wait = (2 ** attempt) * (1 + random.random())
-                logger.warning(f"Rate-limited (attempt {attempt+1}/{MAX_RETRIES}), sleeping {wait:.1f}s")
+                wait = (2**attempt) * (1 + random.random())
+                logger.warning(
+                    f"Rate-limited (attempt {attempt + 1}/{MAX_RETRIES}), sleeping {wait:.1f}s"
+                )
                 await asyncio.sleep(wait)
 
             except (anthropic.APITimeoutError, anthropic.APIConnectionError) as exc:
-                wait = (2 ** attempt) * (1 + random.random())
+                wait = (2**attempt) * (1 + random.random())
                 logger.warning(f"Transient error: {exc} — sleeping {wait:.1f}s")
                 await asyncio.sleep(wait)
 
@@ -418,11 +441,25 @@ async def _call_batch_async(
     return {item["symbol"]: _api_error_sentinel() for item in batch}
 
 
-async def _run_all_batches(stocks_data: list[dict], action: str, regime: str | None = None) -> dict[str, dict]:
+async def _run_all_batches(
+    stocks_data: list[dict], action: str, regime: str | None = None
+) -> dict[str, dict]:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT)
-    chunks = [stocks_data[i: i + BATCH_SIZE] for i in range(0, len(stocks_data), BATCH_SIZE)]
-    logger.info(f"Dispatching {len(chunks)} batch(es) for {len(stocks_data)} stocks (regime={regime or 'n/a'})")
-    chunk_results = await asyncio.gather(*[_call_batch_async(c, action, semaphore, regime) for c in chunks])
+    chunks = [stocks_data[i : i + BATCH_SIZE] for i in range(0, len(stocks_data), BATCH_SIZE)]
+    logger.info(
+        f"Dispatching {len(chunks)} batch(es) for {len(stocks_data)} stocks (regime={regime or 'n/a'})"
+    )
+    from core.progress import track
+
+    # A Claude batch with adaptive thinking can take a minute or more with no output.
+    with track(len(stocks_data), f"Sentiment guard ({action})", "names") as _bar:
+
+        async def _tracked(c: list[dict]) -> dict[str, dict]:
+            out = await _call_batch_async(c, action, semaphore, regime)
+            _bar.advance(len(c), note=", ".join(str(i.get("symbol", "?")) for i in c[:4]))
+            return out
+
+        chunk_results = await asyncio.gather(*[_tracked(c) for c in chunks])
     merged: dict[str, dict] = {}
     for r in chunk_results:
         merged.update(r)
@@ -442,7 +479,10 @@ def get_batch_sentiment_recommendations(
     """
     if not _async_client:
         logger.warning("Async client unavailable — falling back to per-stock analysis")
-        return {item["symbol"]: get_sentiment_recommendation(item["symbol"], action) for item in stocks_data}
+        return {
+            item["symbol"]: get_sentiment_recommendation(item["symbol"], action)
+            for item in stocks_data
+        }
 
     return run_async(_run_all_batches(stocks_data, action, regime))
 
@@ -450,6 +490,7 @@ def get_batch_sentiment_recommendations(
 # ---------------------------------------------------------------------------
 # Single-stock LangGraph path
 # ---------------------------------------------------------------------------
+
 
 def _load_fundamentals(symbol: str) -> tuple[dict, bool]:
     try:
@@ -537,11 +578,11 @@ def gather_sentiments(state: SentimentAnalysisState) -> dict:
         }
 
     return {
-        "news_sentiment":      news_data,
-        "reddit_sentiment":    {},
-        "position_info":       _process_position(positions, symbol),
+        "news_sentiment": news_data,
+        "reddit_sentiment": {},
+        "position_info": _process_position(positions, symbol),
         "fundamental_metrics": fundamentals,
-        "skip_analysis":       False,
+        "skip_analysis": False,
     }
 
 
@@ -550,7 +591,11 @@ def analyze_sentiment(state: SentimentAnalysisState) -> dict:
     action = state["action"]
 
     if not _lc_model:
-        return {"recommendation": "NEUTRAL", "confidence": 0.0, "reasoning": "Model not initialised"}
+        return {
+            "recommendation": "NEUTRAL",
+            "confidence": 0.0,
+            "reasoning": "Model not initialised",
+        }
 
     news_text = _format_news(state["news_sentiment"], symbol)
     block = _valuation_block(symbol, state["fundamental_metrics"], news_text)
@@ -584,8 +629,10 @@ def analyze_sentiment(state: SentimentAnalysisState) -> dict:
     except Exception as e:
         logger.error(f"Sentiment analysis failed for {symbol}: {e}")
         return {
-            "sentiment_action": "HOLD", "sentiment": "neutral",
-            "confidence": 0.0, "reasoning": f"Analysis error: {e}",
+            "sentiment_action": "HOLD",
+            "sentiment": "neutral",
+            "confidence": 0.0,
+            "reasoning": f"Analysis error: {e}",
         }
 
 
@@ -629,13 +676,16 @@ def get_sentiment_recommendation(symbol: str, action: str) -> dict:
     try:
         final = _workflow.invoke(initial)
         return {
-            "action":    final.get("sentiment_action", "HOLD"),
+            "action": final.get("sentiment_action", "HOLD"),
             "sentiment": final.get("sentiment", "neutral"),
             "confidence": final["confidence"],
-            "reasoning":  final["reasoning"],
+            "reasoning": final["reasoning"],
         }
     except Exception as e:
         logger.error(f"Workflow error for {symbol}: {e}")
-        return {"action": "HOLD", "sentiment": "neutral", "confidence": 0.0, "reasoning": f"Workflow error: {e}"}
-
-
+        return {
+            "action": "HOLD",
+            "sentiment": "neutral",
+            "confidence": 0.0,
+            "reasoning": f"Workflow error: {e}",
+        }

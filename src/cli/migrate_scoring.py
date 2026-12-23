@@ -8,6 +8,7 @@ block expected by the current util.py reader.
 Used by `daily-investor config migrate-scoring`. Idempotent: a migrated file is
 detected by the presence of `scoring.peer_standardization` and skipped.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -20,11 +21,7 @@ def _is_already_unified(scoring: dict) -> bool:
     """A unified `scoring:` block has peer_standardization + factors + momentum_inputs."""
     if not isinstance(scoring, dict):
         return False
-    return (
-        "peer_standardization" in scoring
-        or "factors" in scoring
-        or "momentum_inputs" in scoring
-    )
+    return "peer_standardization" in scoring or "factors" in scoring or "momentum_inputs" in scoring
 
 
 _PEER3_LEGACY_KEYS = ("quality_checklist", "quality_liquidity", "quality_analyst")
@@ -139,16 +136,21 @@ def migrate_yaml(path: Path, *, dry_run: bool = False, backup: bool = True) -> s
     # peer_standardization
     ps = scoring_v3.get("peer_standardization", {})
     new_scoring["peer_standardization"] = {
-        "group_by":          ps.get("group_by",          "industry"),
+        "group_by": ps.get("group_by", "industry"),
         "fallback_group_by": ps.get("fallback_group_by", "sector"),
-        "min_group_size":    ps.get("min_group_size",    8),
-        "method":            ps.get("method",            "percentile"),
-        "winsorize_pct":     ps.get("winsorize_pct",     0.05),
-        "clamp_low":         ps.get("clamp_low",         -1.0),
-        "clamp_high":        ps.get("clamp_high",         1.5),
-        "blend":             ps.get("blend", {
-            "industry_relative": 0.60, "sector_relative": 0.25, "market_relative": 0.15,
-        }),
+        "min_group_size": ps.get("min_group_size", 8),
+        "method": ps.get("method", "percentile"),
+        "winsorize_pct": ps.get("winsorize_pct", 0.05),
+        "clamp_low": ps.get("clamp_low", -1.0),
+        "clamp_high": ps.get("clamp_high", 1.5),
+        "blend": ps.get(
+            "blend",
+            {
+                "industry_relative": 0.60,
+                "sector_relative": 0.25,
+                "market_relative": 0.15,
+            },
+        ),
     }
 
     # factors
@@ -172,10 +174,10 @@ def migrate_yaml(path: Path, *, dry_run: bool = False, backup: bool = True) -> s
     # momentum_inputs (from old momentum_v2)
     if momentum_v2:
         new_scoring["momentum_inputs"] = {
-            "weights":       momentum_v2.get("weights", {}),
-            "penalties":     momentum_v2.get("penalties", {}),
-            "clamp_low":     momentum_v2.get("clamp_low", -1.0),
-            "clamp_high":    momentum_v2.get("clamp_high", 1.5),
+            "weights": momentum_v2.get("weights", {}),
+            "penalties": momentum_v2.get("penalties", {}),
+            "clamp_low": momentum_v2.get("clamp_low", -1.0),
+            "clamp_high": momentum_v2.get("clamp_high", 1.5),
             "winsorize_pct": momentum_v2.get("winsorize_pct", 0.05),
         }
 

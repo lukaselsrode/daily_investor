@@ -30,15 +30,14 @@ def generate_param_heatmap(
     date = date or _date_str()
 
     windows = [r["window"] for r in window_results]
-    matrix  = np.array([
-        [r["params_avg"][i] for i in range(len(param_names))]
-        for r in window_results
-    ], dtype=float)
+    matrix = np.array(
+        [[r["params_avg"][i] for i in range(len(param_names))] for r in window_results], dtype=float
+    )
 
     col_min = matrix.min(axis=0)
     col_max = matrix.max(axis=0)
     col_rng = np.where(col_max - col_min > 1e-9, col_max - col_min, 1.0)
-    norm    = (matrix - col_min) / col_rng
+    norm = (matrix - col_min) / col_rng
 
     n_rows, n_cols = norm.shape
     fig_w = max(12, n_cols * 0.85)
@@ -59,9 +58,15 @@ def generate_param_heatmap(
 
     for i in range(n_rows):
         for j in range(n_cols):
-            ax.text(j, i, f"{matrix[i, j]:.3f}",
-                    ha="center", va="center", fontsize=6,
-                    color="black" if 0.2 < norm[i, j] < 0.8 else "white")
+            ax.text(
+                j,
+                i,
+                f"{matrix[i, j]:.3f}",
+                ha="center",
+                va="center",
+                fontsize=6,
+                color="black" if 0.2 < norm[i, j] < 0.8 else "white",
+            )
 
     plt.colorbar(im, ax=ax, label="Relative value (column-scaled)")
     plt.tight_layout()
@@ -91,7 +96,7 @@ def generate_objective_heatmap(
 
     sharpe_row = _mean_params("params_sharpe")
     calmar_row = _mean_params("params_calmar")
-    avg_row    = _mean_params("params_avg")
+    avg_row = _mean_params("params_avg")
 
     matrix = np.array([sharpe_row, calmar_row, avg_row], dtype=float)
     row_labels = ["Sharpe-opt", "Calmar-opt", "Averaged"]
@@ -99,7 +104,7 @@ def generate_objective_heatmap(
     col_min = matrix.min(axis=0)
     col_max = matrix.max(axis=0)
     col_rng = np.where(col_max - col_min > 1e-9, col_max - col_min, 1.0)
-    norm    = (matrix - col_min) / col_rng
+    norm = (matrix - col_min) / col_rng
 
     n_rows, n_cols = norm.shape
     fig_w = max(12, n_cols * 0.85)
@@ -120,8 +125,7 @@ def generate_objective_heatmap(
 
     for i in range(n_rows):
         for j in range(n_cols):
-            ax.text(j, i, f"{matrix[i, j]:.3f}",
-                    ha="center", va="center", fontsize=6.5)
+            ax.text(j, i, f"{matrix[i, j]:.3f}", ha="center", va="center", fontsize=6.5)
 
     plt.colorbar(im, ax=ax, label="Relative value (column-scaled)")
     plt.tight_layout()
@@ -152,18 +156,17 @@ def generate_validation_heatmap(
     ]
     higher_is_better = {
         "val_excess_return": True,
-        "val_sharpe":        True,
-        "val_drawdown":      False,
-        "turnover":          False,
-        "trades":            True,
-        "unstable_params":   False,
+        "val_sharpe": True,
+        "val_drawdown": False,
+        "turnover": False,
+        "trades": True,
+        "unstable_params": False,
     }
 
     windows = [r["window"] for r in window_results]
-    matrix  = np.array([
-        [float(r.get(k, 0) or 0) for k in metric_keys]
-        for r in window_results
-    ], dtype=float)
+    matrix = np.array(
+        [[float(r.get(k, 0) or 0) for k in metric_keys] for r in window_results], dtype=float
+    )
 
     norm = np.zeros_like(matrix)
     for j, key in enumerate(metric_keys):
@@ -180,9 +183,10 @@ def generate_validation_heatmap(
 
     ax.set_xticks(range(n_cols))
     ax.set_xticklabels(
-        ["Val excess ret", "Val Sharpe", "Val drawdown",
-         "Turnover", "Trades", "Unstable params"],
-        rotation=30, ha="right", fontsize=9,
+        ["Val excess ret", "Val Sharpe", "Val drawdown", "Turnover", "Trades", "Unstable params"],
+        rotation=30,
+        ha="right",
+        fontsize=9,
     )
     ax.set_yticks(range(n_rows))
     ax.set_yticklabels([f"{w}d" for w in windows], fontsize=9)

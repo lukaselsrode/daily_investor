@@ -4,6 +4,7 @@ ui/streamlit_app.py — Daily Investor dashboard entry point.
 Launch:
     streamlit run src/ui/streamlit_app.py
 """
+
 from __future__ import annotations
 
 import sys
@@ -23,16 +24,15 @@ st.set_page_config(
 )
 
 from ui.layout.sidebar import render_sidebar
-from ui.sections import odte, operations, portfolio, research, validation
+from ui.sections import operations, portfolio, research, validation
 from ui.sections import system as system_page
 
 _SECTION_MAP = {
     "operations": operations.render,
-    "portfolio":  portfolio.render,
-    "research":   research.render,
+    "portfolio": portfolio.render,
+    "research": research.render,
     "validation": validation.render,
-    "odte":       odte.render,
-    "system":     system_page.render,
+    "system": system_page.render,
 }
 
 section = render_sidebar()

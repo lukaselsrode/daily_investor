@@ -14,6 +14,7 @@ Persists two files:
   data/comention_edges.csv  (source, target, weight)
   data/comention_nodes.csv  (symbol, degree, sentiment, n_articles, held)
 """
+
 from __future__ import annotations
 
 import collections
@@ -32,30 +33,151 @@ logger = logging.getLogger(__name__)
 # with negation handling. NOTE: validated offline (.session_tmp/h7) that a heavier
 # model (VADER) and this expansion do NOT improve cross-sectional forward-return IC —
 # this is a correctness/display upgrade, not an alpha lever. No trading claim attached.
-_POS = frozenset({
-    "surge", "surges", "surged", "soar", "soars", "soared", "jump", "jumps", "jumped",
-    "rally", "rallies", "rallied", "beat", "beats", "gain", "gains", "gained", "rise",
-    "rises", "rose", "record", "strong", "growth", "upgrade", "upgraded", "outperform",
-    "buy", "bullish", "boom", "wins", "win", "profit", "profits", "tops", "topped",
-    "rebound", "rebounds", "raises", "raise", "raised", "high", "highs", "best", "boost",
-    "boosts", "boosted", "soaring", "surging", "climb", "climbs", "climbed", "advance",
-    "advances", "leap", "leaps", "expands", "expansion", "accelerate", "accelerates",
-    "momentum", "breakout", "upside", "buyback", "approval", "approved", "secures",
-    "optimism", "outperforms",
-})
-_NEG = frozenset({
-    "fall", "falls", "fell", "drop", "drops", "dropped", "plunge", "plunges", "plunged",
-    "slump", "slumps", "sink", "sinks", "sank", "miss", "misses", "missed", "loss",
-    "losses", "weak", "cut", "cuts", "downgrade", "downgraded", "sell", "bearish",
-    "crash", "crashes", "fear", "fears", "warn", "warns", "warning", "slash", "slashes",
-    "plummet", "plummets", "tumble", "tumbles", "probe", "sue", "sued", "lawsuit", "low",
-    "lows", "decline", "declines", "declined", "layoff", "layoffs", "bankruptcy",
-    "default", "recall", "halt", "halts", "slowdown", "weakness", "disappoints",
-    "disappointing", "investigation", "fraud", "scandal", "selloff", "downside", "woes",
-})
+_POS = frozenset(
+    {
+        "surge",
+        "surges",
+        "surged",
+        "soar",
+        "soars",
+        "soared",
+        "jump",
+        "jumps",
+        "jumped",
+        "rally",
+        "rallies",
+        "rallied",
+        "beat",
+        "beats",
+        "gain",
+        "gains",
+        "gained",
+        "rise",
+        "rises",
+        "rose",
+        "record",
+        "strong",
+        "growth",
+        "upgrade",
+        "upgraded",
+        "outperform",
+        "buy",
+        "bullish",
+        "boom",
+        "wins",
+        "win",
+        "profit",
+        "profits",
+        "tops",
+        "topped",
+        "rebound",
+        "rebounds",
+        "raises",
+        "raise",
+        "raised",
+        "high",
+        "highs",
+        "best",
+        "boost",
+        "boosts",
+        "boosted",
+        "soaring",
+        "surging",
+        "climb",
+        "climbs",
+        "climbed",
+        "advance",
+        "advances",
+        "leap",
+        "leaps",
+        "expands",
+        "expansion",
+        "accelerate",
+        "accelerates",
+        "momentum",
+        "breakout",
+        "upside",
+        "buyback",
+        "approval",
+        "approved",
+        "secures",
+        "optimism",
+        "outperforms",
+    }
+)
+_NEG = frozenset(
+    {
+        "fall",
+        "falls",
+        "fell",
+        "drop",
+        "drops",
+        "dropped",
+        "plunge",
+        "plunges",
+        "plunged",
+        "slump",
+        "slumps",
+        "sink",
+        "sinks",
+        "sank",
+        "miss",
+        "misses",
+        "missed",
+        "loss",
+        "losses",
+        "weak",
+        "cut",
+        "cuts",
+        "downgrade",
+        "downgraded",
+        "sell",
+        "bearish",
+        "crash",
+        "crashes",
+        "fear",
+        "fears",
+        "warn",
+        "warns",
+        "warning",
+        "slash",
+        "slashes",
+        "plummet",
+        "plummets",
+        "tumble",
+        "tumbles",
+        "probe",
+        "sue",
+        "sued",
+        "lawsuit",
+        "low",
+        "lows",
+        "decline",
+        "declines",
+        "declined",
+        "layoff",
+        "layoffs",
+        "bankruptcy",
+        "default",
+        "recall",
+        "halt",
+        "halts",
+        "slowdown",
+        "weakness",
+        "disappoints",
+        "disappointing",
+        "investigation",
+        "fraud",
+        "scandal",
+        "selloff",
+        "downside",
+        "woes",
+    }
+)
 # Negators flip the polarity of a sentiment word in the following 1-2 tokens.
-_NEGATORS = frozenset({"not", "no", "never", "without", "fails", "failed", "lacks", "lack",
-                       "unable", "halts", "halt"})
+_NEGATORS = frozenset(
+    {"not", "no", "never", "without", "fails", "failed", "lacks", "lack", "unable", "halts", "halt"}
+)
 
 
 def title_sentiment(text: str) -> float:
@@ -74,7 +196,7 @@ def title_sentiment(text: str) -> float:
         base = 1.0 if t in _POS else (-1.0 if t in _NEG else 0.0)
         if base == 0.0:
             continue
-        if any(w in _NEGATORS for w in toks[max(0, i - 2):i]):
+        if any(w in _NEGATORS for w in toks[max(0, i - 2) : i]):
             base = -base
         total += base
         hits += 1
@@ -86,6 +208,7 @@ def title_sentiment(text: str) -> float:
 
 def _data_dir() -> Path:
     from core.paths import DATA_DIR
+
     return DATA_DIR
 
 
@@ -110,7 +233,6 @@ def _article_key(art: dict) -> str:
     title = str(art.get("title") or "").strip().lower()
     title = re.sub(r"\s+", " ", title)
     return f"T:{title}" if title else ""
-
 
 
 def _parse_articles(art_iter):
@@ -194,6 +316,7 @@ def build_comention_graph(
     """
     if news_df is None:
         from data.cache import read_data_as_pd
+
         news_df = read_data_as_pd("news")
 
     edges, node_sent, node_articles, article_syms, article_sent = _accumulate_news(news_df)
@@ -227,13 +350,15 @@ def build_comention_graph(
     node_rows = []
     for sym in sorted(all_nodes):
         ss = node_sent.get(sym, [])
-        node_rows.append({
-            "symbol": sym,
-            "degree": int(degree.get(sym, 0)),
-            "sentiment": round(sum(ss) / len(ss), 4) if ss else 0.0,
-            "n_articles": int(node_articles.get(sym, 0)),
-            "held": sym in held,
-        })
+        node_rows.append(
+            {
+                "symbol": sym,
+                "degree": int(degree.get(sym, 0)),
+                "sentiment": round(sum(ss) / len(ss), 4) if ss else 0.0,
+                "n_articles": int(node_articles.get(sym, 0)),
+                "held": sym in held,
+            }
+        )
     nodes_df = pd.DataFrame(
         node_rows, columns=["symbol", "degree", "sentiment", "n_articles", "held"]
     )
@@ -246,7 +371,8 @@ def build_comention_graph(
             nodes_df.to_csv(_nodes_path(), index=False)
             logger.info(
                 "comention graph: %d edges, %d nodes persisted",
-                len(edges_df), len(nodes_df),
+                len(edges_df),
+                len(nodes_df),
             )
         except Exception as exc:
             logger.warning("Could not persist comention graph: %s", exc)
@@ -268,9 +394,16 @@ def load_comention_graph() -> tuple[pd.DataFrame, pd.DataFrame]:
 # ``news_`` so consumers can tell graph-derived columns apart. Computed in ETL; the
 # strategy/portfolio layer reads them as columns (pure consumer), never builds a graph.
 GRAPH_FEATURE_COLS: list[str] = [
-    "news_degree", "news_wdegree", "news_centrality", "news_clustering",
-    "news_core", "news_community", "news_community_size",
-    "news_sentiment", "news_peer_sentiment", "news_sent_dispersion",
+    "news_degree",
+    "news_wdegree",
+    "news_centrality",
+    "news_clustering",
+    "news_core",
+    "news_community",
+    "news_community_size",
+    "news_sentiment",
+    "news_peer_sentiment",
+    "news_sent_dispersion",
 ]
 
 
@@ -323,19 +456,23 @@ def compute_graph_features(edges_df: pd.DataFrame, nodes_df: pd.DataFrame) -> pd
     for n in G.nodes():
         nbrs = list(G.neighbors(n))
         psent = [sent_map.get(x, 0.0) for x in nbrs]
-        rows.append({
-            "symbol": n,
-            "news_degree": int(deg.get(n, 0)),
-            "news_wdegree": int(wdeg.get(n, 0)),
-            "news_centrality": round(float(cent.get(n, 0.0)), 6),
-            "news_clustering": round(float(clustering.get(n, 0.0)), 6),
-            "news_core": int(core.get(n, 0)),
-            "news_community": int(comm_id.get(n, -1)),
-            "news_community_size": int(comm_sz.get(n, 0)),
-            "news_sentiment": round(float(sent_map.get(n, 0.0)), 4),
-            "news_peer_sentiment": round(float(sum(psent) / len(psent)), 4) if psent else 0.0,
-            "news_sent_dispersion": round(float(pd.Series(psent).std()), 4) if len(psent) > 1 else 0.0,
-        })
+        rows.append(
+            {
+                "symbol": n,
+                "news_degree": int(deg.get(n, 0)),
+                "news_wdegree": int(wdeg.get(n, 0)),
+                "news_centrality": round(float(cent.get(n, 0.0)), 6),
+                "news_clustering": round(float(clustering.get(n, 0.0)), 6),
+                "news_core": int(core.get(n, 0)),
+                "news_community": int(comm_id.get(n, -1)),
+                "news_community_size": int(comm_sz.get(n, 0)),
+                "news_sentiment": round(float(sent_map.get(n, 0.0)), 4),
+                "news_peer_sentiment": round(float(sum(psent) / len(psent)), 4) if psent else 0.0,
+                "news_sent_dispersion": round(float(pd.Series(psent).std()), 4)
+                if len(psent) > 1
+                else 0.0,
+            }
+        )
     return pd.DataFrame(rows, columns=cols)
 
 

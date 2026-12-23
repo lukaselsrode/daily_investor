@@ -56,11 +56,11 @@ class RiskManager:
         n_remaining_candidates: int | None = None,
         cash_buffer_pct: float = 0.0,
     ) -> BuyDecision:
-        max_single    = RISK_LIMITS["max_single_position_pct"]
-        max_sector    = RISK_LIMITS["max_sector_pct"]
+        max_single = RISK_LIMITS["max_single_position_pct"]
+        max_sector = RISK_LIMITS["max_sector_pct"]
         max_order_pct = RISK_LIMITS["max_order_pct_of_cash"]
-        min_order     = RISK_LIMITS["min_order_amount"]
-        min_volume    = RISK_LIMITS["min_liquidity_volume"]
+        min_order = RISK_LIMITS["min_order_amount"]
+        min_volume = RISK_LIMITS["min_liquidity_volume"]
 
         # Liquidity gate: share ADV floor AND (when configured) dollar-volume floor.
         # Share counts alone are price-skewed — sub-$1 names pass 500k shares on
@@ -147,7 +147,11 @@ class RiskManager:
             row = agg_df[agg_df["symbol"] == symbol]
             sector = str(row.iloc[0].get("sector") or "") if not row.empty else ""
             if sector:
-                sector_exp     = sector_exposure if sector_exposure is not None else self.get_sector_exposure(holdings, agg_df)
+                sector_exp = (
+                    sector_exposure
+                    if sector_exposure is not None
+                    else self.get_sector_exposure(holdings, agg_df)
+                )
                 current_sector = sector_exp.get(sector, 0.0)
                 max_sector_val = portfolio_value * max_sector
                 room = max_sector_val - current_sector

@@ -26,60 +26,60 @@ import pandas as pd
 INTERACTION_FEATURES: list[dict] = [
     # ── Quality-conditioned momentum ──────────────────────────────────────────
     {
-        "name":        "qm_multiply",
-        "label":       "Quality × Momentum",
-        "group":       "quality_conditioned",
+        "name": "qm_multiply",
+        "label": "Quality × Momentum",
+        "group": "quality_conditioned",
         "description": "momentum * max(quality, 0) — quality gates whether momentum counts",
     },
     {
-        "name":        "qm_shift",
-        "label":       "Quality-Shifted Momentum",
-        "group":       "quality_conditioned",
+        "name": "qm_shift",
+        "label": "Quality-Shifted Momentum",
+        "group": "quality_conditioned",
         "description": "momentum * (0.5 + quality) — quality shifts the momentum multiplier",
     },
     {
-        "name":        "qm_sigmoid",
-        "label":       "Quality-Sigmoid Momentum",
-        "group":       "quality_conditioned",
+        "name": "qm_sigmoid",
+        "label": "Quality-Sigmoid Momentum",
+        "group": "quality_conditioned",
         "description": "momentum * sigmoid(quality) — smooth quality gating via logistic function",
     },
     {
-        "name":        "qm_threshold",
-        "label":       "Quality-Threshold Momentum",
-        "group":       "quality_conditioned",
+        "name": "qm_threshold",
+        "label": "Quality-Threshold Momentum",
+        "group": "quality_conditioned",
         "description": "momentum if quality > 0 else momentum * 0.5 — hard quality threshold penalty",
     },
     # ── Income-conditioned momentum ──────────────────────────────────────────
     {
-        "name":        "im_multiply",
-        "label":       "Income × Momentum",
-        "group":       "income_conditioned",
+        "name": "im_multiply",
+        "label": "Income × Momentum",
+        "group": "income_conditioned",
         "description": "momentum * max(income, 0) — income gates momentum amplitude",
     },
     {
-        "name":        "im_shift",
-        "label":       "Income-Shifted Momentum",
-        "group":       "income_conditioned",
+        "name": "im_shift",
+        "label": "Income-Shifted Momentum",
+        "group": "income_conditioned",
         "description": "momentum * (0.5 + income) — income shifts the momentum multiplier",
     },
     # ── Blended conditioning ──────────────────────────────────────────────────
     {
-        "name":        "blend_mean",
-        "label":       "Blend-Mean Momentum",
-        "group":       "blended",
+        "name": "blend_mean",
+        "label": "Blend-Mean Momentum",
+        "group": "blended",
         "description": "momentum * mean(quality, income) — average of quality and income gates momentum",
     },
     {
-        "name":        "blend_weighted",
-        "label":       "Blend-Weighted Momentum",
-        "group":       "blended",
+        "name": "blend_weighted",
+        "label": "Blend-Weighted Momentum",
+        "group": "blended",
         "description": "momentum * (0.7 * quality + 0.3 * income) — quality-biased blend gates momentum",
     },
     # ── Value-conditioned momentum (experimental) ────────────────────────────
     {
-        "name":        "vm_multiply",
-        "label":       "Value × Momentum",
-        "group":       "value_conditioned",
+        "name": "vm_multiply",
+        "label": "Value × Momentum",
+        "group": "value_conditioned",
         "description": "momentum * max(value, 0) — experimental: does cheap-stock momentum outperform?",
     },
 ]
@@ -92,6 +92,7 @@ _FEAT_META: dict[str, dict] = {f["name"]: f for f in INTERACTION_FEATURES}
 # ---------------------------------------------------------------------------
 # Math helpers
 # ---------------------------------------------------------------------------
+
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(x, -10.0, 10.0)))
@@ -140,6 +141,7 @@ def _compute_one(
 # Public API
 # ---------------------------------------------------------------------------
 
+
 def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     Append all engineered conditional-momentum columns to df in-place.
@@ -147,15 +149,16 @@ def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
     Missing columns are treated as zero rather than raising.
     Returns df.
     """
+
     def _col(name: str) -> np.ndarray:
         if name in df.columns:
             return pd.to_numeric(df[name], errors="coerce").fillna(0.0).values
         return np.zeros(len(df), dtype=float)
 
-    mom  = _col("momentum_score")
+    mom = _col("momentum_score")
     qual = _col("quality_score")
-    inc  = _col("income_score")
-    val  = _col("value_score")
+    inc = _col("income_score")
+    val = _col("value_score")
 
     for feat in INTERACTION_FEATURES:
         df[feat["name"]] = _compute_one(feat["name"], mom, qual, inc, val)

@@ -21,6 +21,10 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from core.instruments import is_fund_instrument_type
+from core.progress import bump as _progress_bump
+from core.progress import metric as _progress_metric
+from core.progress import read_input as _progress_read_input
+from core.progress import stage as _progress_stage
 from portfolio.position_archetypes import classify_archetype
 from portfolio.sell_engine import evaluate_sell_candidate
 from portfolio.sleeve_tracker import (
@@ -76,7 +80,9 @@ logger = logging.getLogger(__name__)
 _CONCENTRATE_MIN_BENCH = 3
 
 
-def _exclude_pooled_vehicles_from_active_candidates(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+def _exclude_pooled_vehicles_from_active_candidates(
+    df: pd.DataFrame,
+) -> tuple[pd.DataFrame, list[str]]:
     """Remove pooled vehicles from active-sleeve candidate DataFrames.
 
     Active buys are intended to be single-company alpha bets. ETF/CEF/MLP/ETN
@@ -93,9 +99,18 @@ def _exclude_pooled_vehicles_from_active_candidates(df: pd.DataFrame) -> tuple[p
 
 
 _HOLDINGS_SCHEMA = [
-    "symbol", "name", "quantity", "average_buy_price", "equity",
-    "percent_change", "equity_change", "percentage", "current_price",
-    "type", "pe_ratio", "id",
+    "symbol",
+    "name",
+    "quantity",
+    "average_buy_price",
+    "equity",
+    "percent_change",
+    "equity_change",
+    "percentage",
+    "current_price",
+    "type",
+    "pe_ratio",
+    "id",
 ]
 
 
@@ -108,7 +123,7 @@ class PortfolioManager:
     """
 
     _PEAK_PRICES_CSV = os.path.join(DATA_DIRECTORY, "peak_prices.csv")
-    _BUY_HISTORY_CSV  = os.path.join(DATA_DIRECTORY, "buy_history.csv")
+    _BUY_HISTORY_CSV = os.path.join(DATA_DIRECTORY, "buy_history.csv")
     _SELL_HISTORY_CSV = os.path.join(DATA_DIRECTORY, "sell_history.csv")
 
     def __init__(
@@ -125,8 +140,8 @@ class PortfolioManager:
         # Cash a buy must leave free for the broker to accept it (see
         # BrokerAdapter.buy_cash_buffer_pct). Paper/sim brokers declare 0.
         self._cash_buffer = max(0.0, float(getattr(broker, "buy_cash_buffer_pct", 0.0) or 0.0))
-        self._auto_approve   = AUTO_APPROVE        if auto_approve  is None else auto_approve
-        self._use_sentiment  = USE_SENTIMENT_ANALYSIS if use_sentiment is None else use_sentiment
+        self._auto_approve = AUTO_APPROVE if auto_approve is None else auto_approve
+        self._use_sentiment = USE_SENTIMENT_ANALYSIS if use_sentiment is None else use_sentiment
         # Set per-run by rebalance(); guards the end-of-run ETF sweep so a Claude
         # API outage never routes the undeployed active sleeve into ETFs.
         self._sentiment_failed = False
@@ -135,6 +150,12 @@ class PortfolioManager:
         # minute apart — duplicate spend AND nondeterministic flips (a BUY 80%
         # became HOLD 65% between iterations on identical data).
         self._sentiment_run_cache: dict[tuple[str, str], dict] = {}
+        # Thesis-weak streaks as they stood BEFORE this run. Loaded once per run so
+        # the streak advances once per run, not once per sell_cycle() iteration.
+        self._weak_prev_run: dict[str, int] | None = None
+        # Dollars of iteration-1 ETF orders that did not go through this run. They
+        # are still sitting in cash and must not be re-budgeted to stocks.
+        self._etf_unfilled_this_run = 0.0
 
     # ------------------------------------------------------------------
     # Confirmation gate
@@ -144,7 +165,7 @@ class PortfolioManager:
         if self._auto_approve:
             logger.info(f"AUTO-APPROVED: {prompt}")
             return True
-        return input(f"{prompt} [y/n] ").strip().lower() in ("y", "yes")
+        return _progress_read_input(f"{prompt} [y/n] ").strip().lower() in ("y", "yes")
 
     # ------------------------------------------------------------------
     # Holdings persistence
@@ -153,8 +174,10 @@ class PortfolioManager:
     def _save_holdings_csv(self, holdings: dict) -> None:
         if not holdings:
             return
-        rows = [[symbol] + [d.get(k, "") for k in _HOLDINGS_SCHEMA[1:]]
-                for symbol, d in holdings.items()]
+        rows = [
+            [symbol] + [d.get(k, "") for k in _HOLDINGS_SCHEMA[1:]]
+            for symbol, d in holdings.items()
+        ]
         try:
             store_data_as_csv("holdings", _HOLDINGS_SCHEMA, rows)
             logger.info(f"Saved holdings CSV: {len(rows)} positions")
@@ -207,6 +230,51 @@ class PortfolioManager:
         except Exception as e:
             logger.warning(f"Could not record buy history for {symbol}: {e}")
 
+    def _apply_local_open_dates(self, holdings: dict) -> None:
+        """Reset `created_at` to the re-entry date for names sold and bought back.
+
+        The broker's position `created_at` is the FIRST time the instrument was
+        ever held, so a name exited and re-bought reads as held for years and
+        skips every minimum-hold gate (AMH 2026-06-01: sold "held 29d", true hold
+        3 days). When local history shows a buy after the last recorded sell, the
+        position's age is counted from the first such buy. Names with no local
+        sell keep the broker date.
+        """
+        try:
+            buys = pd.read_csv(self._BUY_HISTORY_CSV, parse_dates=["bought_date"])
+            sells = pd.read_csv(self._SELL_HISTORY_CSV, parse_dates=["sell_date"])
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            logger.warning(f"Could not load buy/sell history for open dates: {e}")
+            return
+        if "symbol" not in buys.columns or "symbol" not in sells.columns:
+            return
+        last_sell = sells.dropna(subset=["sell_date"]).groupby("symbol")["sell_date"].max()
+        buys = buys.dropna(subset=["bought_date"])
+        for symbol, data in holdings.items():
+            if symbol not in last_sell.index:
+                continue
+            after = buys[(buys["symbol"] == symbol) & (buys["bought_date"] >= last_sell[symbol])]
+            if after.empty:
+                continue
+            reopened = (
+                after["bought_date"].min().to_pydatetime().replace(tzinfo=datetime.timezone.utc)
+            )
+            try:
+                existing = data.get("created_at")
+                existing_dt = (
+                    datetime.datetime.fromisoformat(str(existing).replace("Z", "+00:00"))
+                    if existing
+                    else None
+                )
+                if existing_dt is not None and existing_dt.tzinfo is None:
+                    existing_dt = existing_dt.replace(tzinfo=datetime.timezone.utc)
+            except Exception:
+                existing_dt = None
+            if existing_dt is None or reopened > existing_dt:
+                data["created_at"] = reopened.isoformat()
+
     def _load_sell_history(self) -> dict[str, tuple[datetime.date, bool]]:
         """Latest sell per symbol → (sell_date, was_loss). Mirrors _load_buy_history;
         feeds the live sell/stopout buy-cooldown (backtest parity — the simulator
@@ -243,9 +311,9 @@ class PortfolioManager:
         try:
             df = pd.read_csv(self._SELL_HISTORY_CSV, parse_dates=["sell_date"])
             recent_loss = df[
-                (df["symbol"] == symbol) &
-                (df["was_loss"].astype(bool)) &
-                ((datetime.date.today() - df["sell_date"].dt.date).apply(lambda d: d.days) <= 30)
+                (df["symbol"] == symbol)
+                & (df["was_loss"].astype(bool))
+                & ((datetime.date.today() - df["sell_date"].dt.date).apply(lambda d: d.days) <= 30)
             ]
             if not recent_loss.empty:
                 sell_date = recent_loss["sell_date"].max().strftime("%Y-%m-%d")
@@ -300,12 +368,14 @@ class PortfolioManager:
             else:
                 fundamentals = {k: row.get(k) for k in METRIC_KEYS}
 
-            stocks_data.append({
-                "symbol":              symbol,
-                "action":              action,
-                "fundamental_metrics": fundamentals,
-                "news_sentiment":      self._load_news_for_symbol(symbol, news_df),
-            })
+            stocks_data.append(
+                {
+                    "symbol": symbol,
+                    "action": action,
+                    "fundamental_metrics": fundamentals,
+                    "news_sentiment": self._load_news_for_symbol(symbol, news_df),
+                }
+            )
         return stocks_data
 
     # ------------------------------------------------------------------
@@ -329,7 +399,9 @@ class PortfolioManager:
 
     @staticmethod
     def _candidate_sector(
-        symbol: str, row: pd.Series, agg_df: pd.DataFrame | None,
+        symbol: str,
+        row: pd.Series,
+        agg_df: pd.DataFrame | None,
     ) -> str:
         """Resolve a candidate's sector the SAME way the running sector_exposure dict
         is keyed (agg_df lookup, 'Unknown' fallback) so the buy-time sector cap reads
@@ -354,6 +426,7 @@ class PortfolioManager:
         skipped: list[str],
         holdings: dict | None = None,
         portfolio_value: float = 0.0,
+        log_ctx: dict[str, tuple] | None = None,
     ) -> None:
         max_ws = RISK_LIMITS["max_whole_share_buys_per_run"]
         max_ws_mult = RISK_LIMITS["max_whole_share_allocation_multiplier"]
@@ -411,8 +484,14 @@ class PortfolioManager:
 
             if holdings is not None:
                 _d = self._risk.can_buy(
-                    symbol, order_amount, holdings, agg_df, portfolio_value, available_cash,
-                    sector_exposure, cash_buffer_pct=self._cash_buffer,
+                    symbol,
+                    order_amount,
+                    holdings,
+                    agg_df,
+                    portfolio_value,
+                    available_cash,
+                    sector_exposure,
+                    cash_buffer_pct=self._cash_buffer,
                 )
                 if not _d.approved:
                     logger.info(f"Whole-share {symbol} blocked by risk re-check: {_d.reason}")
@@ -439,7 +518,29 @@ class PortfolioManager:
                 purchased.append(symbol)
                 ws_count += 1
                 self._record_buy(symbol)
-                self._update_local_exposures_after_buy(symbol, order_amount, agg_df, sector_exposure)
+                self._update_local_exposures_after_buy(
+                    symbol, order_amount, agg_df, sector_exposure
+                )
+                # Whole-share fills were never written to the decision ledger, so
+                # outcome tracking silently omitted every non-fractionable name.
+                _ctx = (log_ctx or {}).get(symbol)
+                if _ctx is not None:
+                    _row, _sent, _proposed, _regime, _rank = _ctx
+                    self._log_candidate(
+                        symbol,
+                        _row,
+                        "BUY",
+                        True,
+                        "",
+                        _sent,
+                        True,
+                        "",
+                        _proposed,
+                        order_amount,
+                        _regime,
+                        _rank,
+                        agg_df,
+                    )
             else:
                 failed.append(symbol)
 
@@ -465,6 +566,7 @@ class PortfolioManager:
     ) -> None:
         try:
             from portfolio.decision_logger import log_candidate_decision
+
             log_candidate_decision(
                 symbol=symbol,
                 row=row,
@@ -527,6 +629,65 @@ class PortfolioManager:
     # Sell helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _dae_soft_exit_verdict(
+        symbol: str,
+        holding: dict,
+        metrics_row,
+        decision: dict,
+        peak_price: float | None,
+        bc_df,
+        agg_df,
+    ) -> tuple[str, str]:
+        """(action, reason) from the Decision Adjustment Engine for a soft thesis exit.
+
+        "EXIT" means sell in full; REVIEW / WATCH / HARVEST / TRIM mean the position
+        is not force-sold here (profit-taking stays with the harvest/trim rules, as
+        in the simulator). Any failure returns EXIT — the engine can only veto a
+        sell, never block one by crashing.
+        """
+        try:
+            from portfolio.decision_adjustment_engine import (
+                DecisionAdjustmentEngine,
+                build_decision_input,
+            )
+            from portfolio.decision_logger import _universe_rank_pct
+            from portfolio.exit_analysis import compute_exit_analysis
+
+            # Exit analysis reads `current_price`; broker holdings carry `price`.
+            _h = dict(holding)
+            _h.setdefault("current_price", _h.get("price"))
+            bc_row = None
+            if bc_df is not None and not bc_df.empty and "symbol" in bc_df.columns:
+                _m = bc_df[bc_df["symbol"] == symbol]
+                if not _m.empty:
+                    bc_row = _m.iloc[-1].to_dict()
+            rank_now = _universe_rank_pct(symbol, agg_df)
+            exit_analysis = compute_exit_analysis(
+                symbol=symbol,
+                holding=_h,
+                metrics=metrics_row,
+                buy_context=bc_row,
+                peak_price=peak_price,
+                universe_rank_pct=rank_now,
+            )
+            inp = build_decision_input(
+                raw_action="EXIT",
+                raw_reason=str(decision.get("reason", "")),
+                holding=_h,
+                metrics=metrics_row,
+                buy_context=bc_row,
+                exit_analysis=exit_analysis,
+                exit_severity="soft",
+                exit_type="thesis_exit",
+            )
+            inp.rank_pct_now = rank_now
+            out = DecisionAdjustmentEngine().adjust(inp)
+            return str(out.action), str(out.adjustment_reason or out.diagnostic_summary or "")
+        except Exception as exc:
+            logger.warning(f"Decision adjustment failed for {symbol} — selling as signalled: {exc}")
+            return "EXIT", ""
+
     def _get_pending_sell_symbols(self) -> set[str]:
         try:
             pending: set[str] = set()
@@ -534,7 +695,12 @@ class PortfolioManager:
                 if order.get("side") != "sell":
                     continue
                 # partially_filled still has the remaining shares committed.
-                if order.get("state") not in ("confirmed", "queued", "unconfirmed", "partially_filled"):
+                if order.get("state") not in (
+                    "confirmed",
+                    "queued",
+                    "unconfirmed",
+                    "partially_filled",
+                ):
                     continue
                 # Raw order payloads carry an instrument URL, NOT a symbol key —
                 # order.get("symbol") is always None, which silently emptied this
@@ -562,6 +728,7 @@ class PortfolioManager:
         ma_period = etf_risk.get("ma_period", 200)
         try:
             import yfinance as _yf
+
             for symbol, data in holdings.items():
                 if symbol not in ETFS:
                     continue
@@ -572,14 +739,16 @@ class PortfolioManager:
                 if len(hist) < ma_period:
                     continue
                 price = float(hist.iloc[-1])
-                ma    = float(hist.rolling(ma_period).mean().iloc[-1])
+                ma = float(hist.rolling(ma_period).mean().iloc[-1])
                 if price < ma:
                     logger.info(
                         f"ETF MA filter: {symbol} ${price:.2f} < {ma_period}d MA ${ma:.2f} "
                         f"(defensive regime) — selling"
                     )
-                    if self._confirm(f"Sell {qty} shares of {symbol}?") and \
-                            self._broker.sell(symbol, qty).success:
+                    if (
+                        self._confirm(f"Sell {qty} shares of {symbol}?")
+                        and self._broker.sell(symbol, qty).success
+                    ):
                         sold.append(symbol)
         except Exception as e:
             logger.warning(f"ETF MA filter check failed: {e}")
@@ -613,6 +782,7 @@ class PortfolioManager:
         try:
             holdings = self._broker.get_holdings()
             self._broker.enrich_holdings_created_at(holdings)
+            self._apply_local_open_dates(holdings)
             if getattr(self._broker, "is_live", True):
                 self._save_holdings_csv(holdings)
         except Exception as e:
@@ -635,6 +805,12 @@ class PortfolioManager:
                     peaks[symbol] = max(avg_buy, current_p)
                 else:
                     peaks[symbol] = max(peaks[symbol], current_p)
+        # Drop peaks for names no longer held. A stale peak survives the exit and,
+        # on re-entry far below it, arms the trail and fires a hard sell at once.
+        # Only purge on a non-empty fetch so a broker outage cannot wipe the store.
+        if holdings:
+            _held_now = {s for s, d in holdings.items() if float(d.get("quantity", 0) or 0) > 0}
+            peaks = {s: p for s, p in peaks.items() if s in _held_now}
         self._save_peak_prices(peaks)
 
         # Opportunity-cost stall tracking: maintain the per-symbol "last progress"
@@ -642,12 +818,13 @@ class PortfolioManager:
         # Only active when the feature is enabled — otherwise no store is touched
         # (behavior-preserving). First-seen symbols are seeded to today below, so the
         # feature never retroactively culls a long-standing holding on its first run.
-        _oc_cfg     = EXIT_DECISION_PARAMS.get("opportunity_cost", {}) or {}
+        _oc_cfg = EXIT_DECISION_PARAMS.get("opportunity_cost", {}) or {}
         _oc_enabled = bool(_oc_cfg.get("enabled", False))
-        _oc_today   = datetime.date.today()
+        _oc_today = datetime.date.today()
         _last_progress: dict[str, datetime.date] = {}
         if _oc_enabled:
             from portfolio.progress_tracker import load_last_progress
+
             _last_progress = load_last_progress()
 
         # Consecutive-weak-evaluation streaks for the archetype
@@ -658,7 +835,13 @@ class PortfolioManager:
         _weak_next: dict[str, int] = {}
         if _arch_on:
             from portfolio.thesis_confirm_tracker import load_weak_streak
-            _weak_prev = load_weak_streak()
+
+            # rebalance() calls sell_cycle() once per iteration, minutes apart. Read
+            # the prior streak once per run: re-reading what the previous iteration
+            # just saved let "2 consecutive weak evaluations" complete inside one run.
+            if self._weak_prev_run is None:
+                self._weak_prev_run = load_weak_streak()
+            _weak_prev = self._weak_prev_run
 
         pending_sells = self._get_pending_sell_symbols()
         if pending_sells:
@@ -669,11 +852,12 @@ class PortfolioManager:
 
         try:
             from portfolio.buy_context import load_buy_context
+
             _bc_df = load_buy_context()
         except Exception:
             _bc_df = None
 
-        scanned    = 0
+        scanned = 0
         hard_sells: dict[str, dict] = {}
         soft_sells: dict[str, dict] = {}
         _all_evaluated: dict[str, dict] = {}
@@ -707,10 +891,18 @@ class PortfolioManager:
                 try:
                     _signals: dict = {"symbol": symbol}
                     if metrics_row is not None:
-                        for _k in ("quality_score", "momentum_score", "value_score",
-                                   "income_score", "value_metric", "yield_trap_flag",
-                                   "sector", "industry", "buy_to_sell_ratio",
-                                   *MARKET_STRUCTURE_DF_COLS):
+                        for _k in (
+                            "quality_score",
+                            "momentum_score",
+                            "value_score",
+                            "income_score",
+                            "value_metric",
+                            "yield_trap_flag",
+                            "sector",
+                            "industry",
+                            "buy_to_sell_ratio",
+                            *MARKET_STRUCTURE_DF_COLS,
+                        ):
                             _v = metrics_row.get(_k)
                             if _v is not None and not (isinstance(_v, float) and pd.isna(_v)):
                                 _signals[_k] = _v
@@ -718,7 +910,8 @@ class PortfolioManager:
                     _arch_policy = _arch_result.policy
                     logger.debug(
                         "%s archetype=%s confidence=%.0f%% drivers=%s",
-                        symbol, _arch_result.archetype,
+                        symbol,
+                        _arch_result.archetype,
                         _arch_result.confidence * 100,
                         "; ".join(_arch_result.drivers[:2]),
                     )
@@ -730,9 +923,16 @@ class PortfolioManager:
             _stall_days: int | None = None
             if _oc_enabled:
                 from portfolio.exit_analysis import is_progress
-                _mom = safe_float(metrics_row.get("momentum_score")) if metrics_row is not None else None
+
+                _mom = (
+                    safe_float(metrics_row.get("momentum_score"))
+                    if metrics_row is not None
+                    else None
+                )
                 _progressing = is_progress(
-                    safe_float(data.get("price")), peaks.get(symbol), _mom,
+                    safe_float(data.get("price")),
+                    peaks.get(symbol),
+                    _mom,
                     float(_oc_cfg.get("reclaim_band", 0.03)),
                     float(_oc_cfg.get("progress_momentum_floor", 0.10)),
                 )
@@ -741,7 +941,9 @@ class PortfolioManager:
                 _stall_days = (_oc_today - _last_progress[symbol]).days
 
             decision = evaluate_sell_candidate(
-                symbol, data, metrics_row,
+                symbol,
+                data,
+                metrics_row,
                 peak_price=peaks.get(symbol),
                 archetype_policy=_arch_policy,
                 stall_days=_stall_days,
@@ -772,10 +974,12 @@ class PortfolioManager:
 
         if _oc_enabled:
             from portfolio.progress_tracker import save_last_progress
+
             save_last_progress(_last_progress)
 
         if _arch_on:
             from portfolio.thesis_confirm_tracker import save_weak_streak
+
             save_weak_streak(_weak_next)
 
         logger.info(
@@ -786,18 +990,49 @@ class PortfolioManager:
 
         self._etf_ma_sell_check(holdings, sold)
 
+        # Weak-score (thesis) exits go through the Decision Adjustment Engine before
+        # anything is sold. The simulator has always gated them this way, so the exit
+        # floors were tuned and validated against a hold rule live never executed:
+        # the engine ran only in the ledger, after the order (2026-11: GOOGL and NFLX
+        # sold with quality above strong_quality_review_floor).
+        dae_held: set[str] = set()
+        for symbol in list(soft_sells):
+            if soft_sells[symbol].get("exit_type") != "thesis_exit":
+                continue
+            _ev = _all_evaluated[symbol]
+            _action, _why = self._dae_soft_exit_verdict(
+                symbol,
+                _ev["data"],
+                _ev["metrics_row"],
+                soft_sells[symbol],
+                peaks.get(symbol),
+                _bc_df,
+                agg_df,
+            )
+            if _action != "EXIT":
+                logger.info(
+                    f"HOLD {symbol} — soft exit downgraded to {_action} by decision "
+                    f"adjustment: {_why} | raw: {soft_sells[symbol]['reason']}"
+                )
+                dae_held.add(symbol)
+                del soft_sells[symbol]
+
         for symbol, decision in hard_sells.items():
             pct = decision.get("percent_change")
             pct_str = f" | P/L={pct:.1%}" if pct is not None else ""
             logger.info(f"HARD SELL {symbol} | {decision['reason']}{pct_str}")
             quantity = float(holdings[symbol].get("quantity", 0))
-            if self._confirm(f"Sell {quantity} shares of {symbol}?") and \
-                    self._broker.sell(symbol, quantity).success:
+            if (
+                self._confirm(f"Sell {quantity} shares of {symbol}?")
+                and self._broker.sell(symbol, quantity).success
+            ):
                 sold.append(symbol)
                 self._record_sell_event(symbol, was_loss=(pct is not None and pct < 0))
                 log_exit_proceeds(
-                    symbol, safe_float(holdings[symbol].get("equity"), 0.0) or 0.0,
-                    etf_pct=0.0, notes=decision.get("reason"),
+                    symbol,
+                    safe_float(holdings[symbol].get("equity"), 0.0) or 0.0,
+                    etf_pct=0.0,
+                    notes=decision.get("reason"),
                 )
 
         held_on_sentiment: set[str] = set()
@@ -805,22 +1040,51 @@ class PortfolioManager:
 
         if soft_sells:
             if self._use_sentiment:
-                soft_df = pd.DataFrame([
-                    {"symbol": sym, **{k: None for k in METRIC_KEYS}}
-                    for sym in soft_sells
-                ])
+                soft_df = pd.DataFrame(
+                    [{"symbol": sym, **{k: None for k in METRIC_KEYS}} for sym in soft_sells]
+                )
                 stocks_data = self._build_stocks_data(soft_df, action="sell")
-                try:
-                    from data.sentiment import get_batch_sentiment_recommendations
-                    sentiment_results = get_batch_sentiment_recommendations(
-                        stocks_data, action="sell", regime=get_current_regime(),
+                # One verdict per symbol per run. rebalance() re-runs sell_cycle()
+                # every iteration; re-asking let a HOLD become the minimum of several
+                # noisy draws (2026-05-29: five names asked four times, 2 minutes apart).
+                _scache = self._sentiment_run_cache
+                sentiment_results = {
+                    item["symbol"]: _scache[("sell", item["symbol"])]
+                    for item in stocks_data
+                    if ("sell", item["symbol"]) in _scache
+                }
+                _to_query = [
+                    item for item in stocks_data if ("sell", item["symbol"]) not in _scache
+                ]
+                if sentiment_results:
+                    logger.info(
+                        f"Sentiment cache: reusing {len(sentiment_results)} sell verdict(s) "
+                        f"from earlier this run: {sorted(sentiment_results)[:10]}"
                     )
-                except Exception:
-                    logger.error("Batch sentiment failed for soft sells — executing all", exc_info=True)
+                if _to_query:
+                    try:
+                        from data.sentiment import (
+                            get_batch_sentiment_recommendations,
+                            is_api_error_sentinel,
+                        )
+
+                        _fresh = get_batch_sentiment_recommendations(
+                            _to_query,
+                            action="sell",
+                            regime=_sell_regime or get_current_regime(),
+                        )
+                        for _s, _r in _fresh.items():
+                            if not is_api_error_sentinel(_r):
+                                _scache[("sell", _s)] = _r
+                        sentiment_results.update(_fresh)
+                    except Exception:
+                        logger.error(
+                            "Batch sentiment failed for soft sells — executing all", exc_info=True
+                        )
 
                 for sym, result in sentiment_results.items():
-                    action     = result.get("action")
-                    sentiment  = result.get("sentiment")
+                    action = result.get("action")
+                    sentiment = result.get("sentiment")
                     confidence = result["confidence"]
 
                     bullish_hold = (
@@ -829,8 +1093,7 @@ class PortfolioManager:
                         and confidence >= CONFIDENCE_THRESHOLD
                     )
                     high_conf_hold = (
-                        action == "HOLD"
-                        and confidence >= SELL_SENTIMENT_OVERRIDE_CONFIDENCE
+                        action == "HOLD" and confidence >= SELL_SENTIMENT_OVERRIDE_CONFIDENCE
                     )
 
                     if bullish_hold or high_conf_hold:
@@ -851,36 +1114,41 @@ class PortfolioManager:
                         )
 
             harvest_proceeds = 0.0
-            trim_proceeds    = 0.0
+            trim_proceeds = 0.0
 
             for symbol, decision in soft_sells.items():
                 if symbol in held_on_sentiment:
                     continue
 
-                pct      = decision.get("percent_change")
-                pct_str  = f" | P/L={pct:.1%}" if pct is not None else ""
+                pct = decision.get("percent_change")
+                pct_str = f" | P/L={pct:.1%}" if pct is not None else ""
                 quantity = float(holdings[symbol].get("quantity", 0))
                 exit_type = decision.get("exit_type")
 
                 if exit_type == "trim_exit":
                     # --- Partial exit: sell trim_fraction of position ---
-                    frac      = decision.get("trim_fraction") or EXIT_DECISION_PARAMS["trim_fraction"]
-                    sell_qty  = round(quantity * frac, 6)
-                    remain    = quantity - sell_qty
-                    equity    = safe_float(holdings[symbol].get("equity"), 0.0) or 0.0
+                    frac = decision.get("trim_fraction") or EXIT_DECISION_PARAMS["trim_fraction"]
+                    sell_qty = round(quantity * frac, 6)
+                    remain = quantity - sell_qty
+                    equity = safe_float(holdings[symbol].get("equity"), 0.0) or 0.0
                     logger.info(
                         f"TRIM {symbol} | selling {sell_qty:.4f} / {quantity:.4f} shares "
                         f"({frac:.0%}) | {decision['reason']}{pct_str}"
                     )
-                    if sell_qty > 0 and self._confirm(
-                        f"Trim {sell_qty:.4f} shares of {symbol} "
-                        f"({frac:.0%}, keeping {remain:.4f})?"
-                    ) and self._broker.sell(symbol, sell_qty).success:
+                    if (
+                        sell_qty > 0
+                        and self._confirm(
+                            f"Trim {sell_qty:.4f} shares of {symbol} "
+                            f"({frac:.0%}, keeping {remain:.4f})?"
+                        )
+                        and self._broker.sell(symbol, sell_qty).success
+                    ):
                         trimmed.append(symbol)
                         trim_proceeds += equity * frac
                         self._record_sell_event(symbol, was_loss=False)
                         log_trim_proceeds(
-                            symbol, equity * frac,
+                            symbol,
+                            equity * frac,
                             etf_pct=EXIT_DECISION_PARAMS["trim_to_etfs_pct"],
                             notes=decision.get("reason"),
                         )
@@ -891,21 +1159,27 @@ class PortfolioManager:
                 else:
                     # --- Full exit ---
                     logger.info(f"SOFT SELL {symbol} | {decision['reason']}{pct_str}")
-                    if self._confirm(f"Sell {quantity} shares of {symbol}?") and \
-                            self._broker.sell(symbol, quantity).success:
+                    if (
+                        self._confirm(f"Sell {quantity} shares of {symbol}?")
+                        and self._broker.sell(symbol, quantity).success
+                    ):
                         sold.append(symbol)
                         self._record_sell_event(symbol, was_loss=(pct is not None and pct < 0))
                         _equity = safe_float(holdings[symbol].get("equity"), 0.0) or 0.0
                         if exit_type == "harvest_exit":
                             harvest_proceeds += _equity
                             log_harvest_proceeds(
-                                symbol, _equity,
+                                symbol,
+                                _equity,
                                 etf_pct=HARVEST_PARAMS["harvest_to_etfs_pct"],
                                 notes=decision.get("reason"),
                             )
                         else:
                             log_exit_proceeds(
-                                symbol, _equity, etf_pct=0.0, notes=decision.get("reason"),
+                                symbol,
+                                _equity,
+                                etf_pct=0.0,
+                                notes=decision.get("reason"),
                             )
 
             # Route harvest proceeds (take-profit full exits)
@@ -915,7 +1189,7 @@ class PortfolioManager:
             # Route trim proceeds (partial exits)
             if trim_proceeds >= HARVEST_PARAMS["min_harvest_amount"]:
                 trim_to_etfs = EXIT_DECISION_PARAMS["trim_to_etfs_pct"]
-                etf_portion  = trim_proceeds * trim_to_etfs
+                etf_portion = trim_proceeds * trim_to_etfs
                 logger.info(
                     f"TRIM proceeds routing: ${trim_proceeds:.2f} total | "
                     f"${etf_portion:.2f} ({trim_to_etfs:.0%}) → ETFs | "
@@ -924,15 +1198,15 @@ class PortfolioManager:
                 if etf_portion >= HARVEST_PARAMS["min_harvest_amount"]:
                     self._harvest.route_proceeds(etf_portion, self._broker)
 
-        if sold:
-            for sym in sold:
-                peaks.pop(sym, None)
-            self._save_peak_prices(peaks)
+        # Peaks are NOT dropped here: `sold` means the order was accepted, not
+        # filled. An unfilled sell used to lose its peak and come back with the
+        # trailing stop disarmed (IONQ 2026-10-14). The purge at the top of the
+        # next sell_cycle removes the name once it has actually left holdings.
 
         self._log_all_holding_decisions(
             all_evaluated=_all_evaluated,
             sold=set(sold) | set(trimmed),
-            held_on_sentiment=held_on_sentiment,
+            held_on_sentiment=held_on_sentiment | dae_held,
             regime=get_current_regime(),
             bc_df=_bc_df,
             agg_df=agg_df,
@@ -975,12 +1249,11 @@ class PortfolioManager:
 
         drift_tol = float(rb.get("drift_tolerance_pct", 0.03))
         try:
-            holdings         = self._broker.get_holdings()
+            holdings = self._broker.get_holdings()
             portfolio_equity = self._broker.get_portfolio_value()
             if portfolio_equity > 0:
                 current_etf = sum(
-                    safe_float(holdings.get(etf, {}).get("equity")) or 0.0
-                    for etf in ETFS
+                    safe_float(holdings.get(etf, {}).get("equity")) or 0.0 for etf in ETFS
                 )
                 current_etf_pct = current_etf / portfolio_equity
                 drift = current_etf_pct - effective_index_pct
@@ -1008,7 +1281,7 @@ class PortfolioManager:
 
                 logger.info(
                     f"Deficit routing: ETF {current_etf_pct:.1%} within ±{drift_tol:.0%} "
-                    f"tolerance — normal {effective_index_pct:.0%}/{1-effective_index_pct:.0%} split"
+                    f"tolerance — normal {effective_index_pct:.0%}/{1 - effective_index_pct:.0%} split"
                 )
         except Exception as exc:
             logger.warning(f"Deficit routing check failed ({exc}) — proportional fallback")
@@ -1021,11 +1294,23 @@ class PortfolioManager:
         """Return (effective_index_pct, effective_max_buys) for the given regime."""
         rp = REGIME_PARAMS
         index_pct = INDEX_PCT
-        max_buys  = RISK_LIMITS["max_buys_per_rebalance"]
+        max_buys = RISK_LIMITS["max_buys_per_rebalance"]
         if regime in ("defensive", "neutral"):
             ovr = rp.get(regime, {})
             if ovr.get("index_pct_override") is not None:
-                index_pct = float(ovr["index_pct_override"])
+                _ovr_idx = float(ovr["index_pct_override"])
+                # A cautious regime may only RAISE the index share. The overrides
+                # (0.85 / 0.77) predate index_pct moving to 0.90, so applying them
+                # as written grew the stock sleeve to 15-23% exactly when the
+                # regime said de-risk (2026-12-17: $2,299 of $9,995 into picks).
+                if _ovr_idx >= index_pct:
+                    index_pct = _ovr_idx
+                else:
+                    logger.warning(
+                        f"regime.{regime}.index_pct_override={_ovr_idx:.2f} is below "
+                        f"index_pct={index_pct:.2f} — ignored (a {regime} regime must not "
+                        f"enlarge the active sleeve). Fix the override in config."
+                    )
             if ovr.get("max_buys_override") is not None:
                 max_buys = int(ovr["max_buys_override"])
         return index_pct, max_buys
@@ -1036,9 +1321,15 @@ class PortfolioManager:
         is_first_iteration: bool = True,
         regime: str = "bullish",
         effective_index_pct: float | None = None,
+        exit_proceeds: float = 0.0,
     ) -> tuple[list, list, list]:
         """
         Execute buy orders. Returns (purchased, skipped, failed).
+
+        `exit_proceeds` is cash raised by active-sleeve sells earlier in this
+        iteration. It stays in the active sleeve (the sleeve ledger records it
+        with etf_pct=0, and the simulator recycles proceeds into stocks); only
+        the remaining cash is split index/active.
 
         ETF buys only happen on the first iteration.  On subsequent iterations
         `stock_amount` is the full available cash because the ETF sleeve was
@@ -1060,16 +1351,24 @@ class PortfolioManager:
         if is_first_iteration:
             # First pass: split cash between ETF sleeve and active sleeve.
             # Uses deficit-aware routing when proportional_deficit_routing is enabled.
+            _recycled = min(max(0.0, float(exit_proceeds or 0.0)), total_cash)
             etf_amount, stock_amount = self._compute_contribution_split(
-                total_cash, effective_index_pct
+                total_cash - _recycled, effective_index_pct
             )
+            stock_amount += _recycled
+            if _recycled > 0:
+                logger.info(
+                    f"Exit proceeds ${_recycled:.2f} stay in the active sleeve "
+                    f"(not re-split {effective_index_pct:.0%} to ETFs)"
+                )
             logger.info(
-                f"Iter-1 allocation — ETFs ${etf_amount:.2f} ({etf_amount/max(total_cash,1e-9):.0%}), "
-                f"stocks ${stock_amount:.2f} ({stock_amount/max(total_cash,1e-9):.0%}) "
+                f"Iter-1 allocation — ETFs ${etf_amount:.2f} ({etf_amount / max(total_cash, 1e-9):.0%}), "
+                f"stocks ${stock_amount:.2f} ({stock_amount / max(total_cash, 1e-9):.0%}) "
                 f"| cash=${total_cash:.2f}"
             )
-            if etf_amount > 0 and \
-                    (self._auto_approve or self._confirm(f"Buy ETFs (${etf_amount:,.2f})?")):
+            if etf_amount > 0 and (
+                self._auto_approve or self._confirm(f"Buy ETFs (${etf_amount:,.2f})?")
+            ):
                 etf_alloc = self._etf_weighted_split(etf_amount, regime)
                 if not etf_alloc:
                     logger.info(
@@ -1084,10 +1383,14 @@ class PortfolioManager:
                                 if result.success:
                                     logger.info(f"ETF {etf}: {result.state}")
                                 else:
+                                    self._etf_unfilled_this_run += amt
                                     logger.warning(
                                         f"ETF {etf}: ${amt:.2f} order failed — {result.detail}"
                                     )
+                            else:
+                                self._etf_unfilled_this_run += amt
                         except Exception as e:
+                            self._etf_unfilled_this_run += amt
                             logger.error(f"ETF buy failed for {etf}: {e}")
                     # The open-orders cache was filled before these orders existed;
                     # refresh it so the stock phase's get_cash() subtracts them
@@ -1096,10 +1399,18 @@ class PortfolioManager:
                     self._broker.clear_orders_cache()
         else:
             # Subsequent iterations: ETF sleeve already funded; all cash is for stocks.
-            stock_amount = total_cash
+            # Cash left by an ETF order that failed in iteration 1 belongs to the
+            # ETF sleeve (the end-of-run sweep retries it), not to stocks
+            # (2026-10-21: a rejected $86 SPY buy doubled the stock budget).
+            _etf_owed = min(total_cash, max(0.0, self._etf_unfilled_this_run))
+            stock_amount = total_cash - _etf_owed
             logger.info(
-                f"Iter-N allocation — all ${total_cash:.2f} available for stocks "
-                f"(ETFs already funded this run)"
+                f"Iter-N allocation — ${stock_amount:.2f} available for stocks"
+                + (
+                    f" (${_etf_owed:.2f} held back for unfilled ETF orders)"
+                    if _etf_owed
+                    else " (ETFs already funded this run)"
+                )
             )
 
         if regime == "defensive":
@@ -1134,7 +1445,8 @@ class PortfolioManager:
             if _fund_syms:
                 logger.info(
                     "Active-sleeve fund filter: excluded %d pooled vehicles: %s",
-                    len(_fund_syms), _fund_syms[:15],
+                    len(_fund_syms),
+                    _fund_syms[:15],
                 )
                 if df_eligible.empty:
                     logger.warning("No candidates remain after active-sleeve fund filter")
@@ -1151,7 +1463,9 @@ class PortfolioManager:
                 df_eligible = df_eligible[_vols >= _min_vol].copy()
                 logger.info(
                     "Liquidity pre-filter: excluded %d symbols below %s ADV (e.g. %s)",
-                    len(_illiquid), f"{_min_vol:,.0f}", _illiquid[:8],
+                    len(_illiquid),
+                    f"{_min_vol:,.0f}",
+                    _illiquid[:8],
                 )
                 if df_eligible.empty:
                     logger.warning("No candidates remain after liquidity pre-filter")
@@ -1169,7 +1483,9 @@ class PortfolioManager:
                 df_eligible = df_eligible[_dvs >= _min_dv].copy()
                 logger.info(
                     "Dollar-volume pre-filter: excluded %d symbols below $%s/day (e.g. %s)",
-                    len(_thin), f"{_min_dv:,.0f}", _thin[:8],
+                    len(_thin),
+                    f"{_min_dv:,.0f}",
+                    _thin[:8],
                 )
                 if df_eligible.empty:
                     logger.warning("No candidates remain after dollar-volume pre-filter")
@@ -1190,7 +1506,9 @@ class PortfolioManager:
 
         if RELIABILITY_PARAMS["enabled"] and "reliability_score" in df_eligible.columns:
             min_rel = RELIABILITY_PARAMS["min_reliability_score"]
-            rel_scores = pd.to_numeric(df_eligible["reliability_score"], errors="coerce").fillna(0.0)
+            rel_scores = pd.to_numeric(df_eligible["reliability_score"], errors="coerce").fillna(
+                0.0
+            )
             low_rel = df_eligible[rel_scores < min_rel]["symbol"].tolist()
             df_eligible = df_eligible[rel_scores >= min_rel].copy()
             if low_rel:
@@ -1204,9 +1522,11 @@ class PortfolioManager:
             return [], df["symbol"].tolist(), []
 
         # --- Cooldown setup + exemption state ---
-        cooldown_days    = CANDIDATE_ROTATION_PARAMS["buy_cooldown_days"]
-        add_above        = CANDIDATE_ROTATION_PARAMS.get("allow_add_to_existing_if_score_above")
-        exempt_underweight = CANDIDATE_ROTATION_PARAMS.get("cooldown_exempt_if_active_underweight", False)
+        cooldown_days = CANDIDATE_ROTATION_PARAMS["buy_cooldown_days"]
+        add_above = CANDIDATE_ROTATION_PARAMS.get("allow_add_to_existing_if_score_above")
+        exempt_underweight = CANDIDATE_ROTATION_PARAMS.get(
+            "cooldown_exempt_if_active_underweight", False
+        )
 
         # Fetch holdings early for cooldown exemptions (reused below to avoid double API call)
         _early_holdings: dict = {}
@@ -1221,7 +1541,7 @@ class PortfolioManager:
         active_is_underweight = False
         if exempt_underweight and held_symbols:
             try:
-                _pv   = self._broker.get_portfolio_value()
+                _pv = self._broker.get_portfolio_value()
                 _cash = self._broker.get_cash()
                 _etf_val = sum(
                     safe_float(_early_holdings.get(e, {}).get("equity")) or 0.0 for e in ETFS
@@ -1236,8 +1556,8 @@ class PortfolioManager:
             except Exception:
                 pass
 
-        buy_history  = self._load_buy_history() if cooldown_days > 0 else {}
-        _today       = datetime.date.today()
+        buy_history = self._load_buy_history() if cooldown_days > 0 else {}
+        _today = datetime.date.today()
 
         # Sell-side cooldowns mirror the backtest (cooldown_days_after_sell /
         # _stopout) so live and sim share exit-then-rebuy discipline. Loss exits
@@ -1246,7 +1566,8 @@ class PortfolioManager:
         # name we just stopped out of must not be rebought the same run because
         # the sleeve happens to be underweight.
         from util import BACKTEST_PARAMS as _bp
-        _sell_cd    = int(_bp.get("cooldown_days_after_sell", 0))
+
+        _sell_cd = int(_bp.get("cooldown_days_after_sell", 0))
         _stopout_cd = int(_bp.get("cooldown_days_after_stopout", 0))
         sell_history = self._load_sell_history() if (_sell_cd > 0 or _stopout_cd > 0) else {}
 
@@ -1283,26 +1604,24 @@ class PortfolioManager:
             return frame, cooled_out
 
         # --- Fallback threshold ladder ---
-        _cs            = CANDIDATE_SELECTION_PARAMS
+        _cs = CANDIDATE_SELECTION_PARAMS
         # Entry gate decoupled from METRIC_THRESHOLD: metric_threshold anchors the
         # EXIT ladder (trim / take-profit floor scaling) and is unreachable as an
         # entry gate under peer-percentile scoring. entry_threshold_override is the
         # explicit live entry rung; null falls back to METRIC_THRESHOLD (legacy).
         _entry_override = _cs.get("entry_threshold_override")
-        _primary_thr    = float(_entry_override) if _entry_override is not None else METRIC_THRESHOLD
+        _primary_thr = float(_entry_override) if _entry_override is not None else METRIC_THRESHOLD
         _raw_fallbacks = _cs.get("fallback_thresholds", [])
-        _thresholds    = [float(t) for t in _raw_fallbacks] if _raw_fallbacks else [_primary_thr]
+        _thresholds = [float(t) for t in _raw_fallbacks] if _raw_fallbacks else [_primary_thr]
         if not _thresholds or _thresholds[0] != _primary_thr:
             _thresholds = [_primary_thr] + _thresholds
-        _min_post_cd   = int(_cs.get("min_post_cooldown_candidates", 1))
+        _min_post_cd = int(_cs.get("min_post_cooldown_candidates", 1))
 
         candidates = pd.DataFrame()
         for _fi, _thr in enumerate(_thresholds):
             _tier = df_eligible[df_eligible["value_metric"] >= _thr].copy()
             if _fi == 0:
-                logger.info(
-                    f"Pre-filter: {len(df)} → {len(_tier)} stocks (value_metric ≥ {_thr})"
-                )
+                logger.info(f"Pre-filter: {len(df)} → {len(_tier)} stocks (value_metric ≥ {_thr})")
             else:
                 logger.info(
                     f"Fallback threshold {_thr}: {len(_tier)} candidates "
@@ -1329,7 +1648,9 @@ class PortfolioManager:
                         f"stepping down to {_thresholds[_fi + 1]}"
                     )
                     continue
-                logger.warning("No candidates remain after buy cooldown filter (fallbacks exhausted)")
+                logger.warning(
+                    "No candidates remain after buy cooldown filter (fallbacks exhausted)"
+                )
                 return [], df["symbol"].tolist(), []
 
             if len(_tier) >= _min_post_cd or _fi == len(_thresholds) - 1:
@@ -1348,6 +1669,7 @@ class PortfolioManager:
         jitter_pct = CANDIDATE_ROTATION_PARAMS["score_jitter_pct"]
         if jitter_pct > 0 and "value_metric" in candidates.columns:
             import numpy as _np
+
             score_range = candidates["value_metric"].max() - candidates["value_metric"].min()
             if score_range > 0:
                 noise = _np.random.uniform(
@@ -1361,25 +1683,27 @@ class PortfolioManager:
             candidates["_jittered"] = candidates["value_metric"]
 
         max_sc = RISK_LIMITS["max_sentiment_candidates"]
-        if len(candidates) > max_sc:
-            sort_cols = ["_jittered"] + (
-                ["buy_to_sell_ratio"] if "buy_to_sell_ratio" in candidates.columns else []
+        # Always rank: the frame arrives in agg_data (alphabetical) order, and the
+        # buy loop, the ladder bench and max_buys all take candidates from the top.
+        sort_cols = ["_jittered"] + (
+            ["buy_to_sell_ratio"] if "buy_to_sell_ratio" in candidates.columns else []
+        )
+        _capped = len(candidates) > max_sc
+        candidates = (
+            candidates.sort_values(
+                sort_cols, ascending=[False] * len(sort_cols), na_position="last"
             )
-            candidates = (
-                candidates
-                .sort_values(sort_cols, ascending=[False] * len(sort_cols), na_position="last")
-                .head(max_sc)
-                .drop(columns=["_jittered"])
-                .copy()
-            )
+            .head(max_sc)
+            .drop(columns=["_jittered"])
+            .copy()
+        )
+        if _capped:
             logger.info(
                 f"Candidates capped to {max_sc} (jitter={jitter_pct:.0%}, "
                 f"cooldown={cooldown_days}d)"
             )
-        else:
-            candidates = candidates.drop(columns=["_jittered"]).copy()
 
-        holdings        = _early_holdings if _early_holdings else self._broker.get_holdings()
+        holdings = _early_holdings if _early_holdings else self._broker.get_holdings()
         self._save_holdings_csv(holdings)
         portfolio_value = self._broker.get_portfolio_value()
         try:
@@ -1396,14 +1720,23 @@ class PortfolioManager:
             # columns are absent (stale block), classification degrades gracefully to
             # fundamentals-only, same as before enrichment existed.
             from data.market_structure import MARKET_STRUCTURE_DF_COLS
+
             _to_drop: list[str] = []
             for _i_idx, _crow in candidates.iterrows():
                 _sym_c = _crow["symbol"]
                 _signals_c: dict = {"symbol": _sym_c}
-                for _k in ("quality_score", "momentum_score", "value_score",
-                           "income_score", "value_metric", "yield_trap_flag",
-                           "sector", "industry", "buy_to_sell_ratio",
-                           *MARKET_STRUCTURE_DF_COLS):
+                for _k in (
+                    "quality_score",
+                    "momentum_score",
+                    "value_score",
+                    "income_score",
+                    "value_metric",
+                    "yield_trap_flag",
+                    "sector",
+                    "industry",
+                    "buy_to_sell_ratio",
+                    *MARKET_STRUCTURE_DF_COLS,
+                ):
                     _v = _crow.get(_k)
                     if _v is not None and not (isinstance(_v, float) and pd.isna(_v)):
                         _signals_c[_k] = _v
@@ -1421,14 +1754,16 @@ class PortfolioManager:
                     continue
                 # Hard score gate
                 _vm = float(_crow.get("value_metric") or 0.0)
-                if _policy_c.min_score_to_buy is not None and _vm < float(_policy_c.min_score_to_buy):
+                if _policy_c.min_score_to_buy is not None and _vm < float(
+                    _policy_c.min_score_to_buy
+                ):
                     _to_drop.append(_sym_c)
                     continue
                 # Score multiplier — applied in-place to value_metric so the existing
                 # ranking + budget-share logic naturally accounts for it.
                 if _policy_c.score_multiplier != 1.0:
-                    candidates.loc[candidates["symbol"] == _sym_c, "value_metric"] = (
-                        _vm * float(_policy_c.score_multiplier)
+                    candidates.loc[candidates["symbol"] == _sym_c, "value_metric"] = _vm * float(
+                        _policy_c.score_multiplier
                     )
             if _to_drop:
                 logger.info(
@@ -1497,7 +1832,8 @@ class PortfolioManager:
                 _cache = self._sentiment_run_cache = {}
             cached_results = {
                 item["symbol"]: _cache[("buy", item["symbol"])]
-                for item in stocks_data if ("buy", item["symbol"]) in _cache
+                for item in stocks_data
+                if ("buy", item["symbol"]) in _cache
             }
             to_query = [item for item in stocks_data if ("buy", item["symbol"]) not in _cache]
             if cached_results:
@@ -1513,8 +1849,11 @@ class PortfolioManager:
                         get_batch_sentiment_recommendations,
                         is_api_error_sentinel,
                     )
+
                     fresh_results = get_batch_sentiment_recommendations(
-                        to_query, action="buy", regime=regime,
+                        to_query,
+                        action="buy",
+                        regime=regime,
                     )
                 except Exception:
                     logger.error(
@@ -1529,8 +1868,7 @@ class PortfolioManager:
                 # API-error sentinel, treat it exactly like the exception path above
                 # (partial failures keep normal per-symbol gating).
                 if all(
-                    is_api_error_sentinel(fresh_results.get(item["symbol"]))
-                    for item in to_query
+                    is_api_error_sentinel(fresh_results.get(item["symbol"])) for item in to_query
                 ):
                     logger.error(
                         "Batch sentiment returned API-error sentinels for all candidates — "
@@ -1559,10 +1897,11 @@ class PortfolioManager:
         skipped: list[str] = []
         failed: list[str] = []
         whole_share_queue: list[tuple[str, float]] = []
+        _ws_log_ctx: dict[str, tuple] = {}
         allow_ws_fallback = RISK_LIMITS["allow_whole_share_fallback"]
-        total_value  = candidates["value_metric"].sum()
-        buys_made    = 0
-        _cand_rank   = 0
+        total_value = candidates["value_metric"].sum()
+        buys_made = 0
+        _cand_rank = 0
         stock_deployed = 0.0
         # Running deployed-to-archetype tally (for max_active_weight sleeve caps)
         _arch_deployed_this_pass: dict[str, float] = {}
@@ -1574,14 +1913,29 @@ class PortfolioManager:
                 logger.info(
                     f"Reached max_buys limit ({effective_max_buys}) for regime={regime} — stopping"
                 )
-                remaining_syms = [
-                    r["symbol"] for _, r in candidates.iterrows()
-                    if r["symbol"] not in purchased + skipped + failed
-                ]
-                for _sym in remaining_syms:
+                _done = set(purchased) | set(skipped) | set(failed)
+                _queued = {s for s, _ in whole_share_queue}
+                remaining_syms = []
+                for _rk, (_, _r) in enumerate(candidates.iterrows(), start=1):
+                    _sym = _r["symbol"]
+                    if _sym in _done or _sym in _queued:
+                        continue
+                    remaining_syms.append(_sym)
+                    # Each skipped name is logged with its OWN row and rank.
                     self._log_candidate(
-                        _sym, row, "SKIP", False, "max_buys_limit",
-                        None, True, "", 0.0, 0.0, regime, _cand_rank, agg_df,
+                        _sym,
+                        _r,
+                        "SKIP",
+                        False,
+                        "max_buys_limit",
+                        None,
+                        True,
+                        "",
+                        0.0,
+                        0.0,
+                        regime,
+                        _rk,
+                        agg_df,
                     )
                 skipped.extend(remaining_syms)
                 break
@@ -1596,18 +1950,34 @@ class PortfolioManager:
             if sentiment_results:
                 _sent: dict = sentiment_results.get(
                     symbol,
-                    {"action": "HOLD", "sentiment": "neutral", "confidence": 0.0, "reasoning": "No result"},
+                    {
+                        "action": "HOLD",
+                        "sentiment": "neutral",
+                        "confidence": 0.0,
+                        "reasoning": "No result",
+                    },
                 )
                 logger.info(
-                    f"{'='*60}\nBUY {symbol} | action={_sent.get('action')} "
+                    f"{'=' * 60}\nBUY {symbol} | action={_sent.get('action')} "
                     f"sentiment={_sent.get('sentiment')} {_sent['confidence']:.1f}% | "
-                    f"{_sent['reasoning']}\n{'='*60}"
+                    f"{_sent['reasoning']}\n{'=' * 60}"
                 )
                 if _sent.get("action") != "BUY" or _sent["confidence"] < CONFIDENCE_THRESHOLD:
                     logger.info(f"Skipping {symbol}")
                     self._log_candidate(
-                        symbol, row, "SKIP", False, "sentiment_gate",
-                        _sent_result, True, "", alloc, 0.0, regime, _cand_rank, agg_df,
+                        symbol,
+                        row,
+                        "SKIP",
+                        False,
+                        "sentiment_gate",
+                        _sent_result,
+                        True,
+                        "",
+                        alloc,
+                        0.0,
+                        regime,
+                        _cand_rank,
+                        agg_df,
                     )
                     skipped.append(symbol)
                     continue
@@ -1642,10 +2012,9 @@ class PortfolioManager:
                 row.get("strategy_bucket") == "contrarian_watchlist"
                 and CONTRARIAN_PENALTY_PARAMS["enabled"]
             ):
-                _ctr_cap = (
-                    (stock_amount / max(len(candidates), 1))
-                    * CONTRARIAN_PENALTY_PARAMS["max_position_multiplier"]
-                )
+                _ctr_cap = (stock_amount / max(len(candidates), 1)) * CONTRARIAN_PENALTY_PARAMS[
+                    "max_position_multiplier"
+                ]
                 alloc = min(alloc, _ctr_cap)
 
             # Per-archetype position cap (max_position_multiplier × max_single_position_pct)
@@ -1670,7 +2039,9 @@ class PortfolioManager:
                         for _sym2 in held_symbols:
                             _pol2 = _buy_arch_policies.get(_sym2)
                             if _pol2 is not None and _pol2.archetype == _label:
-                                _sleeve_val += safe_float(holdings.get(_sym2, {}).get("equity")) or 0.0
+                                _sleeve_val += (
+                                    safe_float(holdings.get(_sym2, {}).get("equity")) or 0.0
+                                )
                     _sleeve_cap_dollars = portfolio_value * float(_arch_pol.max_active_weight)
                     _running = _arch_deployed_this_pass.get(_label, 0.0)
                     _room_sleeve = max(0.0, _sleeve_cap_dollars - _sleeve_val - _running)
@@ -1678,12 +2049,21 @@ class PortfolioManager:
                         alloc = _room_sleeve
 
             if alloc < RISK_LIMITS["min_order_amount"]:
-                logger.info(
-                    f"Skipping {symbol}: archetype cap reduced alloc below min_order"
-                )
+                logger.info(f"Skipping {symbol}: archetype cap reduced alloc below min_order")
                 self._log_candidate(
-                    symbol, row, "SKIP", False, "archetype_cap",
-                    _sent_result, True, "", alloc, 0.0, regime, _cand_rank, agg_df,
+                    symbol,
+                    row,
+                    "SKIP",
+                    False,
+                    "archetype_cap",
+                    _sent_result,
+                    True,
+                    "",
+                    alloc,
+                    0.0,
+                    regime,
+                    _cand_rank,
+                    agg_df,
                 )
                 skipped.append(symbol)
                 continue
@@ -1696,8 +2076,10 @@ class PortfolioManager:
             _cluster_limit = 0.0
             _cluster_block_reason = ""
             from util import CONCENTRATION_LIMIT_PARAMS as _CLP
+
             if (
-                _CLP["enabled"] and not _CLP["warn_only"]
+                _CLP["enabled"]
+                and not _CLP["warn_only"]
                 and _CLP["apply_to"]["active_sleeve"]
                 and getattr(self, "_cluster_report", None) is not None
             ):
@@ -1705,12 +2087,16 @@ class PortfolioManager:
                     cluster_buy_decision,
                     current_cluster_weight,
                 )
+
                 _cluster_lookup = self._cluster_report.universe_cluster_lookup
                 _cluster_id_for_log = _cluster_lookup.get(symbol)
                 if _cluster_id_for_log is not None and active_sleeve_value > 0:
                     # Weight is measured against the active-sleeve target, not total PV.
                     _cluster_cw = current_cluster_weight(
-                        holdings, _cluster_lookup, active_sleeve_value, _cluster_id_for_log,
+                        holdings,
+                        _cluster_lookup,
+                        active_sleeve_value,
+                        _cluster_id_for_log,
                     )
                     _cluster_limit = float(_CLP["max_cluster_weight"])
                     _cluster_decision, _new_alloc, _cluster_block_reason = cluster_buy_decision(
@@ -1730,18 +2116,33 @@ class PortfolioManager:
                     _cluster_pw = _cluster_cw + (_new_alloc / active_sleeve_value)
                     if _cluster_decision == "blocked":
                         logger.info(
-                            "Skipping %s: %s", symbol, _cluster_block_reason,
+                            "Skipping %s: %s",
+                            symbol,
+                            _cluster_block_reason,
                         )
                         self._log_candidate(
-                            symbol, row, "SKIP", False, f"cluster_cap: {_cluster_block_reason}",
-                            _sent_result, True, "", alloc, 0.0, regime, _cand_rank, agg_df,
+                            symbol,
+                            row,
+                            "SKIP",
+                            False,
+                            f"cluster_cap: {_cluster_block_reason}",
+                            _sent_result,
+                            True,
+                            "",
+                            alloc,
+                            0.0,
+                            regime,
+                            _cand_rank,
+                            agg_df,
                         )
                         skipped.append(symbol)
                         continue
                     if _cluster_decision == "downsized":
                         logger.info(
                             "%s: cluster_cap downsized $%.2f → $%.2f",
-                            symbol, alloc, _new_alloc,
+                            symbol,
+                            alloc,
+                            _new_alloc,
                         )
                         alloc = _new_alloc
 
@@ -1753,9 +2154,11 @@ class PortfolioManager:
             # buckets the ETF sleeve under "Unknown", so capping it is meaningless
             # (the cluster cap + can_buy's max_sector_pct still apply to those names).
             if (
-                _CLP["enabled"] and not _CLP["warn_only"]
+                _CLP["enabled"]
+                and not _CLP["warn_only"]
                 and _CLP["apply_to"]["active_sleeve"]
-                and active_sleeve_value > 0 and alloc > 0
+                and active_sleeve_value > 0
+                and alloc > 0
             ):
                 _sec = self._candidate_sector(symbol, row, agg_df)
                 _max_sec_w = float(_CLP["max_sector_weight"])
@@ -1763,6 +2166,7 @@ class PortfolioManager:
                     # Same cap math as the cluster cap — reuse the tested pure function
                     # with the sector label as the "cluster" and the sector weight cap.
                     from portfolio.exposure.cluster_enforcement import cluster_buy_decision
+
                     _cur_sec_w = sector_exposure.get(_sec, 0.0) / active_sleeve_value
                     _sec_decision, _sec_alloc, _sec_reason = cluster_buy_decision(
                         symbol=symbol,
@@ -1777,37 +2181,73 @@ class PortfolioManager:
                     )
                     if _sec_decision == "blocked":
                         logger.info(
-                            "Skipping %s: sector_cap %r would exceed %.0f%% of active "
-                            "sleeve (%s)", symbol, _sec, _max_sec_w * 100, _sec_reason,
+                            "Skipping %s: sector_cap %r would exceed %.0f%% of active sleeve (%s)",
+                            symbol,
+                            _sec,
+                            _max_sec_w * 100,
+                            _sec_reason,
                         )
                         self._log_candidate(
-                            symbol, row, "SKIP", False, f"sector_cap: {_sec}",
-                            _sent_result, True, "", alloc, 0.0, regime, _cand_rank, agg_df,
+                            symbol,
+                            row,
+                            "SKIP",
+                            False,
+                            f"sector_cap: {_sec}",
+                            _sent_result,
+                            True,
+                            "",
+                            alloc,
+                            0.0,
+                            regime,
+                            _cand_rank,
+                            agg_df,
                         )
                         skipped.append(symbol)
                         continue
                     if _sec_decision == "downsized":
                         logger.info(
-                            "%s: sector_cap %r downsized $%.2f → $%.2f "
-                            "(≤ %.0f%% of active sleeve)",
-                            symbol, _sec, alloc, _sec_alloc, _max_sec_w * 100,
+                            "%s: sector_cap %r downsized $%.2f → $%.2f (≤ %.0f%% of active sleeve)",
+                            symbol,
+                            _sec,
+                            alloc,
+                            _sec_alloc,
+                            _max_sec_w * 100,
                         )
                         alloc = _sec_alloc
 
             n_remaining = len(candidates) - (_cand_rank - 1)
             _buy_dec = self._risk.can_buy(
-                symbol, alloc, holdings, agg_df, portfolio_value, cash, sector_exposure,
+                symbol,
+                alloc,
+                holdings,
+                agg_df,
+                portfolio_value,
+                cash,
+                sector_exposure,
                 n_remaining_candidates=n_remaining,
                 cash_buffer_pct=self._cash_buffer,
             )
             ok, reason, adj_alloc = (
-                _buy_dec.approved, _buy_dec.reason, _buy_dec.adjusted_allocation
+                _buy_dec.approved,
+                _buy_dec.reason,
+                _buy_dec.adjusted_allocation,
             )
             if not ok:
                 logger.info(f"Skipping {symbol}: {reason}")
                 self._log_candidate(
-                    symbol, row, "SKIP", False, reason,
-                    _sent_result, False, reason, alloc, 0.0, regime, _cand_rank, agg_df,
+                    symbol,
+                    row,
+                    "SKIP",
+                    False,
+                    reason,
+                    _sent_result,
+                    False,
+                    reason,
+                    alloc,
+                    0.0,
+                    regime,
+                    _cand_rank,
+                    agg_df,
                 )
                 skipped.append(symbol)
                 continue
@@ -1817,8 +2257,19 @@ class PortfolioManager:
                 if DIVIDEND_PARAMS.get("block_rebuy_on_wash_sale_risk"):
                     logger.warning(f"Blocking buy {symbol} — {wash_warning}")
                     self._log_candidate(
-                        symbol, row, "SKIP", False, f"wash_sale: {wash_warning}",
-                        _sent_result, True, wash_warning, alloc, 0.0, regime, _cand_rank, agg_df,
+                        symbol,
+                        row,
+                        "SKIP",
+                        False,
+                        f"wash_sale: {wash_warning}",
+                        _sent_result,
+                        True,
+                        wash_warning,
+                        alloc,
+                        0.0,
+                        regime,
+                        _cand_rank,
+                        agg_df,
                     )
                     skipped.append(symbol)
                     continue
@@ -1844,8 +2295,19 @@ class PortfolioManager:
                             symbol, adj_alloc, agg_df, sector_exposure
                         )
                         self._log_candidate(
-                            symbol, row, "BUY", True, "",
-                            _sent_result, True, "", alloc, adj_alloc, regime, _cand_rank, agg_df,
+                            symbol,
+                            row,
+                            "BUY",
+                            True,
+                            "",
+                            _sent_result,
+                            True,
+                            "",
+                            alloc,
+                            adj_alloc,
+                            regime,
+                            _cand_rank,
+                            agg_df,
                         )
                         time.sleep(0.5)
                     elif allow_ws_fallback:
@@ -1853,26 +2315,56 @@ class PortfolioManager:
                             f"{symbol}: fractional failed ({detail}) — queued for whole-share fallback"
                         )
                         whole_share_queue.append((symbol, adj_alloc))
+                        _ws_log_ctx[symbol] = (row, _sent_result, alloc, regime, _cand_rank)
                     else:
                         logger.warning(f"{symbol}: fractional failed ({detail}) — skipping")
                         self._log_candidate(
-                            symbol, row, "SKIP", False, f"fractional_failed: {detail}",
-                            _sent_result, True, detail, alloc, 0.0, regime, _cand_rank, agg_df,
+                            symbol,
+                            row,
+                            "SKIP",
+                            False,
+                            f"fractional_failed: {detail}",
+                            _sent_result,
+                            True,
+                            detail,
+                            alloc,
+                            0.0,
+                            regime,
+                            _cand_rank,
+                            agg_df,
                         )
                         failed.append(symbol)
             except Exception as e:
                 logger.error(f"Order failed for {symbol}: {e}")
                 self._log_candidate(
-                    symbol, row, "SKIP", False, f"order_exception: {e}",
-                    _sent_result, True, str(e), alloc, 0.0, regime, _cand_rank, agg_df,
+                    symbol,
+                    row,
+                    "SKIP",
+                    False,
+                    f"order_exception: {e}",
+                    _sent_result,
+                    True,
+                    str(e),
+                    alloc,
+                    0.0,
+                    regime,
+                    _cand_rank,
+                    agg_df,
                 )
                 failed.append(symbol)
 
         if whole_share_queue:
             ws_purchased_before = len(purchased)
             self._process_whole_share_queue(
-                whole_share_queue, agg_df, sector_exposure, purchased, failed, skipped,
-                holdings, portfolio_value,
+                whole_share_queue,
+                agg_df,
+                sector_exposure,
+                purchased,
+                failed,
+                skipped,
+                holdings,
+                portfolio_value,
+                log_ctx=_ws_log_ctx,
             )
             for sym in purchased[ws_purchased_before:]:
                 ws_alloc = next((a for s, a in whole_share_queue if s == sym), 0.0)
@@ -1889,7 +2381,10 @@ class PortfolioManager:
     # ------------------------------------------------------------------
 
     def _etf_weighted_split(
-        self, budget: float, regime: str, universe: list[str] | None = None,
+        self,
+        budget: float,
+        regime: str,
+        universe: list[str] | None = None,
     ) -> dict[str, float]:
         """Split a positive dollar `budget` across the ETF sleeve by target weights.
 
@@ -1898,6 +2393,7 @@ class PortfolioManager:
         dropped (mirrors the old all-or-nothing skip when every equal slice was sub-min).
         """
         from portfolio.etf_allocation import etf_target_weights, split_budget
+
         universe = list(universe) if universe is not None else list(ETFS)
         weights = etf_target_weights(regime, universe)
         raw = split_budget(weights, budget)
@@ -1921,8 +2417,7 @@ class PortfolioManager:
                 return remaining_cash * effective_index_pct
 
             current_etf_equity = sum(
-                safe_float(holdings.get(etf, {}).get("equity")) or 0.0
-                for etf in ETFS
+                safe_float(holdings.get(etf, {}).get("equity")) or 0.0 for etf in ETFS
             )
             target_etf = portfolio_equity * effective_index_pct
             deficit = max(0.0, target_etf - current_etf_equity)
@@ -1955,18 +2450,20 @@ class PortfolioManager:
         # that active-sleeve cash into ETFs (it would silently violate index_pct).
         self._sentiment_failed = False
         self._sentiment_run_cache = {}
+        self._weak_prev_run = None
+        self._etf_unfilled_this_run = 0.0
 
         # Snapshot portfolio state at run start for diagnostics.
         try:
-            _start_pv    = self._broker.get_portfolio_value()
-            _start_cash  = self._broker.get_cash()
-            _start_etf   = sum(
+            _start_pv = self._broker.get_portfolio_value()
+            _start_cash = self._broker.get_cash()
+            _start_etf = sum(
                 safe_float(self._broker.get_holdings().get(etf, {}).get("equity")) or 0.0
                 for etf in ETFS
             )
             _start_active = _start_pv - _start_cash - _start_etf
             logger.info(
-                f"\n{'='*60}\n"
+                f"\n{'=' * 60}\n"
                 f"PORTFOLIO SNAPSHOT (run start)\n"
                 f"  Portfolio equity : ${_start_pv:,.2f}\n"
                 f"  Cash             : ${_start_cash:,.2f}\n"
@@ -1977,7 +2474,7 @@ class PortfolioManager:
                 f"({_start_active / max(_start_pv, 1):.1%} actual vs "
                 f"{1 - effective_index_pct:.0%} target)\n"
                 f"  Regime           : {regime}\n"
-                f"{'='*60}"
+                f"{'=' * 60}"
             )
         except Exception:
             _start_pv = 0.0
@@ -1986,8 +2483,10 @@ class PortfolioManager:
         self._cluster_report = None  # populated below; consumed by buy_cycle
         try:
             from util import CONCENTRATION_LIMIT_PARAMS as _clp
+
             if _clp["enabled"]:
                 from portfolio.exposure.cluster_concentration import run_concentration_check
+
                 _agg_for_conc = read_data_as_pd("agg_data")
                 _hold_for_conc = read_data_as_pd("holdings")
                 _conc = run_concentration_check(
@@ -2012,10 +2511,10 @@ class PortfolioManager:
 
         for iteration in range(1, MAX_ITERATIONS + 1):
             logger.info(
-                f"\n{'='*60}\n"
+                f"\n{'=' * 60}\n"
                 f"ITERATION {iteration}/{MAX_ITERATIONS} | "
                 f"skipped so far: {len(permanently_skipped)}\n"
-                f"{'='*60}"
+                f"{'=' * 60}"
             )
 
             if permanently_skipped:
@@ -2029,16 +2528,31 @@ class PortfolioManager:
 
             self._broker.clear_orders_cache()
 
+            _cash_before_sells = 0.0
+            if iteration == 1:
+                try:
+                    _cash_before_sells = float(self._broker.get_cash())
+                except Exception:
+                    _cash_before_sells = 0.0
+
             try:
                 logger.info("=== SELL PHASE ===")
+                _progress_stage(f"Sell phase · pass {iteration}", "stops, trails, thesis exits")
                 sold, trimmed = self.sell_cycle()
                 if sold or trimmed:
                     made_sells = True
+                    _progress_bump("Sells", len(sold) + len(trimmed))
             except Exception as e:
                 logger.error(f"Sell phase error (iter {iteration}): {e}")
                 sold, trimmed = [], []
 
             cash = self._broker.get_cash()
+            _progress_metric("Cash", f"${float(cash):,.2f}")
+            # Cash the first sell phase added, net of anything harvest routing
+            # already sent to ETFs. Later iterations treat all cash as stock budget.
+            _exit_proceeds = (
+                max(0.0, float(cash) - _cash_before_sells) if (iteration == 1 and sold) else 0.0
+            )
             if cash < RISK_LIMITS["min_order_amount"]:
                 logger.info(
                     f"Cash ${cash:.2f} below min order "
@@ -2051,14 +2565,21 @@ class PortfolioManager:
 
             try:
                 logger.info("=== BUY PHASE ===")
+                _progress_stage(f"Buy phase · pass {iteration}", f"${float(cash):,.2f} cash")
                 purchased, skipped, failed = self.buy_cycle(
                     df,
                     is_first_iteration=(iteration == 1),
                     regime=regime,
                     effective_index_pct=effective_index_pct,
+                    exit_proceeds=_exit_proceeds,
                 )
                 if purchased:
                     made_buys = True
+                    _progress_bump("Buys", len(purchased))
+                    # One buy per name per run. The underweight cooldown exemption
+                    # otherwise lets the next iteration re-buy a name bought minutes
+                    # ago (BTG x3 on 2026-12-17).
+                    permanently_skipped.update(purchased)
                 permanently_skipped.update(skipped)
                 permanently_skipped.update(failed)
             except Exception as e:
@@ -2121,28 +2642,28 @@ class PortfolioManager:
 
         # Run-end summary.
         try:
-            _end_pv   = self._broker.get_portfolio_value()
+            _end_pv = self._broker.get_portfolio_value()
             _end_cash = self._broker.get_cash()
-            _end_etf  = sum(
+            _end_etf = sum(
                 safe_float(self._broker.get_holdings().get(etf, {}).get("equity")) or 0.0
                 for etf in ETFS
             )
             _end_active = _end_pv - _end_cash - _end_etf
             logger.info(
-                f"\n{'='*60}\n"
+                f"\n{'=' * 60}\n"
                 f"STRATEGY COMPLETE\n"
                 f"  Portfolio equity : ${_end_pv:,.2f}\n"
                 f"  Cash remaining   : ${_end_cash:,.2f}\n"
                 f"  ETF sleeve       : ${_end_etf:,.2f}  ({_end_etf / max(_end_pv, 1):.1%})\n"
                 f"  Active sleeve    : ${_end_active:,.2f}  ({_end_active / max(_end_pv, 1):.1%})\n"
                 f"  Total skipped    : {len(permanently_skipped)}\n"
-                f"{'='*60}"
+                f"{'=' * 60}"
             )
         except Exception:
             logger.info(
-                f"\n{'='*60}\n"
+                f"\n{'=' * 60}\n"
                 f"STRATEGY COMPLETE\n"
                 f"  Final cash: ${self._broker.get_cash():,.2f}\n"
                 f"  Total skipped: {len(permanently_skipped)}\n"
-                f"{'='*60}"
+                f"{'=' * 60}"
             )

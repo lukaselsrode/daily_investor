@@ -19,6 +19,7 @@ Public API
 validate_exit_thresholds(...)  → list[str]   (warnings, empty = valid)
 warn_if_invalid(...)           → None        (logs/warns; call at config load time)
 """
+
 from __future__ import annotations
 
 import logging

@@ -28,6 +28,11 @@ dependencies = [
 
     # Config / env
     "pyyaml>=6.0",
+    # Terminal progress bars / compact console logs (core.progress; plain-text
+    # fallback when stdout is not a terminal)
+    "rich>=13.0",
+    # Full-screen run dashboard for `run` / `fetch-data` (cli/run_dashboard.py)
+    "textual>=8.0",
     "python-dotenv>=1.0",
 
     # Auth
@@ -41,13 +46,6 @@ dependencies = [
     "langchain-anthropic>=1.0",
     "langchain-core>=1.0",
     "langgraph>=1.0",
-
-    # 0DTE fast lane — direct MCP broker client (streamable HTTP + Bearer token)
-    "mcp>=1.28",
-    "httpx-sse>=0.4",
-    "pydantic-settings>=2.5",
-    "pyjwt[crypto]>=2.8",
-    "sse-starlette>=2.1",
 
     # Typing backport
     "typing_extensions>=4.0",
@@ -94,9 +92,6 @@ where = ["src"]
 # Primary test suite. Legacy: python3 -m pytest src/tests.py
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-markers = [
-    "halt_posture: test pins the LIVE operator-halt config; exempt from the pre-halt budget fixture",
-]
 
 # ---------------------------------------------------------------------------
 # Ruff — linting and formatting

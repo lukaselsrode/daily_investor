@@ -20,6 +20,7 @@ The pure helpers (expand_bucket_weights, validate_allocation, rebalance_plan,
 split_budget) are consumed directly by the tuner, which feeds bucket weights from the
 optimization vector rather than from config.
 """
+
 from __future__ import annotations
 
 import logging
@@ -36,11 +37,11 @@ BOND_CASHLIKE_BUCKETS = ("cashlike_bonds", "intermediate_bonds", "long_bonds")
 
 # bucket name -> constraint key for the simple single-bucket MAX caps.
 _BUCKET_MAX_CAP: dict[str, str] = {
-    "growth":           "max_growth_weight",
-    "semis":            "max_semis_weight",
-    "real_estate":      "max_real_estate_weight",
-    "small_cap":        "max_small_cap_weight",
-    "international":     "max_international_weight",
+    "growth": "max_growth_weight",
+    "semis": "max_semis_weight",
+    "real_estate": "max_real_estate_weight",
+    "small_cap": "max_small_cap_weight",
+    "international": "max_international_weight",
     "gold_commodities": "max_gold_commodity_weight",
 }
 
@@ -62,6 +63,7 @@ def _log_once(log_fn, key: str, msg: str, *args) -> None:
 # ---------------------------------------------------------------------------
 # Pure weight helpers
 # ---------------------------------------------------------------------------
+
 
 def equal_weights(universe: list[str]) -> dict[str, float]:
     """Equal weight over the universe. This is the historical (and fallback) behavior."""
@@ -186,6 +188,7 @@ def validate_allocation(
 # Config-driven target weights (the single source of truth)
 # ---------------------------------------------------------------------------
 
+
 def repair_allocation(
     weights: dict[str, float],
     buckets: dict[str, list[str]],
@@ -213,7 +216,7 @@ def repair_allocation(
         return None
     core_etfs = [e for e in (buckets.get("core_market") or []) if e in set(universe)]
     if not core_etfs:
-        return None   # no sink to absorb the excess
+        return None  # no sink to absorb the excess
 
     etf_bucket = _etf_to_bucket(buckets)
     w = normalize({e: max(0.0, float(x)) for e, x in weights.items()})
@@ -240,7 +243,7 @@ def repair_allocation(
                 excess[b] = max(excess.get(b, 0.0), over * share)
 
         if not excess:
-            return None   # violations we cannot fix by capping (e.g. core below its floor)
+            return None  # violations we cannot fix by capping (e.g. core below its floor)
 
         freed = 0.0
         for bucket, over in excess.items():
@@ -300,7 +303,8 @@ def etf_target_weights(
         if not weights:
             logger.warning(
                 "etf_allocation regime_weights for regime=%r expanded to nothing in universe — "
-                "using equal weight", regime
+                "using equal weight",
+                regime,
             )
             return equal_weights(universe)
     else:
@@ -330,7 +334,9 @@ def etf_target_weights(
                 "etf_allocation %s regime=%s invalid over the available universe (%s) — "
                 "REPAIRED into the constraint set (capped offenders, excess to core_market). "
                 "Intent preserved; this is not the incumbent.",
-                mode, regime, "; ".join(violations),
+                mode,
+                regime,
+                "; ".join(violations),
             )
             return repaired
         _log_once(
@@ -339,7 +345,10 @@ def etf_target_weights(
             "etf_allocation %s regime=%s invalid (%s) and NOT repairable over universe %s "
             "— falling back to equal weight. Any gate scoring this allocation is scoring "
             "the INCUMBENT, not the candidate.",
-            mode, regime, "; ".join(violations), sorted(universe),
+            mode,
+            regime,
+            "; ".join(violations),
+            sorted(universe),
         )
         return equal_weights(universe)
 
@@ -347,7 +356,8 @@ def etf_target_weights(
         logger.error,
         f"fallback:{mode}:{regime}:{','.join(sorted(universe))}",
         "etf_allocation %s allocation invalid (%s) — falling back to equal weight",
-        mode, "; ".join(violations),
+        mode,
+        "; ".join(violations),
     )
     return equal_weights(universe)
 
@@ -355,6 +365,7 @@ def etf_target_weights(
 # ---------------------------------------------------------------------------
 # Execution helpers (shared by live + backtest)
 # ---------------------------------------------------------------------------
+
 
 def split_budget(target_weights: dict[str, float], budget: float) -> dict[str, float]:
     """Distribute a positive dollar `budget` across ETFs by target weights. Used for

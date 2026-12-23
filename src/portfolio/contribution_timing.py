@@ -37,11 +37,11 @@ logger = logging.getLogger(__name__)
 # deliberately NOT config knobs — the tunable surface is the component WEIGHTS
 # and the multiplier mapping; adding per-component scales would over-knob the
 # overlay (12 ways to overfit instead of 8).
-_SCALE_RET_1W   = 0.06   # ±3% week spans the [1, 0] range around 0.5
-_SCALE_RET_1M   = 0.12   # ±6% month
-_SCALE_DD_20    = 0.06   # 6% below the 20d high → full score
-_SCALE_DD_60    = 0.12   # 12% below the 60d high → full score
-_SCALE_MA50_GAP = 0.08   # ±4% around the 50DMA
+_SCALE_RET_1W = 0.06  # ±3% week spans the [1, 0] range around 0.5
+_SCALE_RET_1M = 0.12  # ±6% month
+_SCALE_DD_20 = 0.06  # 6% below the 20d high → full score
+_SCALE_DD_60 = 0.12  # 12% below the 60d high → full score
+_SCALE_MA50_GAP = 0.08  # ±4% around the 50DMA
 _SCALE_MA200_GAP = 0.16  # ±8% around the 200DMA
 
 # Minimum prior closes before the signal is trusted at all. Below this the
@@ -52,13 +52,14 @@ _MIN_HISTORY_DAYS = 60
 @dataclass
 class ContributionDecision:
     """One week's contribution decision with full diagnostics."""
+
     base_amount: float
     adjusted_amount: float
     multiplier: float
     dip_score: float
-    budget_window_contributed: float   # including this week's adjusted amount
-    remaining_budget: float            # window headroom left AFTER this week
-    carry_forward: float               # unused budget banked AFTER this week
+    budget_window_contributed: float  # including this week's adjusted amount
+    remaining_budget: float  # window headroom left AFTER this week
+    carry_forward: float  # unused budget banked AFTER this week
     reason_codes: list[str] = field(default_factory=list)
     components: dict[str, float] = field(default_factory=dict)
     day: int | None = None
@@ -67,6 +68,7 @@ class ContributionDecision:
 @dataclass
 class ContributionState:
     """Rolling state carried between weekly decisions (in-sim or persisted live)."""
+
     window_amounts: deque = field(default_factory=deque)  # last N weekly adjusted amounts
     carry_forward: float = 0.0
     prev_multiplier: float | None = None
@@ -105,12 +107,12 @@ def compute_dip_score(
         return float("nan"), {}, ["insufficient_history"]
 
     w_cfg = dip_cfg.get("weights", {}) or {}
-    lb_1w   = int(dip_cfg.get("lookback_1w_days", 5))
-    lb_1m   = int(dip_cfg.get("lookback_1m_days", 21))
-    hi_s    = int(dip_cfg.get("high_lookback_short", 20))
-    hi_m    = int(dip_cfg.get("high_lookback_medium", 60))
-    ma_s    = int(dip_cfg.get("ma_short", 50))
-    ma_l    = int(dip_cfg.get("ma_long", 200))
+    lb_1w = int(dip_cfg.get("lookback_1w_days", 5))
+    lb_1m = int(dip_cfg.get("lookback_1m_days", 21))
+    hi_s = int(dip_cfg.get("high_lookback_short", 20))
+    hi_m = int(dip_cfg.get("high_lookback_medium", 60))
+    ma_s = int(dip_cfg.get("ma_short", 50))
+    ma_l = int(dip_cfg.get("ma_long", 200))
 
     last = px[-1]
     comp: dict[str, float] = {}
@@ -161,10 +163,10 @@ def contribution_multiplier(
 ) -> float:
     """base + sensitivity * (dip - neutral), EMA-smoothed against last week, clamped."""
     neutral = float(mult_cfg.get("neutral_dip_score", 0.35))
-    sens    = float(mult_cfg.get("dip_sensitivity", 1.25))
-    lo      = float(mult_cfg.get("min_multiplier", 0.50))
-    hi      = float(mult_cfg.get("max_multiplier", 2.00))
-    alpha   = float(mult_cfg.get("smoothing_alpha", 0.50))
+    sens = float(mult_cfg.get("dip_sensitivity", 1.25))
+    lo = float(mult_cfg.get("min_multiplier", 0.50))
+    hi = float(mult_cfg.get("max_multiplier", 2.00))
+    alpha = float(mult_cfg.get("smoothing_alpha", 0.50))
 
     raw = 1.0 + sens * (dip_score - neutral)
     if prev_multiplier is not None and 0.0 < alpha < 1.0:
@@ -183,12 +185,12 @@ def _apply_budget_and_bounds(
     codes and updating ``state.carry_forward`` in place: weekly min/max bounds →
     carry/borrow rules for above-base spending → rolling window cap →
     carry-forward bookkeeping. Returns the final adjusted amount."""
-    target  = float(cfg.get("target_monthly_contribution", 1600.0))
-    wk_min  = float(cfg.get("min_weekly_contribution", 100.0))
-    wk_max  = float(cfg.get("max_weekly_contribution", 800.0))
+    target = float(cfg.get("target_monthly_contribution", 1600.0))
+    wk_min = float(cfg.get("min_weekly_contribution", 100.0))
+    wk_max = float(cfg.get("max_weekly_contribution", 800.0))
     preserve = bool(cfg.get("preserve_monthly_budget", True))
     accelerate = bool(cfg.get("allow_budget_acceleration", False))
-    tol     = float(cfg.get("monthly_budget_tolerance_pct", 0.15))
+    tol = float(cfg.get("monthly_budget_tolerance_pct", 0.15))
     carry_ok = bool(cfg.get("carry_forward_unused_budget", True))
     borrow_ok = bool(cfg.get("borrow_from_future_weeks", True))
 
@@ -245,7 +247,7 @@ def decide_contribution(
     caller can run it week after week. ``bench_history`` must contain only
     closes available BEFORE the contribution is deployed.
     """
-    base   = float(cfg.get("base_weekly_contribution", 400.0))
+    base = float(cfg.get("base_weekly_contribution", 400.0))
     target = float(cfg.get("target_monthly_contribution", 1600.0))
     window = int(cfg.get("budget_window_weeks", 4))
 
@@ -313,9 +315,7 @@ def build_contribution_schedule(
     and tuner calls are unchanged.
     """
     amounts = np.zeros(n_days)
-    contrib_days = [
-        d for d in range(n_days) if d > 0 and d % rebalance_frequency_days == 0
-    ]
+    contrib_days = [d for d in range(n_days) if d > 0 and d % rebalance_frequency_days == 0]
     if not cfg or not cfg.get("enabled", False):
         for d in contrib_days:
             amounts[d] = flat_weekly_contribution
@@ -342,6 +342,7 @@ def build_contribution_schedule(
 # ---------------------------------------------------------------------------
 # Live path — persisted weekly state + display panel
 # ---------------------------------------------------------------------------
+
 
 def load_live_state(csv_path: str, cfg: dict) -> ContributionState:
     """Rebuild ContributionState from the persisted weekly log (date, amount,
@@ -395,19 +396,30 @@ def record_live_decision(csv_path: str, decision: ContributionDecision) -> bool:
         logger.warning("Could not read contribution log %s: %s", csv_path, exc)
         existing = None
 
-    row = pd.DataFrame([{
-        "date": now.strftime("%Y-%m-%d"),
-        "amount": decision.adjusted_amount,
-        "base": decision.base_amount,
-        "multiplier": round(decision.multiplier, 4),
-        "dip_score": round(decision.dip_score, 4) if np.isfinite(decision.dip_score) else "",
-        "carry_forward": round(decision.carry_forward, 2),
-        "reason_codes": "|".join(decision.reason_codes),
-    }])
+    row = pd.DataFrame(
+        [
+            {
+                "date": now.strftime("%Y-%m-%d"),
+                "amount": decision.adjusted_amount,
+                "base": decision.base_amount,
+                "multiplier": round(decision.multiplier, 4),
+                "dip_score": round(decision.dip_score, 4)
+                if np.isfinite(decision.dip_score)
+                else "",
+                "carry_forward": round(decision.carry_forward, 2),
+                "reason_codes": "|".join(decision.reason_codes),
+            }
+        ]
+    )
     try:
         import os
-        row.to_csv(csv_path, mode="a" if os.path.exists(csv_path) else "w",
-                   header=not os.path.exists(csv_path), index=False)
+
+        row.to_csv(
+            csv_path,
+            mode="a" if os.path.exists(csv_path) else "w",
+            header=not os.path.exists(csv_path),
+            index=False,
+        )
         return True
     except Exception as exc:
         logger.warning("Could not record contribution decision: %s", exc)
@@ -420,8 +432,10 @@ def format_live_panel(decision: ContributionDecision, cfg: dict) -> str:
     used = decision.budget_window_contributed
     dip_txt = f"{decision.dip_score:.2f}" if np.isfinite(decision.dip_score) else "n/a"
     stance = (
-        "ABOVE normal — buying the dip" if decision.adjusted_amount > decision.base_amount + 0.01
-        else "BELOW normal — market extended" if decision.adjusted_amount < decision.base_amount - 0.01
+        "ABOVE normal — buying the dip"
+        if decision.adjusted_amount > decision.base_amount + 0.01
+        else "BELOW normal — market extended"
+        if decision.adjusted_amount < decision.base_amount - 0.01
         else "AT normal"
     )
     lines = [

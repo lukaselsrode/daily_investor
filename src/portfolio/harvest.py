@@ -24,7 +24,10 @@ class HarvestManager:
         self._cfg = config
 
     def route_proceeds(
-        self, amount: float, broker: BrokerAdapter, regime: str = "bullish",
+        self,
+        amount: float,
+        broker: BrokerAdapter,
+        regime: str = "bullish",
     ) -> None:
         """Reinvest take-profit proceeds into harvest ETFs.
 
@@ -38,8 +41,8 @@ class HarvestManager:
         harvest_etfs = HARVEST_PARAMS["harvest_etfs"]
         if not harvest_etfs:
             return
-        to_etfs_pct   = float(HARVEST_PARAMS.get("harvest_to_etfs_pct", 1.0))
-        etf_amount    = amount * to_etfs_pct
+        to_etfs_pct = float(HARVEST_PARAMS.get("harvest_to_etfs_pct", 1.0))
+        etf_amount = amount * to_etfs_pct
         active_reserve = amount - etf_amount
         min_order = RISK_LIMITS["min_order_amount"]
         weights = etf_target_weights(regime, list(harvest_etfs))

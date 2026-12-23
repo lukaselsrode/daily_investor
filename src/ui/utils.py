@@ -4,16 +4,15 @@ ui/utils.py — Shared path constants and helpers for all UI components.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 import pandas as pd
 import yaml
 
-_UI_DIR  = Path(__file__).resolve().parent
+_UI_DIR = Path(__file__).resolve().parent
 _SRC_DIR = _UI_DIR.parent
-ROOT     = _SRC_DIR.parent
+ROOT = _SRC_DIR.parent
 DATA_DIR = ROOT / "data"
 CFG_PATH = ROOT / "cfg" / "config.yaml"
 LOG_PATH = ROOT / "investment_bot.log"
@@ -21,18 +20,11 @@ LOG_PATH = ROOT / "investment_bot.log"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-# 0DTE storage lives under the app data tree (data/odte/); secrets stay in ~/0dte/. Imported after
-# the sys.path insert above so `core` resolves regardless of launch context.
-from core.paths import ODTE_DATA_DIR, ODTE_REPORT_DIR, ODTE_SCRAPE_DIR
-
-ODTE_DATA_DIR   = Path(ODTE_DATA_DIR)
-ODTE_REPORT_DIR = Path(ODTE_REPORT_DIR)
-ODTE_SCRAPE_DIR = Path(ODTE_SCRAPE_DIR)
-
 
 # ---------------------------------------------------------------------------
 # Data loading helpers
 # ---------------------------------------------------------------------------
+
 
 def latest_csv_path(prefix: str) -> Path | None:
     files = sorted(DATA_DIR.glob(f"{prefix}_*.csv"))
@@ -57,58 +49,6 @@ def list_csv_files() -> dict[str, Path]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# 0DTE store loaders (read-only; all fail-soft, never raise into the UI)
-# ---------------------------------------------------------------------------
-
-def load_odte_json(name: str) -> dict | None:
-    """Read a JSON file from data/odte/ (e.g. 'active_trade.json'). None if absent/invalid."""
-    p = ODTE_DATA_DIR / name
-    if not p.exists():
-        return None
-    try:
-        data = json.loads(p.read_text())
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-
-
-def load_odte_jsonl(name: str = "decision_journal.jsonl") -> list[dict]:
-    """Read a JSONL file from data/odte/ into a list of dicts. Skips malformed lines; [] if absent."""
-    p = ODTE_DATA_DIR / name
-    if not p.exists():
-        return []
-    out: list[dict] = []
-    try:
-        for line in p.read_text().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if isinstance(obj, dict):
-                out.append(obj)
-    except Exception:
-        return out
-    return out
-
-
-def list_scrape_snapshots(kind: str) -> list[Path]:
-    """Return timestamped scrape-text snapshots for 'reddit' or 'x', oldest→newest.
-
-    Excludes the stable '{kind}_text.txt' latest pointer (only the dated snapshots).
-    """
-    return sorted(ODTE_SCRAPE_DIR.glob(f"{kind}_text_*.txt"))
-
-
-def latest_scrape_snapshot(kind: str) -> Path | None:
-    """Most recent timestamped scrape snapshot for 'reddit' or 'x' (None if none exist)."""
-    snaps = list_scrape_snapshots(kind)
-    return snaps[-1] if snaps else None
-
-
 def load_config_raw() -> dict:
     if not CFG_PATH.exists():
         return {}
@@ -126,6 +66,7 @@ def render_overlay_banner(cfg: dict | None = None) -> None:
     before running — it silently changes downturn behavior. No-op when disabled.
     """
     import streamlit as st
+
     if cfg is None:
         cfg = load_config_raw()
     ro = (cfg.get("regime", {}) or {}).get("defensive", {}) or {}
@@ -166,6 +107,7 @@ def ui_config() -> dict:
 # Display helpers
 # ---------------------------------------------------------------------------
 
+
 def data_date(prefix: str) -> str:
     p = latest_csv_path(prefix)
     return p.stem.split("_", maxsplit=1)[1] if p else "—"
@@ -197,22 +139,23 @@ BACKTEST_MODES = [
 ]
 
 LOOKAHEAD_LABELS = {
-    "liquid_universe_full":   "MEDIUM — full liquid universe (liquid_all, deterministic). Fundamental scores used.",
-    "walk_forward_price_only_test":  "LOW — full liquid universe, price-only momentum. No fundamental scores (active sleeve gets 0 trades).",
-    "current_universe_stress_test":  "HIGH — full universe ranked by current score, forward-looking selection bias. Not predictive.",
+    "liquid_universe_full": "MEDIUM — full liquid universe (liquid_all, deterministic). Fundamental scores used.",
+    "walk_forward_price_only_test": "LOW — full liquid universe, price-only momentum. No fundamental scores (active sleeve gets 0 trades).",
+    "current_universe_stress_test": "HIGH — full universe ranked by current score, forward-looking selection bias. Not predictive.",
 }
 
 # (level_str, emoji) pairs — used where compact display is needed
 LOOKAHEAD_LEVELS = {
-    "liquid_universe_full":  ("MEDIUM", "🟡"),
-    "walk_forward_price_only_test": ("LOW",    "🟢"),
-    "current_universe_stress_test": ("HIGH",   "🔴"),
+    "liquid_universe_full": ("MEDIUM", "🟡"),
+    "walk_forward_price_only_test": ("LOW", "🟢"),
+    "current_universe_stress_test": ("HIGH", "🔴"),
 }
 
 
 def fmt_bin_index(counts: pd.Series) -> pd.Series:
     """Replace pd.IntervalIndex labels with 'left–right' strings for st.bar_chart."""
     import pandas as pd
+
     if isinstance(counts.index, pd.IntervalIndex):
         mag = max(abs(counts.index.left.max()), abs(counts.index.right.max()))
         dec = 0 if mag >= 100 else (1 if mag >= 10 else 2)

@@ -49,8 +49,12 @@ class ScoreWeightsConfig:
     momentum: float = 0.34
 
     def as_dict(self) -> dict[str, float]:
-        return {"value": self.value, "quality": self.quality,
-                "income": self.income, "momentum": self.momentum}
+        return {
+            "value": self.value,
+            "quality": self.quality,
+            "income": self.income,
+            "momentum": self.momentum,
+        }
 
     @property
     def is_valid(self) -> bool:
@@ -68,6 +72,7 @@ class ValuationGuardrailsConfig:
 @dataclass(frozen=True)
 class QualityChecklistConfig:
     """Legacy quality-checklist weights, used as small-peer-group fallback."""
+
     income_score_cap: float = 1.5
     yield_trap_threshold: float = 0.10
     distress_pe_max: float = 5.0
@@ -109,6 +114,7 @@ class MomentumInputsPenaltiesConfig:
 @dataclass(frozen=True)
 class MomentumInputsConfig:
     """Cross-sectional momentum input weights + penalties consumed by peer scoring."""
+
     weights: MomentumInputsWeightsConfig = field(default_factory=MomentumInputsWeightsConfig)
     penalties: MomentumInputsPenaltiesConfig = field(default_factory=MomentumInputsPenaltiesConfig)
     clamp_low: float = -1.0
@@ -119,6 +125,7 @@ class MomentumInputsConfig:
 @dataclass(frozen=True)
 class MomentumWarmupConfig:
     """Bin-based momentum scoring used during the simulator's ~63-day warm-up window."""
+
     position_bin_boundaries: tuple[float, ...] = (0.15, 0.35, 0.75, 0.95)
     position_bin_scores: tuple[float, ...] = (-0.35, -0.10, 0.55, 0.85, 0.45)
     return_1m_low_position_cutoff: float = 0.40
@@ -148,13 +155,19 @@ class PeerStandardizationConfig:
 
     def __post_init__(self) -> None:
         if self.method not in {"percentile", "robust_z"}:
-            raise ValueError(f"peer_standardization.method must be 'percentile' or 'robust_z' (got {self.method!r})")
+            raise ValueError(
+                f"peer_standardization.method must be 'percentile' or 'robust_z' (got {self.method!r})"
+            )
         if self.group_by not in {"industry", "sector", "market"}:
             raise ValueError(f"peer_standardization.group_by invalid: {self.group_by!r}")
         if self.min_group_size < 2:
-            raise ValueError(f"peer_standardization.min_group_size must be >= 2 (got {self.min_group_size})")
+            raise ValueError(
+                f"peer_standardization.min_group_size must be >= 2 (got {self.min_group_size})"
+            )
         if not (0.0 <= self.winsorize_pct <= 0.25):
-            raise ValueError(f"peer_standardization.winsorize_pct out of [0, 0.25] (got {self.winsorize_pct})")
+            raise ValueError(
+                f"peer_standardization.winsorize_pct out of [0, 0.25] (got {self.winsorize_pct})"
+            )
         if self.clamp_low >= self.clamp_high:
             raise ValueError(
                 f"peer_standardization.clamp_low must be < clamp_high (got {self.clamp_low}, {self.clamp_high})"
@@ -178,6 +191,7 @@ class FactorDistressConfig:
 @dataclass(frozen=True)
 class FactorConfig:
     """Per-factor knobs. Not every field applies to every factor — extras are ignored."""
+
     enabled: bool = True
     peer_relative: bool = True
     pe_weight: float = 0.70
@@ -190,7 +204,9 @@ class FactorConfig:
 
 @dataclass(frozen=True)
 class ScoringFactorsConfig:
-    value: FactorConfig = field(default_factory=lambda: FactorConfig(pe_weight=0.70, pb_weight=0.30))
+    value: FactorConfig = field(
+        default_factory=lambda: FactorConfig(pe_weight=0.70, pb_weight=0.30)
+    )
     quality: FactorConfig = field(default_factory=FactorConfig)
     momentum: FactorConfig = field(default_factory=lambda: FactorConfig(enabled=False))
     income: FactorConfig = field(default_factory=FactorConfig)
@@ -201,8 +217,11 @@ class ScoringFactorsConfig:
 class ScoringConfig:
     """Single unified scoring engine config — replaces v1 scoring, momentum, momentum_v2,
     value_v2, and scoring_v3 blocks. Hard-cutover; legacy keys raise ConfigError."""
+
     enabled: bool = True
-    peer_standardization: PeerStandardizationConfig = field(default_factory=PeerStandardizationConfig)
+    peer_standardization: PeerStandardizationConfig = field(
+        default_factory=PeerStandardizationConfig
+    )
     factors: ScoringFactorsConfig = field(default_factory=ScoringFactorsConfig)
     momentum_inputs: MomentumInputsConfig = field(default_factory=MomentumInputsConfig)
     momentum_warmup: MomentumWarmupConfig = field(default_factory=MomentumWarmupConfig)
@@ -281,34 +300,40 @@ class EtfAllocationConstraintsConfig:
 
 
 @dataclass(frozen=True)
-class OptionsSocialConfig:
-    """0DTE social-sentiment watchlist (analysis/paper only; never places orders)."""
-    enabled: bool = False
-    budget_dollars: float = 50.0
-    weekday: int | None = None
+class SocialNewsConfig:
+    """Reddit/X enrichment for the news-sentiment substrate."""
+
     sources: tuple[str, ...] = ("reddit",)
     subreddit: str = "wallstreetbets"
     reddit_limit: int = 50
-    x_query: str = "($SPY OR $QQQ OR 0DTE OR ODTE) lang:en -is:retweet -crypto -gold -xauusd"
+    x_query: str = "($SPY OR $QQQ) lang:en -is:retweet -crypto -gold -xauusd"
     x_limit: int = 50
-    max_tickers: int = 10
-    min_mentions: int = 3
     core_universe: tuple[str, ...] = ("SPY", "QQQ")
-    # Freshness window for the 0DTE report. market_window anchors to US market sessions
-    # (America/New_York) so weekend/pre-market posts since the last close are retained;
-    # otherwise a plain rolling max_lookback_hours window is used.
-    freshness_mode: str = "market_window"
-    max_lookback_hours: float = 96.0
-    market_open_et: str = "09:30"
-    market_close_et: str = "16:00"
-    include_paper_options: bool = True
-    # Opt-out for ALWAYS-on social enrichment of the news-sentiment substrate (independent
-    # of `enabled`, which only gates the 0DTE report). Default False = always best-effort.
     disable_social_news_enrichment: bool = False
-    # Optional, bounded, opt-in Reddit comments enrichment (folded into post text). Default off.
     reddit_comments_enrich: bool = False
     reddit_comments_top_posts: int = 3
     reddit_comments_per_post: int = 5
+
+    @classmethod
+    def from_config(cls, raw: dict) -> SocialNewsConfig:
+        # Preserve shared enrichment settings in existing custom configs. The new section wins.
+        data = raw.get("social_news", raw.get("options_social")) or {}
+        return cls(
+            sources=tuple(data.get("sources", cls.sources)),
+            subreddit=str(data.get("subreddit", cls.subreddit)),
+            reddit_limit=int(data.get("reddit_limit", cls.reddit_limit)),
+            x_query=str(data.get("x_query", cls.x_query)),
+            x_limit=int(data.get("x_limit", cls.x_limit)),
+            core_universe=tuple(data.get("core_universe", cls.core_universe)),
+            disable_social_news_enrichment=bool(data.get("disable_social_news_enrichment", False)),
+            reddit_comments_enrich=bool(data.get("reddit_comments_enrich", False)),
+            reddit_comments_top_posts=int(
+                data.get("reddit_comments_top_posts", cls.reddit_comments_top_posts)
+            ),
+            reddit_comments_per_post=int(
+                data.get("reddit_comments_per_post", cls.reddit_comments_per_post)
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -316,14 +341,19 @@ class EtfAllocationConfig:
     """ETF/core sleeve allocation. enabled:false AND mode:equal_weight both reproduce
     the historical equal-weight behavior exactly. Weights are bucket-parameterized
     (equal-weight within a bucket) and tuned only via the gated tune-etf-allocation flow."""
+
     enabled: bool = False
-    mode: str = "equal_weight"            # equal_weight | static_weights | regime_weights
-    universe_mode: str = "configured_only"  # configured_only | approved_allowlist | curated_exploration
+    mode: str = "equal_weight"  # equal_weight | static_weights | regime_weights
+    universe_mode: str = (
+        "configured_only"  # configured_only | approved_allowlist | curated_exploration
+    )
     configured_universe: tuple[str, ...] = field(default_factory=tuple)
     approved_allowlist: tuple[str, ...] = field(default_factory=tuple)
     default_weights: dict[str, float | None] = field(default_factory=dict)
     regime_weights: dict[str, dict[str, float]] = field(default_factory=dict)
-    constraints: EtfAllocationConstraintsConfig = field(default_factory=EtfAllocationConstraintsConfig)
+    constraints: EtfAllocationConstraintsConfig = field(
+        default_factory=EtfAllocationConstraintsConfig
+    )
     buckets: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -331,7 +361,7 @@ class EtfAllocationConfig:
 class BacktestConfig:
     default_mode: str = "liquid_universe_full"
     universe_selection: str = "liquid_sample"
-    max_symbols: int = 0   # 0 = full universe (breadth is the edge); >0 caps for smoke-tests only
+    max_symbols: int = 0  # 0 = full universe (breadth is the edge); >0 caps for smoke-tests only
     min_volume: float = 500_000
     survivorship_free: bool = False
     # Point-in-time fundamentals for survivorship-free backtests/tuning (no static-snapshot
@@ -425,21 +455,15 @@ class ArchetypeEntryConfig:
 
     def __post_init__(self) -> None:
         if self.score_multiplier < 0.0:
-            raise ValueError(
-                f"score_multiplier must be >= 0 (got {self.score_multiplier})"
-            )
+            raise ValueError(f"score_multiplier must be >= 0 (got {self.score_multiplier})")
         if self.max_position_multiplier < 0.0:
             raise ValueError(
                 f"max_position_multiplier must be >= 0 (got {self.max_position_multiplier})"
             )
         if self.max_active_weight is not None and not (0.0 <= self.max_active_weight <= 1.0):
-            raise ValueError(
-                f"max_active_weight must be in [0,1] (got {self.max_active_weight})"
-            )
+            raise ValueError(f"max_active_weight must be in [0,1] (got {self.max_active_weight})")
         if self.min_score_to_buy is not None and not (-1.0 <= self.min_score_to_buy <= 5.0):
-            raise ValueError(
-                f"min_score_to_buy must be in [-1,5] (got {self.min_score_to_buy})"
-            )
+            raise ValueError(f"min_score_to_buy must be in [-1,5] (got {self.min_score_to_buy})")
 
 
 @dataclass(frozen=True)
@@ -455,8 +479,14 @@ class ArchetypeManagementConfig:
     def as_legacy_dict(self) -> dict:
         """Emit the raw dict format that classify_archetype_from_scores() expects."""
         result: dict = {"enabled": self.enabled}
-        for name in ("quality_compounder", "legacy_turnaround", "speculative_momentum",
-                     "value_recovery", "defensive_income", "core_default"):
+        for name in (
+            "quality_compounder",
+            "legacy_turnaround",
+            "speculative_momentum",
+            "value_recovery",
+            "defensive_income",
+            "core_default",
+        ):
             entry: ArchetypeEntryConfig = getattr(self, name)
             result[name] = {
                 "trim_profit_threshold": entry.trim_profit_threshold,
@@ -477,6 +507,7 @@ class ArchetypeManagementConfig:
 @dataclass(frozen=True)
 class ConcentrationApplyToConfig:
     """Which sleeves are subject to concentration enforcement."""
+
     active_sleeve: bool = True
     etf_sleeve: bool = False
 
@@ -484,12 +515,13 @@ class ConcentrationApplyToConfig:
 @dataclass(frozen=True)
 class ConcentrationEnforcementConfig:
     """Per-decision rules. Defaults are no-op (block_new_buys gated by warn_only)."""
+
     block_new_buys: bool = True
     allow_existing_positions: bool = True
     allow_trim_only: bool = True
     allow_sell: bool = True
     allow_if_underweight: bool = True
-    downsize_to_fit: bool = True            # try to shrink alloc before blocking
+    downsize_to_fit: bool = True  # try to shrink alloc before blocking
     min_remaining_alloc_multiple: float = 1.0  # x min_order_amount
 
 
@@ -497,6 +529,7 @@ class ConcentrationEnforcementConfig:
 class ConcentrationLimitsConfig:
     """Cluster + sector concentration limits. `warn_only: true` (default) keeps
     pre-enforcement behavior — set false to activate `apply_to` + `enforcement`."""
+
     enabled: bool = True
     warn_only: bool = True
     max_cluster_weight: float = 0.35
@@ -504,14 +537,18 @@ class ConcentrationLimitsConfig:
     cluster_method: str = "pca"
     n_clusters: int = 6
     apply_to: ConcentrationApplyToConfig = field(default_factory=ConcentrationApplyToConfig)
-    enforcement: ConcentrationEnforcementConfig = field(default_factory=ConcentrationEnforcementConfig)
+    enforcement: ConcentrationEnforcementConfig = field(
+        default_factory=ConcentrationEnforcementConfig
+    )
 
 
 # ── Archetype classifier v2 — config-driven thresholds + strict defensive_income gate ──
 
+
 @dataclass(frozen=True)
 class ConfidenceBucketsConfig:
     """Thresholds for high/medium/low confidence buckets on classifier results."""
+
     high_min: float = 0.65
     medium_min: float = 0.45
 
@@ -520,6 +557,7 @@ class ConfidenceBucketsConfig:
 class DefensiveIncomeGateConfig:
     """Strict eligibility gate for defensive_income. require_yield=false (default)
     keeps current scoring behavior."""
+
     require_yield: bool = False
     min_income_score: float = 0.30
     min_quality_score: float = 0.40
@@ -530,12 +568,18 @@ class DefensiveIncomeGateConfig:
     yield_moderate: float = 0.50
     yield_minimal: float = 0.05
     sector_defensive: tuple[str, ...] = (
-        "Utilities", "Real Estate", "Consumer Non-Durables",
-        "Consumer Staples", "Finance",
+        "Utilities",
+        "Real Estate",
+        "Consumer Non-Durables",
+        "Consumer Staples",
+        "Finance",
     )
     industry_defensive: tuple[str, ...] = (
-        "Electric Utilities", "Gas Utilities", "Multi-Utilities",
-        "Water Utilities", "Real Estate Investment Trusts",
+        "Electric Utilities",
+        "Gas Utilities",
+        "Multi-Utilities",
+        "Water Utilities",
+        "Real Estate Investment Trusts",
         "Real Estate (Operations & Services)",
     )
     quality_min_label: float = 0.25
@@ -545,8 +589,8 @@ class DefensiveIncomeGateConfig:
 @dataclass(frozen=True)
 class QualityCompounderThresholdsConfig:
     market_cap_mega: float = 100_000_000_000
-    market_cap_large: float =  10_000_000_000
-    market_cap_small: float =     500_000_000
+    market_cap_large: float = 10_000_000_000
+    market_cap_small: float = 500_000_000
     maintenance_low: float = 0.25
     maintenance_high: float = 0.27
     maintenance_speculative: float = 1.0
@@ -606,6 +650,7 @@ class ValueRecoveryThresholdsConfig:
 class ArchetypeClassifierConfig:
     """Config-driven thresholds for each archetype scorer + the defensive_income gate.
     `enabled: false` (default) keeps the v1 hardcoded-threshold scorers' behavior."""
+
     enabled: bool = False
     confidence_buckets: ConfidenceBucketsConfig = field(default_factory=ConfidenceBucketsConfig)
     defensive_income: DefensiveIncomeGateConfig = field(default_factory=DefensiveIncomeGateConfig)

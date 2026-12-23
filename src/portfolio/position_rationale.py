@@ -25,32 +25,32 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 ETF_ROLES: dict[str, str] = {
-    "SPY":  "Core broad-market ETF (S&P 500)",
-    "VOO":  "Core broad-market ETF — Vanguard S&P 500",
-    "VTI":  "Core total US stock market",
-    "IVV":  "Core broad-market ETF (iShares S&P 500)",
-    "QQQ":  "Growth / technology tilt (Nasdaq-100)",
+    "SPY": "Core broad-market ETF (S&P 500)",
+    "VOO": "Core broad-market ETF — Vanguard S&P 500",
+    "VTI": "Core total US stock market",
+    "IVV": "Core broad-market ETF (iShares S&P 500)",
+    "QQQ": "Growth / technology tilt (Nasdaq-100)",
     "SCHD": "Dividend-quality stabilizer",
-    "SMH":  "Semiconductor / AI infrastructure satellite",
+    "SMH": "Semiconductor / AI infrastructure satellite",
     "SOXX": "Semiconductor sector satellite",
     "VXUS": "International diversification",
-    "EFA":  "Developed-market international exposure",
-    "VEA":  "Developed-market international — Vanguard",
-    "VWO":  "Emerging-market diversification",
-    "VNQ":  "Real estate / rate-sensitive diversifier",
+    "EFA": "Developed-market international exposure",
+    "VEA": "Developed-market international — Vanguard",
+    "VWO": "Emerging-market diversification",
+    "VNQ": "Real estate / rate-sensitive diversifier",
     "SCHH": "Real estate satellite (REIT)",
-    "IWM":  "Small-cap / risk-on exposure",
-    "IJR":  "Small-cap exposure (iShares S&P 600)",
-    "BND":  "Investment-grade bond allocation",
-    "AGG":  "Core bond / duration exposure",
-    "TLT":  "Long-duration Treasury / rate hedge",
-    "GLD":  "Gold / inflation hedge",
-    "IAU":  "Gold allocation (iShares)",
-    "DIA":  "Large-cap Dow Jones blend",
-    "XLK":  "Technology sector tilt",
-    "XLV":  "Healthcare sector tilt",
-    "XLE":  "Energy sector tilt",
-    "XLF":  "Financial sector tilt",
+    "IWM": "Small-cap / risk-on exposure",
+    "IJR": "Small-cap exposure (iShares S&P 600)",
+    "BND": "Investment-grade bond allocation",
+    "AGG": "Core bond / duration exposure",
+    "TLT": "Long-duration Treasury / rate hedge",
+    "GLD": "Gold / inflation hedge",
+    "IAU": "Gold allocation (iShares)",
+    "DIA": "Large-cap Dow Jones blend",
+    "XLK": "Technology sector tilt",
+    "XLV": "Healthcare sector tilt",
+    "XLE": "Energy sector tilt",
+    "XLF": "Financial sector tilt",
 }
 
 
@@ -61,6 +61,7 @@ def etf_role(symbol: str) -> str:
 # ---------------------------------------------------------------------------
 # Data helpers
 # ---------------------------------------------------------------------------
+
 
 def _safe_float(val) -> float | None:
     try:
@@ -82,42 +83,46 @@ def _score(val: float | None) -> str:
 # Dataclass outputs
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class PositionRationale:
     symbol: str
     sleeve: str
-    state: str                               # BUY / HOLD / WATCH / REVIEW / EXIT
-    state_reason: str                        # one-liner explanation
-    rationale: str                           # full prose
+    state: str  # BUY / HOLD / WATCH / REVIEW / EXIT
+    state_reason: str  # one-liner explanation
+    rationale: str  # full prose
     top_positive_factor: str
     top_negative_factor: str
     risk_flags: list[str]
     next_action: str
-    exit_reason: str                         # non-empty for EXIT/REVIEW
-    factor_contributions: dict[str, float]   # {factor_name: contribution}
+    exit_reason: str  # non-empty for EXIT/REVIEW
+    factor_contributions: dict[str, float]  # {factor_name: contribution}
     thesis_intact: bool
     score_at_buy: float | None
     score_now: float | None
     score_delta: float | None
     rank_pct_at_buy: float | None
     rank_pct_now: float | None
-    exit_analysis: object | None = None   # ExitAnalysis (populated for EXIT/WATCH/REVIEW)
-    decision_output: object | None = None # DecisionOutput from DecisionAdjustmentEngine
+    exit_analysis: object | None = None  # ExitAnalysis (populated for EXIT/WATCH/REVIEW)
+    decision_output: object | None = None  # DecisionOutput from DecisionAdjustmentEngine
 
 
 # ---------------------------------------------------------------------------
 # Config access
 # ---------------------------------------------------------------------------
 
+
 def _pi_config() -> dict:
     try:
         from config.manager import ConfigManager
+
         raw = ConfigManager.get()._raw
         return raw.get("portfolio_intelligence", {})
     except Exception:
         pass
     try:
         from core.utils import load_config_raw
+
         return load_config_raw().get("portfolio_intelligence", {})
     except Exception:
         return {}
@@ -126,6 +131,7 @@ def _pi_config() -> dict:
 def _sell_rules() -> dict:
     try:
         from util import SELL_RULES
+
         return SELL_RULES
     except Exception:
         return {
@@ -141,6 +147,7 @@ def _sell_rules() -> dict:
 def _metric_threshold() -> float:
     try:
         from util import METRIC_THRESHOLD
+
         return METRIC_THRESHOLD
     except Exception:
         return 0.8
@@ -168,9 +175,9 @@ def _should_downgrade_to_watch(
         return False
 
     # Thesis fundamentals must look at least neutral to justify downgrade
-    quality_ok  = quality_score is None or quality_score >= 0.10
+    quality_ok = quality_score is None or quality_score >= 0.10
     momentum_ok = momentum_score is None or momentum_score >= -0.15
-    return_ok   = pct_change is None or pct_change >= -0.08
+    return_ok = pct_change is None or pct_change >= -0.08
 
     return quality_ok and momentum_ok and return_ok
 
@@ -178,6 +185,7 @@ def _should_downgrade_to_watch(
 # ---------------------------------------------------------------------------
 # State classifier
 # ---------------------------------------------------------------------------
+
 
 def classify_state(
     symbol: str,
@@ -192,15 +200,15 @@ def classify_state(
     Returns (state, reason) where state ∈ {BUY, HOLD, WATCH, EXIT}.
     Deterministic — no side effects.
     """
-    cfg  = _pi_config()
-    sr   = _sell_rules()
-    mth  = _metric_threshold()
+    cfg = _pi_config()
+    sr = _sell_rules()
+    mth = _metric_threshold()
 
-    watch_score_drop = float(cfg.get("watch_score_drop_pct",    0.25))
-    watch_rank_drop  = float(cfg.get("watch_rank_drop_pct",     0.30))
-    exit_score_below = float(cfg.get("exit_score_below",        sr["sell_weak_value_below"]))
-    exit_rank_below  = float(cfg.get("exit_rank_below_pct",     0.40))
-    min_watch_days   = int(cfg.get("min_holding_days_before_watch", 5))
+    watch_score_drop = float(cfg.get("watch_score_drop_pct", 0.25))
+    watch_rank_drop = float(cfg.get("watch_rank_drop_pct", 0.30))
+    exit_score_below = float(cfg.get("exit_score_below", sr["sell_weak_value_below"]))
+    exit_rank_below = float(cfg.get("exit_rank_below_pct", 0.40))
+    min_watch_days = int(cfg.get("min_holding_days_before_watch", 5))
 
     pct_raw = _safe_float(holding.get("percent_change"))
     pct_change = pct_raw / 100.0 if pct_raw is not None else None
@@ -210,14 +218,15 @@ def classify_state(
         if avg and avg > 0 and cur:
             pct_change = (cur / avg) - 1.0
 
-    value_metric   = _safe_float(metrics.get("value_metric"))   if metrics is not None else None
-    quality_score  = _safe_float(metrics.get("quality_score"))  if metrics is not None else None
+    value_metric = _safe_float(metrics.get("value_metric")) if metrics is not None else None
+    quality_score = _safe_float(metrics.get("quality_score")) if metrics is not None else None
     momentum_score = _safe_float(metrics.get("momentum_score")) if metrics is not None else None
-    yield_trap     = bool(metrics.get("yield_trap_flag", False)) if metrics is not None else False
-    reliability    = _safe_float(metrics.get("reliability_score")) if metrics is not None else None
+    yield_trap = bool(metrics.get("yield_trap_flag", False)) if metrics is not None else False
+    reliability = _safe_float(metrics.get("reliability_score")) if metrics is not None else None
 
     # Holding days
     import datetime
+
     days_held: int | None = None
     if buy_context:
         buy_date_str = str(buy_context.get("buy_date", "")).strip()
@@ -228,7 +237,7 @@ def classify_state(
             pass
 
     score_at_buy = _safe_float(buy_context.get("composite_score_at_buy")) if buy_context else None
-    rank_at_buy  = _safe_float(buy_context.get("universe_rank_pct_at_buy")) if buy_context else None
+    rank_at_buy = _safe_float(buy_context.get("universe_rank_pct_at_buy")) if buy_context else None
 
     # ── EXIT checks (mirrors SellDecisionEngine) ─────────────────────────────
 
@@ -242,7 +251,12 @@ def classify_state(
             if drawdown <= sr["trailing_stop_pct"]:
                 return "EXIT", f"Trailing stop: {drawdown:+.1%} from peak ${peak_price:.2f}"
 
-    if sr.get("sell_yield_trap") and yield_trap and value_metric is not None and value_metric < exit_score_below:
+    if (
+        sr.get("sell_yield_trap")
+        and yield_trap
+        and value_metric is not None
+        and value_metric < exit_score_below
+    ):
         return "EXIT", f"Yield trap + weak score ({value_metric:.3f})"
 
     if quality_score is not None and quality_score < sr["sell_low_quality_below"]:
@@ -264,20 +278,24 @@ def classify_state(
             if _should_downgrade_to_watch(reliability, quality_score, momentum_score, pct_change):
                 return "WATCH", (
                     f"Soft rank exit moderated — reliability {reliability:.2f} is low; "
-                    f"rank {100*universe_rank_pct:.0f}th percentile but fundamentals appear intact."
+                    f"rank {100 * universe_rank_pct:.0f}th percentile but fundamentals appear intact."
                 )
-            return "EXIT", f"Rank in bottom {100*(1-universe_rank_pct):.0f}% of universe"
+            return "EXIT", f"Rank in bottom {100 * (1 - universe_rank_pct):.0f}% of universe"
 
     # Opportunity-cost exit (max hold WITHOUT progress) — mirrors SellDecisionEngine.
     # Culls dead money: stalled for stall_max_days with no progress (fresh high or
     # strong momentum). A still-progressing winner is never culled.
     if stall_days is not None:
         from util import EXIT_DECISION_PARAMS
+
         _oc = EXIT_DECISION_PARAMS.get("opportunity_cost", {}) or {}
         if _oc.get("enabled"):
             from portfolio.exit_analysis import is_progress
+
             _progressing = is_progress(
-                _safe_float(holding.get("current_price")), peak_price, momentum_score,
+                _safe_float(holding.get("current_price")),
+                peak_price,
+                momentum_score,
                 float(_oc.get("reclaim_band", 0.03)),
                 float(_oc.get("progress_momentum_floor", 0.10)),
             )
@@ -286,7 +304,10 @@ def classify_state(
                 and stall_days >= int(_oc.get("stall_max_days", 120))
                 and (days_held is None or days_held >= sr["min_days_held_before_value_exit"])
             ):
-                return "EXIT", f"Opportunity cost: no progress for {stall_days}d — recycling capital"
+                return (
+                    "EXIT",
+                    f"Opportunity cost: no progress for {stall_days}d — recycling capital",
+                )
 
     # ── WATCH checks ─────────────────────────────────────────────────────────
 
@@ -327,20 +348,20 @@ def classify_state(
 # Factor decomposition
 # ---------------------------------------------------------------------------
 
+
 def detect_regime_for_attribution() -> str | None:
     """Best-effort current regime for factor attribution. Resolve ONCE per render
     and pass into factor_contributions — detection may hit the network. None means
     regime-neutral attribution (no tilt)."""
     try:
         from strategy.regimes.detector import get_current_regime
+
         return get_current_regime()
     except Exception:
         return None
 
 
-def factor_contributions(
-    metrics: pd.Series | None, regime: str | None = None
-) -> dict[str, float]:
+def factor_contributions(metrics: pd.Series | None, regime: str | None = None) -> dict[str, float]:
     """Return {factor_label: contribution} from current agg_data row.
 
     Decomposes with the SAME effective weights the composite used: live config
@@ -351,6 +372,7 @@ def factor_contributions(
     try:
         from strategy.scoring.composite import regime_tilted_weights
         from util import SCORE_WEIGHTS
+
         weights = regime_tilted_weights(SCORE_WEIGHTS, regime)
     except Exception:
         logger.warning(
@@ -361,10 +383,10 @@ def factor_contributions(
 
     result: dict[str, float] = {}
     mapping = [
-        ("Quality",  "quality_score",  weights.get("quality",  0.0)),
+        ("Quality", "quality_score", weights.get("quality", 0.0)),
         ("Momentum", "momentum_score", weights.get("momentum", 0.0)),
-        ("Value",    "value_score",    weights.get("value",    0.0)),
-        ("Income",   "income_score",   weights.get("income",   0.0)),
+        ("Value", "value_score", weights.get("value", 0.0)),
+        ("Income", "income_score", weights.get("income", 0.0)),
     ]
     for label, col, weight in mapping:
         v = _safe_float(metrics.get(col))
@@ -376,6 +398,7 @@ def factor_contributions(
 # ---------------------------------------------------------------------------
 # Top factor helpers
 # ---------------------------------------------------------------------------
+
 
 def _top_positive(contribs: dict[str, float]) -> str:
     pos = {k: v for k, v in contribs.items() if v > 0}
@@ -390,6 +413,7 @@ def _top_negative(contribs: dict[str, float]) -> str:
 # ---------------------------------------------------------------------------
 # Risk flags
 # ---------------------------------------------------------------------------
+
 
 def build_risk_flags(
     metrics: pd.Series | None,
@@ -438,6 +462,7 @@ def build_risk_flags(
 # Prose rationale builder
 # ---------------------------------------------------------------------------
 
+
 def _build_prose(
     symbol: str,
     state: str,
@@ -462,7 +487,7 @@ def _build_prose(
         if buy_vm is not None:
             parts.append(f"with a composite score of {buy_vm:.3f} at entry")
         if rank_b is not None:
-            parts.append(f"(top {100*(1-rank_b):.0f}% of universe at buy)")
+            parts.append(f"(top {100 * (1 - rank_b):.0f}% of universe at buy)")
     else:
         parts.append("Purchase context unavailable")
 
@@ -471,7 +496,7 @@ def _build_prose(
     if vm is not None:
         parts.append(f"Current score: {vm:.3f}")
     if rank_pct is not None:
-        parts.append(f"(top {100*(1-rank_pct):.0f}% of universe today)")
+        parts.append(f"(top {100 * (1 - rank_pct):.0f}% of universe today)")
     if qs is not None:
         q_desc = "strong" if qs >= 0.8 else ("moderate" if qs >= 0 else "weak")
         parts.append(f"Quality is {q_desc} ({qs:.3f})")
@@ -484,7 +509,9 @@ def _build_prose(
         parts.append(f"Largest factor driver: {top} ({contribs[top]:+.3f} contribution)")
 
     if risk_flags:
-        parts.append("Flags: " + ", ".join(f.replace("⚠️ ", "").replace("ℹ️ ", "") for f in risk_flags))
+        parts.append(
+            "Flags: " + ", ".join(f.replace("⚠️ ", "").replace("ℹ️ ", "") for f in risk_flags)
+        )
 
     return ". ".join(p.strip().rstrip(".") for p in parts if p.strip() not in (".", "")) + "."
 
@@ -494,19 +521,20 @@ def _build_prose(
 # ---------------------------------------------------------------------------
 
 _NEXT_ACTION: dict[str, str] = {
-    "EXIT":    "Sell — exit condition met",
-    "REVIEW":  "Human review required — conflicting exit evidence",
-    "TRIM":    "Consider trimming — score weakening but gain + momentum intact",
+    "EXIT": "Sell — exit condition met",
+    "REVIEW": "Human review required — conflicting exit evidence",
+    "TRIM": "Consider trimming — score weakening but gain + momentum intact",
     "HARVEST": "Harvest profits — large gain with weakening score",
-    "WATCH":   "Monitor closely — thesis weakening",
-    "HOLD":    "Hold — thesis intact",
-    "BUY":     "Could add — model would buy today",
+    "WATCH": "Monitor closely — thesis weakening",
+    "HOLD": "Hold — thesis intact",
+    "BUY": "Could add — model would buy today",
 }
 
 
 # ---------------------------------------------------------------------------
 # Main public function
 # ---------------------------------------------------------------------------
+
 
 def build_position_rationale(
     symbol: str,
@@ -548,19 +576,24 @@ def build_position_rationale(
     contribs = factor_contributions(metrics, regime=regime)
     risk_flags = build_risk_flags(metrics, holding, pct_change, peak_price)
 
-    score_now    = _safe_float(metrics.get("value_metric")) if metrics is not None else None
+    score_now = _safe_float(metrics.get("value_metric")) if metrics is not None else None
     score_at_buy = _safe_float(buy_context.get("composite_score_at_buy")) if buy_context else None
-    score_delta  = (score_now - score_at_buy) if score_now is not None and score_at_buy is not None else None
+    score_delta = (
+        (score_now - score_at_buy) if score_now is not None and score_at_buy is not None else None
+    )
 
-    rank_at_buy  = _safe_float(buy_context.get("universe_rank_pct_at_buy")) if buy_context else None
+    rank_at_buy = _safe_float(buy_context.get("universe_rank_pct_at_buy")) if buy_context else None
 
-    prose = _build_prose(symbol, state, metrics, buy_context, universe_rank_pct, contribs, risk_flags)
+    prose = _build_prose(
+        symbol, state, metrics, buy_context, universe_rank_pct, contribs, risk_flags
+    )
 
     # Exit analysis — computed for EXIT and WATCH; feeds the Decision Adjustment Engine
     exit_analysis = None
     if state in ("EXIT", "WATCH"):
         try:
             from portfolio.exit_analysis import compute_exit_analysis
+
             exit_analysis = compute_exit_analysis(
                 symbol=symbol,
                 holding=holding,
@@ -582,6 +615,7 @@ def build_position_rationale(
             DecisionAdjustmentEngine,
             build_decision_input,
         )
+
         exit_severity = None
         exit_type = None
         if state == "EXIT":
@@ -615,8 +649,12 @@ def build_position_rationale(
 
         dae = DecisionAdjustmentEngine()
         decision_output = dae.adjust(di)
-        final_state  = decision_output.action
-        final_reason = decision_output.adjustment_reason if decision_output.adjustment_applied else state_reason
+        final_state = decision_output.action
+        final_reason = (
+            decision_output.adjustment_reason
+            if decision_output.adjustment_applied
+            else state_reason
+        )
     except Exception:
         pass
 

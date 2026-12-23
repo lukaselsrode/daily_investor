@@ -34,33 +34,21 @@ _WIKI_HEADERS = {
     )
 }
 
-_ROBINHOOD_TAGS = [
-    "100-most-popular",
-    # "upcoming-earnings" removed 2026-06: Robinhood retired the tag (API now
-    # answers 'not a valid tag' and returns [None], not a list of stocks).
-    "new-on-robinhood",
-    "technology",
-    "finance",
-    "banking",
-    "insurance",
-    "healthcare",
-    "energy",
-    "oil-and-gas",
-    "manufacturing",
-    "utilities",
-    "real-estate",
-    "telecommunications",
-    "retail",
-    "automotive",
-    "aerospace",
-    "defense",
-    "social-media",
-]
+# Robinhood market tags (/midlands/tags/tag/<x>/, incl. top-movers and
+# 100-most-popular) were retired 2026-12: every tag answers 404. The instruments
+# catalog below is NOT a superset of the tags under a {"stock", "adr"} filter:
+# the tags ("real-estate", "energy", "oil-and-gas") were what carried REITs,
+# MLPs/LPs and royalty trusts, which the catalog types separately. Without them
+# in the type filter every such name outside the Wikipedia index lists vanished
+# (MPLX, LTC, ARLP, EPD, ET, ...).
 _ROBINHOOD_INSTRUMENTS_URL = "https://api.robinhood.com/instruments/"
-_ROBINHOOD_ACTIVE_STOCK_TYPES = frozenset({"stock", "adr"})
+# Operating-company-like types. "nyrs" = New York registry shares (ASML, STM,
+# PHG) — the same thing as an ADR for our purposes. Fund/wrapper types (etp,
+# cef, pfd, unit, wrt, right) stay out: fund exposure is routed through the
+# dedicated ETF/index sleeves.
+_ROBINHOOD_ACTIVE_STOCK_TYPES = frozenset({"stock", "adr", "nyrs", "reit", "mlp", "lp", "rlt"})
 _VALID_TICKER_RE = re.compile(r"^[A-Z]{1,5}(\.[A-Z]{1,2})?$")
 _TICKER_HEADER_KEYWORDS = frozenset({"symbol", "ticker"})
-
 
 
 def _is_valid_ticker(symbol: str) -> bool:
@@ -78,7 +66,9 @@ def _scrape_wikipedia_tickers(url: str, retries: int = 3, base_delay: float = 5.
                 if not _rows:
                     continue
                 _hdr = _rows[0].find(["th", "td"])
-                if _hdr and any(kw in _hdr.get_text().strip().lower() for kw in _TICKER_HEADER_KEYWORDS):
+                if _hdr and any(
+                    kw in _hdr.get_text().strip().lower() for kw in _TICKER_HEADER_KEYWORDS
+                ):
                     table = _t
                     break
             if not table:
@@ -95,31 +85,18 @@ def _scrape_wikipedia_tickers(url: str, retries: int = 3, base_delay: float = 5.
                 wait = base_delay * (2 ** (attempt - 1))
                 logger.warning(
                     "Wikipedia scrape attempt %d/%d failed for %s: %s — retrying in %.0fs",
-                    attempt, retries, url, e, wait,
+                    attempt,
+                    retries,
+                    url,
+                    e,
+                    wait,
                 )
                 time.sleep(wait)
             else:
-                logger.warning("Wikipedia scrape failed after %d attempts for %s: %s", retries, url, e)
-    return set()
-
-
-def _fetch_tag_with_retry(tag: str, retries: int = 3, base_delay: float = 2.0) -> list | None:
-    for attempt in range(1, retries + 1):
-        try:
-            result = rb.get_all_stocks_from_market_tag(tag)
-            return result or None
-        except Exception as e:
-            err = str(e)
-            if attempt < retries:
-                wait = base_delay * (2 ** (attempt - 1))
                 logger.warning(
-                    "Tag '%s' attempt %d/%d failed: %s — retrying in %.0fs",
-                    tag, attempt, retries, err[:60], wait,
+                    "Wikipedia scrape failed after %d attempts for %s: %s", retries, url, e
                 )
-                time.sleep(wait)
-            else:
-                logger.warning("Tag '%s' failed after %d attempts: %s", tag, retries, err[:80])
-    return None
+    return set()
 
 
 def _is_robinhood_active_stock(item: dict) -> bool:
@@ -127,7 +104,8 @@ def _is_robinhood_active_stock(item: dict) -> bool:
 
     Robinhood's instruments catalog includes ETFs/ETPs, warrants, units,
     preferreds, inactive listings, test rows, and other wrappers. The active
-    stock-picking universe should only be expanded with common stocks and ADRs;
+    stock-picking universe should only be expanded with operating companies —
+    common stocks, ADRs / NY registry shares, REITs, MLPs/LPs, royalty trusts;
     fund/wrapper exposure remains routed through the dedicated ETF/index sleeves.
     """
     return (
@@ -147,7 +125,7 @@ def _fetch_robinhood_instrument_symbols(
 
     This paginated endpoint is the broad Robinhood catalog. It is intentionally
     best-effort: if Robinhood is unavailable, the universe still falls back to
-    Wikipedia indexes + Robinhood tags rather than failing the whole ETL run.
+    Wikipedia indexes + S&P 500 movers rather than failing the whole ETL run.
     """
     for attempt in range(1, retries + 1):
         try:
@@ -155,18 +133,24 @@ def _fetch_robinhood_instrument_symbols(
             symbols: set[str] = set()
             url: str | None = _ROBINHOOD_INSTRUMENTS_URL
             pages = 0
-            while url:
-                resp = session.get(url, timeout=30)
-                resp.raise_for_status()
-                data = resp.json()
-                pages += 1
-                for item in data.get("results", []):
-                    if _is_robinhood_active_stock(item):
-                        symbols.add(str(item["symbol"]))
-                url = data.get("next")
+            from core.progress import track
+
+            # ~320 pages with no total known up front: show a live page counter.
+            with track(None, "Robinhood catalog", "pages") as _bar:
+                while url:
+                    resp = session.get(url, timeout=30)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    pages += 1
+                    for item in data.get("results", []):
+                        if _is_robinhood_active_stock(item):
+                            symbols.add(str(item["symbol"]))
+                    url = data.get("next")
+                    _bar.advance(note=f"{len(symbols):,} tradable so far")
             logger.info(
                 "Robinhood instruments catalog: %d active tradable stocks/ADRs from %d pages",
-                len(symbols), pages,
+                len(symbols),
+                pages,
             )
             return symbols
         except Exception as e:
@@ -175,13 +159,17 @@ def _fetch_robinhood_instrument_symbols(
                 wait = base_delay * (2 ** (attempt - 1))
                 logger.warning(
                     "Robinhood instruments attempt %d/%d failed: %s — retrying in %.0fs",
-                    attempt, retries, err[:80], wait,
+                    attempt,
+                    retries,
+                    err[:80],
+                    wait,
                 )
                 time.sleep(wait)
             else:
                 logger.warning(
                     "Robinhood instruments failed after %d attempts: %s",
-                    retries, err[:120],
+                    retries,
+                    err[:120],
                 )
     return set()
 
@@ -195,7 +183,7 @@ def _symbols_from_sources(rb_sources: list) -> tuple[set[str], int]:
     symbols: set[str] = set()
     invalid = 0
     for source in rb_sources:
-        for item in (source or []):
+        for item in source or []:
             if not isinstance(item, dict):
                 invalid += 1
                 continue
@@ -219,15 +207,12 @@ def _merge_extra_symbols(symbols: set[str], extra_symbols: set[str] | None, msg:
 
 
 def _collect_robinhood_sources() -> list:
-    """Fetch the Robinhood discovery endpoints (movers/top-100) and market
-    tags. Each failure is reported and skipped — discovery sources are
-    additive, never load-bearing."""
+    """Fetch the Robinhood S&P 500 movers. Each failure is reported and
+    skipped — discovery sources are additive, never load-bearing."""
     rb_sources: list = []
     for fn, args, label in [
         (rb.get_top_movers_sp500, ("down",), "top_movers_sp500(down)"),
-        (rb.get_top_movers,       (),         "top_movers"),
-        (rb.get_top_100,          (),         "top_100"),
-        (rb.get_top_movers_sp500, ("up",),    "top_movers_sp500(up)"),
+        (rb.get_top_movers_sp500, ("up",), "top_movers_sp500(up)"),
     ]:
         try:
             result = fn(*args)
@@ -237,12 +222,6 @@ def _collect_robinhood_sources() -> list:
             print(f"  {label} failed: {str(e)[:60]}")
         time.sleep(0.5)
 
-    for tag in _ROBINHOOD_TAGS:
-        _tag_result = _fetch_tag_with_retry(tag)
-        if _tag_result is not None:
-            rb_sources.append(_tag_result)
-            print(f"  Tag '{tag}': {len(_tag_result)} stocks")
-        time.sleep(1.0)
     return rb_sources
 
 
@@ -258,35 +237,39 @@ def gen_symbols_list(
             # "'<' not supported between instances of 'float' and 'str'".
             base = {s for s in cached["symbol"].tolist() if isinstance(s, str) and s}
             _merge_extra_symbols(
-                base, extra_symbols,
+                base,
+                extra_symbols,
                 "Supplementing cached universe with %d portfolio holdings: %s",
             )
             return sorted(base)
 
+    from core.progress import done, stage, track
+
+    stage("Universe", "Wikipedia indexes + Robinhood instruments catalog")
     all_symbols: set[str] = set()
-    for url in _INDEX_URLS:
-        print(f"Scraping {url}")
-        all_symbols.update(_scrape_wikipedia_tickers(url))
+    with track(len(_INDEX_URLS), "Index constituents", "pages") as _bar:
+        for url in _INDEX_URLS:
+            _bar.set_note(url.rsplit("/", 1)[-1].replace("_", " ")[:40])
+            all_symbols.update(_scrape_wikipedia_tickers(url))
+            _bar.advance()
 
     instrument_symbols = _fetch_robinhood_instrument_symbols()
     if instrument_symbols:
         before = len(all_symbols)
         all_symbols.update(instrument_symbols)
-        print(
-            "Robinhood instruments: "
-            f"{len(instrument_symbols)} active tradable stocks/ADRs "
-            f"({len(all_symbols) - before} new)"
+        done(
+            f"Robinhood instruments: {len(instrument_symbols):,} active tradable "
+            f"({len(all_symbols) - before:,} beyond the indexes)"
         )
 
     syms, invalid = _symbols_from_sources(_collect_robinhood_sources())
     all_symbols.update(syms)
     _merge_extra_symbols(
-        all_symbols, extra_symbols,
+        all_symbols,
+        extra_symbols,
         "Adding %d portfolio holdings to refreshed universe: %s",
     )
 
-    print(f"Universe: {len(all_symbols)} valid tickers ({invalid} invalid skipped)")
+    done(f"Universe: {len(all_symbols):,} valid tickers ({invalid} invalid skipped)")
     store_data_as_csv("stock_tickers", ["symbol"], [[s] for s in sorted(all_symbols)])
     return sorted(all_symbols)
-
-

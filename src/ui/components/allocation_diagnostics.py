@@ -30,12 +30,12 @@ def _load_holdings_for_allocation() -> tuple[pd.DataFrame | None, list[str], flo
     Load holdings CSV and config. Returns (holdings_df, etf_list, index_pct_target).
     """
     try:
-        cfg  = load_config_raw()
+        cfg = load_config_raw()
         etfs = cfg.get("etfs", [])
-        idx  = float(cfg.get("index_pct", 0.70))
+        idx = float(cfg.get("index_pct", 0.70))
     except Exception:
         etfs = []
-        idx  = 0.70
+        idx = 0.70
 
     df = load_latest_csv("holdings")
     return df, etfs, idx
@@ -45,6 +45,7 @@ def _load_holdings_for_allocation() -> tuple[pd.DataFrame | None, list[str], flo
 def _load_sleeve_events() -> pd.DataFrame:
     try:
         from portfolio.sleeve_tracker import load_sleeve_events
+
         return load_sleeve_events()
     except Exception:
         return pd.DataFrame()
@@ -67,21 +68,23 @@ def _load_allocation_history(etfs: tuple[str, ...]) -> list[dict]:
             continue
         try:
             df = pd.read_csv(path)
-            df["equity"]   = pd.to_numeric(df["equity"],   errors="coerce").fillna(0.0)
+            df["equity"] = pd.to_numeric(df["equity"], errors="coerce").fillna(0.0)
             df["quantity"] = pd.to_numeric(df["quantity"], errors="coerce").fillna(0.0)
             df = df[df["quantity"] > 0]
-            etf_eq  = float(df[df["symbol"].isin(etfs)]["equity"].sum())
-            act_eq  = float(df[~df["symbol"].isin(etfs)]["equity"].sum())
-            total   = etf_eq + act_eq
+            etf_eq = float(df[df["symbol"].isin(etfs)]["equity"].sum())
+            act_eq = float(df[~df["symbol"].isin(etfs)]["equity"].sum())
+            total = etf_eq + act_eq
             if total <= 0:
                 continue
-            records.append({
-                "date":       date,
-                "etf_equity": etf_eq,
-                "act_equity": act_eq,
-                "total":      total,
-                "etf_pct":    etf_eq / total,
-            })
+            records.append(
+                {
+                    "date": date,
+                    "etf_equity": etf_eq,
+                    "act_equity": act_eq,
+                    "total": total,
+                    "etf_pct": etf_eq / total,
+                }
+            )
         except Exception:
             continue
     return records
@@ -103,17 +106,18 @@ def _compute_migration_state(
         return {}
 
     # Velocity: linear regression of etf_pct over time
-    dates   = [(r["date"] - history[0]["date"]).days for r in history]
-    pcts    = [r["etf_pct"] for r in history]
+    dates = [(r["date"] - history[0]["date"]).days for r in history]
+    pcts = [r["etf_pct"] for r in history]
     if len(set(dates)) < 2:
         return {}
 
     try:
         import numpy as np
+
         x = np.array(dates, dtype=float)
         y = np.array(pcts, dtype=float)
         coeffs = np.polyfit(x, y, 1)
-        slope_per_day = float(coeffs[0])           # fraction/day (can be negative)
+        slope_per_day = float(coeffs[0])  # fraction/day (can be negative)
         velocity_pct_per_month = slope_per_day * 30.0 * 100.0  # percent/month
     except Exception:
         return {}
@@ -122,9 +126,9 @@ def _compute_migration_state(
     if abs(velocity_pct_per_month) < 0.05:
         direction = "stable"
     elif velocity_pct_per_month > 0:
-        direction = "drifting_higher"   # ETF % growing (moving away from 70% target)
+        direction = "drifting_higher"  # ETF % growing (moving away from 70% target)
     else:
-        direction = "converging"        # ETF % falling (moving toward 70% target)
+        direction = "converging"  # ETF % falling (moving toward 70% target)
 
     # Convergence timeline toward target
     gap = current_etf_pct - index_pct_target
@@ -144,7 +148,7 @@ def _compute_migration_state(
     if slope_per_day > 1e-6:
         # Diverging — equilibrium is where active hits near-zero
         total_now = history[-1]["total"]
-        act_now   = history[-1]["act_equity"]
+        act_now = history[-1]["act_equity"]
         if act_now > 0 and slope_per_day > 0:
             days_to_zero = act_now / max(history[-1]["total"] * slope_per_day, 1e-9)
             equilibrium_pct = min(0.999, current_etf_pct + slope_per_day * days_to_zero)
@@ -155,12 +159,12 @@ def _compute_migration_state(
 
     return {
         "velocity_pct_per_month": velocity_pct_per_month,
-        "direction":              direction,
-        "months_to_target":       months_to_target,
-        "equilibrium_pct":        equilibrium_pct,
-        "slope_per_day":          slope_per_day,
-        "rebalance_mode":         "contribution_driven",
-        "history":                history,
+        "direction": direction,
+        "months_to_target": months_to_target,
+        "equilibrium_pct": equilibrium_pct,
+        "slope_per_day": slope_per_day,
+        "rebalance_mode": "contribution_driven",
+        "history": history,
     }
 
 
@@ -183,11 +187,11 @@ def _render_migration_state(
         st.info("Need at least 2 historical holdings snapshots to compute migration velocity.")
         return
 
-    vel   = migration.get("velocity_pct_per_month", 0.0)
-    dirn  = migration.get("direction", "stable")
-    mtt   = migration.get("months_to_target")
-    eq    = migration.get("equilibrium_pct", index_pct_target)
-    hist  = migration.get("history", [])
+    vel = migration.get("velocity_pct_per_month", 0.0)
+    dirn = migration.get("direction", "stable")
+    mtt = migration.get("months_to_target")
+    eq = migration.get("equilibrium_pct", index_pct_target)
+    hist = migration.get("history", [])
 
     # Direction indicator
     if dirn == "converging":
@@ -252,7 +256,7 @@ def _render_migration_state(
             f"""
 **Mode: contribution-driven (no force rebalance)**
 
-New capital is split at the `index_pct` target ({index_pct_target:.0%} ETF / {1-index_pct_target:.0%} active)
+New capital is split at the `index_pct` target ({index_pct_target:.0%} ETF / {1 - index_pct_target:.0%} active)
 each run. There is no mechanism to sell ETFs to fund the active sleeve.
 
 **Effect on a legacy ETF-heavy portfolio:**
@@ -260,7 +264,7 @@ each run. There is no mechanism to sell ETFs to fund the active sleeve.
 - The iteration-1 ETF buy uses `cash × index_pct` without checking whether the ETF sleeve
   is already overweight. The end-of-run sweep correctly skips (deficit is negative),
   but the contribution-split has already routed 70% to ETFs regardless.
-- Exit proceeds from legacy active positions route **{migration.get('harvest_to_etf_pct', 0.85):.0%}**
+- Exit proceeds from legacy active positions route **{migration.get("harvest_to_etf_pct", 0.85):.0%}**
   back to ETF via harvest/trim routing.
 
 **Policy options (not changed automatically):**
@@ -275,10 +279,12 @@ each run. There is no mechanism to sell ETFs to fund the active sleeve.
     # Historical trajectory chart
     if len(hist) >= 2:
         st.markdown("**ETF % Trajectory**")
-        df_hist = pd.DataFrame({
-            "Date":  [r["date"] for r in hist],
-            "ETF %": [r["etf_pct"] * 100 for r in hist],
-        })
+        df_hist = pd.DataFrame(
+            {
+                "Date": [r["date"] for r in hist],
+                "ETF %": [r["etf_pct"] * 100 for r in hist],
+            }
+        )
         df_hist = df_hist.set_index("Date")
         # Add target line
         df_hist["Target %"] = index_pct_target * 100
@@ -290,7 +296,7 @@ each run. There is no mechanism to sell ETFs to fund the active sleeve.
         f"""
 | Source | Active sleeve | ETF sleeve |
 |--------|--------------|------------|
-| Weekly contribution ($400) | ${400*(1-index_pct_target):.0f} ({(1-index_pct_target):.0%}) | ${400*index_pct_target:.0f} ({index_pct_target:.0%}) |
+| Weekly contribution ($400) | ${400 * (1 - index_pct_target):.0f} ({(1 - index_pct_target):.0%}) | ${400 * index_pct_target:.0f} ({index_pct_target:.0%}) |
 | Trim proceeds | 15% | 85% |
 | Harvest proceeds | 15% | 85% |
 | Exit (full sell) | 15% stays as cash | 85% routed to ETF |
@@ -319,28 +325,30 @@ def _compute_allocation_state(
     holdings = holdings.copy()
     holdings[equity_col] = pd.to_numeric(holdings[equity_col], errors="coerce").fillna(0.0)
 
-    etf_mask    = holdings["symbol"].isin(etfs)
-    etf_equity  = float(holdings.loc[etf_mask, equity_col].sum())
+    etf_mask = holdings["symbol"].isin(etfs)
+    etf_equity = float(holdings.loc[etf_mask, equity_col].sum())
     active_equity = float(holdings.loc[~etf_mask, equity_col].sum())
 
     # quantity > 0 filter to exclude zero-quantity rows
     if "quantity" in holdings.columns:
         holdings["quantity"] = pd.to_numeric(holdings["quantity"], errors="coerce").fillna(0.0)
-        etf_equity    = float(holdings.loc[etf_mask    & (holdings["quantity"] > 0), equity_col].sum())
-        active_equity = float(holdings.loc[(~etf_mask) & (holdings["quantity"] > 0), equity_col].sum())
+        etf_equity = float(holdings.loc[etf_mask & (holdings["quantity"] > 0), equity_col].sum())
+        active_equity = float(
+            holdings.loc[(~etf_mask) & (holdings["quantity"] > 0), equity_col].sum()
+        )
 
     total_invested = etf_equity + active_equity
-    denom          = max(total_invested, 1e-9)
+    denom = max(total_invested, 1e-9)
 
     return {
-        "total_invested":  total_invested,
-        "etf_equity":      etf_equity,
-        "active_equity":   active_equity,
-        "etf_pct":         etf_equity    / denom,
-        "active_pct":      active_equity / denom,
-        "target_etf_pct":  index_pct_target,
-        "etf_drift_pct":   (etf_equity / denom) - index_pct_target,
-        "n_etf_positions":    int(etf_mask.sum()),
+        "total_invested": total_invested,
+        "etf_equity": etf_equity,
+        "active_equity": active_equity,
+        "etf_pct": etf_equity / denom,
+        "active_pct": active_equity / denom,
+        "target_etf_pct": index_pct_target,
+        "etf_drift_pct": (etf_equity / denom) - index_pct_target,
+        "n_etf_positions": int(etf_mask.sum()),
         "n_active_positions": int((~etf_mask).sum()),
     }
 
@@ -387,10 +395,9 @@ def _render_allocation_metrics(state: dict) -> None:
 
     st.markdown("---")
     cc1, cc2, cc3 = st.columns(3)
-    cc1.metric("Target ETF %",  f"{state['target_etf_pct']:.1%}")
-    cc2.metric("Actual ETF %",  f"{state['etf_pct']:.1%}")
-    cc3.metric("Drift",         f"{state['etf_drift_pct']:+.1%}",
-               delta_color="inverse")
+    cc1.metric("Target ETF %", f"{state['target_etf_pct']:.1%}")
+    cc2.metric("Actual ETF %", f"{state['etf_pct']:.1%}")
+    cc3.metric("Drift", f"{state['etf_drift_pct']:+.1%}", delta_color="inverse")
 
 
 def _render_position_breakdown(holdings: pd.DataFrame, etfs: list[str]) -> None:
@@ -410,23 +417,29 @@ def _render_position_breakdown(holdings: pd.DataFrame, etfs: list[str]) -> None:
 
     df["sleeve"] = df["symbol"].apply(lambda s: "ETF/core" if s in etfs else "active")
 
-    etf_df    = df[df["sleeve"] == "ETF/core"][["symbol", equity_col]].sort_values(equity_col, ascending=False)
-    active_df = df[df["sleeve"] == "active"][["symbol", equity_col]].sort_values(equity_col, ascending=False)
+    etf_df = df[df["sleeve"] == "ETF/core"][["symbol", equity_col]].sort_values(
+        equity_col, ascending=False
+    )
+    active_df = df[df["sleeve"] == "active"][["symbol", equity_col]].sort_values(
+        equity_col, ascending=False
+    )
 
     col1, col2 = st.columns(2)
     with col1:
         st.markdown(f"**ETF Sleeve** ({len(etf_df)} positions)")
         if not etf_df.empty:
             etf_df[equity_col] = etf_df[equity_col].map("${:,.0f}".format)
-            st.dataframe(etf_df.rename(columns={equity_col: "Equity"}),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                etf_df.rename(columns={equity_col: "Equity"}), width="stretch", hide_index=True
+            )
     with col2:
         st.markdown(f"**Active Sleeve** ({len(active_df)} positions)")
         if not active_df.empty:
             top = active_df.head(20)
             top[equity_col] = top[equity_col].map("${:,.0f}".format)
-            st.dataframe(top.rename(columns={equity_col: "Equity"}),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                top.rename(columns={equity_col: "Equity"}), width="stretch", hide_index=True
+            )
             if len(active_df) > 20:
                 st.caption(f"… and {len(active_df) - 20} more positions")
 
@@ -464,8 +477,15 @@ def _render_capital_sources(events: pd.DataFrame) -> None:
     st.dataframe(summary, width="stretch", hide_index=True)
 
     with st.expander("View all events"):
-        display_cols = ["event_date", "event_type", "source_symbol", "destination",
-                        "amount", "etf_pct_routed", "notes"]
+        display_cols = [
+            "event_date",
+            "event_type",
+            "source_symbol",
+            "destination",
+            "amount",
+            "etf_pct_routed",
+            "notes",
+        ]
         show = recent[[c for c in display_cols if c in recent.columns]].sort_values(
             "event_date", ascending=False
         )
@@ -477,6 +497,7 @@ def _load_concentration_report() -> tuple[object | None, str]:
     """Run concentration check and return (report, error_msg)."""
     try:
         from portfolio.exposure.cluster_concentration import run_concentration_check
+
         report = run_concentration_check()
         return report, ""
     except Exception as exc:
@@ -499,9 +520,9 @@ def _render_concentration_diagnostics() -> None:
         return
 
     max_cluster = float(params.get("max_cluster_weight", 0.35))
-    max_sector  = float(params.get("max_sector_weight",  0.40))
-    n_clusters  = int(params.get("n_clusters", 6))
-    method      = str(params.get("cluster_method", "pca"))
+    max_sector = float(params.get("max_sector_weight", 0.40))
+    n_clusters = int(params.get("n_clusters", 6))
+    method = str(params.get("cluster_method", "pca"))
 
     with st.spinner(f"Running {method.upper()} + KMeans({n_clusters}) concentration check…"):
         report, err = _load_concentration_report()
@@ -516,10 +537,7 @@ def _render_concentration_diagnostics() -> None:
     # ── Violation banner ──────────────────────────────────────────────────────
     if report.has_violations:
         lines = report.summary_lines()
-        st.error(
-            "⚠️ **Active sleeve concentration violations detected**\n\n"
-            + "\n\n".join(lines)
-        )
+        st.error("⚠️ **Active sleeve concentration violations detected**\n\n" + "\n\n".join(lines))
     else:
         st.success(
             f"✅ No concentration violations  "
@@ -538,29 +556,32 @@ def _render_concentration_diagnostics() -> None:
     with cc1:
         st.markdown("**Cluster concentration** (active sleeve)")
         if report.cluster_weights:
-            labels  = [f"Cluster {k}" for k in report.cluster_weights]
+            labels = [f"Cluster {k}" for k in report.cluster_weights]
             weights = list(report.cluster_weights.values())
-            colors  = [
-                "#e74c3c" if w > max_cluster else "#3498db"
-                for w in weights
-            ]
-            fig = go.Figure(go.Bar(
-                x=labels, y=[w * 100 for w in weights],
-                marker_color=colors,
-                text=[f"{w:.1%}" for w in weights],
-                textposition="outside",
-            ))
+            colors = ["#e74c3c" if w > max_cluster else "#3498db" for w in weights]
+            fig = go.Figure(
+                go.Bar(
+                    x=labels,
+                    y=[w * 100 for w in weights],
+                    marker_color=colors,
+                    text=[f"{w:.1%}" for w in weights],
+                    textposition="outside",
+                )
+            )
             fig.add_hline(
-                y=max_cluster * 100, line_dash="dash",
+                y=max_cluster * 100,
+                line_dash="dash",
                 line_color="#f39c12",
                 annotation_text=f"limit {max_cluster:.0%}",
                 annotation_position="top right",
             )
             fig.update_layout(
-                height=300, margin=dict(l=10, r=10, t=20, b=40),
+                height=300,
+                margin=dict(l=10, r=10, t=20, b=40),
                 yaxis=dict(title="%", gridcolor="#2d3436"),
                 xaxis=dict(gridcolor="#2d3436"),
-                paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+                paper_bgcolor="#0e1117",
+                plot_bgcolor="#0e1117",
                 font=dict(color="#cdd6f4", size=10),
                 showlegend=False,
             )
@@ -573,30 +594,33 @@ def _render_concentration_diagnostics() -> None:
         if report.sector_weights:
             # Top 10 sectors only to keep chart readable
             top_sec = dict(list(report.sector_weights.items())[:10])
-            s_labels  = list(top_sec.keys())
+            s_labels = list(top_sec.keys())
             s_weights = list(top_sec.values())
-            s_colors  = [
-                "#e74c3c" if w > max_sector else "#2ecc71"
-                for w in s_weights
-            ]
-            fig2 = go.Figure(go.Bar(
-                x=[w * 100 for w in s_weights], y=s_labels,
-                orientation="h",
-                marker_color=s_colors,
-                text=[f"{w:.1%}" for w in s_weights],
-                textposition="outside",
-            ))
+            s_colors = ["#e74c3c" if w > max_sector else "#2ecc71" for w in s_weights]
+            fig2 = go.Figure(
+                go.Bar(
+                    x=[w * 100 for w in s_weights],
+                    y=s_labels,
+                    orientation="h",
+                    marker_color=s_colors,
+                    text=[f"{w:.1%}" for w in s_weights],
+                    textposition="outside",
+                )
+            )
             fig2.add_vline(
-                x=max_sector * 100, line_dash="dash",
+                x=max_sector * 100,
+                line_dash="dash",
                 line_color="#f39c12",
                 annotation_text=f"limit {max_sector:.0%}",
                 annotation_position="top right",
             )
             fig2.update_layout(
-                height=300, margin=dict(l=10, r=60, t=20, b=20),
+                height=300,
+                margin=dict(l=10, r=60, t=20, b=20),
                 xaxis=dict(title="%", gridcolor="#2d3436", showticklabels=False),
                 yaxis=dict(gridcolor="#2d3436"),
-                paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+                paper_bgcolor="#0e1117",
+                plot_bgcolor="#0e1117",
                 font=dict(color="#cdd6f4", size=10),
                 showlegend=False,
             )

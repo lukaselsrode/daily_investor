@@ -32,11 +32,11 @@ logger = logging.getLogger(__name__)
 # Major drawdown/stress regimes within the cache's reach (benchmark axis starts
 # 2006-07). Calendar dates; rows are matched on the precomp's trading calendar.
 DEFAULT_EPISODES: dict[str, dict[str, str]] = {
-    "gfc_2008":       {"start": "2007-10-01", "end": "2009-06-30"},
+    "gfc_2008": {"start": "2007-10-01", "end": "2009-06-30"},
     "euro_debt_2011": {"start": "2011-05-01", "end": "2011-12-31"},
-    "china_2015":     {"start": "2015-06-01", "end": "2016-03-31"},
-    "q4_2018":        {"start": "2018-09-01", "end": "2018-12-31"},
-    "covid_2020":     {"start": "2020-02-01", "end": "2020-08-31"},
+    "china_2015": {"start": "2015-06-01", "end": "2016-03-31"},
+    "q4_2018": {"start": "2018-09-01", "end": "2018-12-31"},
+    "covid_2020": {"start": "2020-02-01", "end": "2020-08-31"},
     "inflation_2022": {"start": "2022-01-01", "end": "2022-12-31"},
 }
 
@@ -108,8 +108,7 @@ def stress_gauntlet(
         start, end = str(ep["start"]), str(ep["end"])
         i0 = int(np.searchsorted(dates, start))
         i1 = int(np.searchsorted(dates, end, side="right"))
-        row: dict = {"episode": name, "start": start, "end": end,
-                     "status": "ok", "n_days": i1 - i0}
+        row: dict = {"episode": name, "start": start, "end": end, "status": "ok", "n_days": i1 - i0}
         if i0 == 0 and len(dates) and str(dates[0]) > start:
             row.update(status="skipped: predates data axis", n_days=0)
             rows.append(row)
@@ -140,9 +139,13 @@ def stress_gauntlet(
         inc_exc = inc.total_return - inc.benchmark_twr
         delta = sel_exc - inc_exc
         row.update(
-            incumbent_excess=inc_exc, selected_excess=sel_exc, delta=delta,
-            incumbent_max_drawdown=inc.max_drawdown, selected_max_drawdown=sel.max_drawdown,
-            incumbent_turnover=inc.turnover_estimate, selected_turnover=sel.turnover_estimate,
+            incumbent_excess=inc_exc,
+            selected_excess=sel_exc,
+            delta=delta,
+            incumbent_max_drawdown=inc.max_drawdown,
+            selected_max_drawdown=sel.max_drawdown,
+            incumbent_turnover=inc.turnover_estimate,
+            selected_turnover=sel.turnover_estimate,
         )
         rows.append(row)
 

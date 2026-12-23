@@ -6,6 +6,7 @@ random windows that are fully inside a selected regime.
 
 Read-only research module: it never writes config or places orders.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -158,7 +159,12 @@ def _summary_from_window_results(
     med_dd = float(np.median(dds))
     med_turnover = float(np.median(turns))
     robust = compute_robust_score(
-        med_excess, med_sharpe, pct_beating, worst_decile_dd, med_turnover, std_excess,
+        med_excess,
+        med_sharpe,
+        pct_beating,
+        worst_decile_dd,
+        med_turnover,
+        std_excess,
     )
 
     active_median_excess = None
@@ -268,7 +274,9 @@ def run_single_window(
             if sim.active_equity_curve is not None and len(sim.active_equity_curve) > 0
             else None
         ),
-        wins_benchmark_active=(sim.active_excess_return > 0 if sim.active_excess_return is not None else None),
+        wins_benchmark_active=(
+            sim.active_excess_return > 0 if sim.active_excess_return is not None else None
+        ),
     )
 
 
@@ -339,10 +347,12 @@ def run_regime_sizing_grid_on_starts(
             )
             wr.window_id = window_id
             window_results.append(wr)
-        results.append(SizingResult(
-            variant=variant,
-            summary=_summary_from_window_results(window_results, params, window_days, scope),
-        ))
+        results.append(
+            SizingResult(
+                variant=variant,
+                summary=_summary_from_window_results(window_results, params, window_days, scope),
+            )
+        )
     return results
 
 
@@ -351,19 +361,21 @@ def result_rows(results: Iterable[SizingResult]) -> list[dict]:
     rows: list[dict] = []
     for result in results:
         s = result.summary
-        rows.append({
-            "variant": result.variant.name,
-            "index_pct": result.variant.index_pct,
-            "active_pct": 1.0 - result.variant.index_pct,
-            "max_buys": result.variant.max_buys,
-            "n_windows": s.n_windows,
-            "window_days": s.window_days,
-            "median_excess": s.median_excess_return,
-            "pct_beating": s.pct_beating_benchmark,
-            "median_sharpe": s.median_sharpe,
-            "median_drawdown": s.median_drawdown,
-            "robust_score": s.robust_score,
-            "median_strategy_return": s.median_strategy_return,
-            "median_benchmark_return": s.median_benchmark_return,
-        })
+        rows.append(
+            {
+                "variant": result.variant.name,
+                "index_pct": result.variant.index_pct,
+                "active_pct": 1.0 - result.variant.index_pct,
+                "max_buys": result.variant.max_buys,
+                "n_windows": s.n_windows,
+                "window_days": s.window_days,
+                "median_excess": s.median_excess_return,
+                "pct_beating": s.pct_beating_benchmark,
+                "median_sharpe": s.median_sharpe,
+                "median_drawdown": s.median_drawdown,
+                "robust_score": s.robust_score,
+                "median_strategy_return": s.median_strategy_return,
+                "median_benchmark_return": s.median_benchmark_return,
+            }
+        )
     return rows

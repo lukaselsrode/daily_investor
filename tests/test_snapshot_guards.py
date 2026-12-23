@@ -9,6 +9,9 @@ forward-IC, and the rescore loop. Guards:
      contract columns (symbol, value_metric) — returns an empty Path, no file.
   2. list_snapshots skips parquets whose schema lacks the contract columns.
   3. rescore_snapshots tallies malformed files as errors instead of rescoring.
+  4. save_snapshot refuses a frame below MIN_SNAPSHOT_ROW_RATIO of the previous
+     stored snapshot's rows (a ~900-row Wikipedia-fallback universe once entered
+     a ~6,200-row history); with no previous snapshot only the absolute floor applies.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import pytest
 
 import strategy.snapshots as snap
 from strategy.snapshots import (
+    MIN_SNAPSHOT_ROW_RATIO,
     MIN_SNAPSHOT_ROWS,
     list_snapshots,
     rescore_snapshots,
@@ -81,3 +85,48 @@ def test_rescore_skips_malformed(snap_dir, tmp_path):
     assert report.files_rescored == 0
     assert report.files_skipped_error == 1
     assert "malformed" in report.errors[0]
+
+
+def test_save_refuses_partial_universe_collapse(snap_dir):
+    import datetime as dt
+
+    full = 20 * MIN_SNAPSHOT_ROWS
+    first = save_snapshot(_scored_frame(full), date=dt.datetime(2026, 12, 2, 17, 47))
+    assert first.exists()   # first-ever snapshot: only the absolute floor applies
+
+    # Well above the absolute floor, but a fraction of yesterday's universe.
+    collapsed = int(full * MIN_SNAPSHOT_ROW_RATIO) - 1
+    assert collapsed > MIN_SNAPSHOT_ROWS
+    path = save_snapshot(_scored_frame(collapsed), date=dt.datetime(2026, 12, 3, 9, 10))
+    assert path == snap.Path()
+    assert [p.name for p in snap_dir.glob("*.parquet")] == [first.name]
+
+    # Ordinary day-to-day drift is accepted.
+    ok = save_snapshot(
+        _scored_frame(int(full * MIN_SNAPSHOT_ROW_RATIO) + 1),
+        date=dt.datetime(2026, 12, 3, 17, 48),
+    )
+    assert ok.exists()
+
+
+def test_row_ratio_compares_against_previous_not_newest(snap_dir):
+    import datetime as dt
+
+    # Backfilling an older, smaller-universe vintage must be judged against the
+    # snapshot BEFORE it, not against today's much larger one.
+    save_snapshot(_scored_frame(100), date=dt.datetime(2026, 5, 1))
+    save_snapshot(_scored_frame(1000), date=dt.datetime(2026, 12, 1))
+    path = save_snapshot(_scored_frame(110), date=dt.datetime(2026, 5, 2))
+    assert path.exists()
+
+
+def test_row_ratio_ignores_malformed_and_backup_files(snap_dir):
+    import datetime as dt
+
+    # Neither a schema-less junk parquet nor a .bak copy is a reference point.
+    _scored_frame(5000).drop(columns=["value_metric"]).to_parquet(
+        snap_dir / "2026_08_01_09_00.parquet", index=False
+    )
+    _scored_frame(5000).to_parquet(snap_dir / "2026_08_01_10_00.bak.parquet", index=False)
+    path = save_snapshot(_scored_frame(MIN_SNAPSHOT_ROWS), date=dt.datetime(2026, 8, 2))
+    assert path.exists()

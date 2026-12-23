@@ -16,6 +16,7 @@ Public API
 sample_weight_simplex(n_samples, n_dims, seed) -> np.ndarray  shape (n_samples, n_dims)
 run_random_weight_tune(precomp, base_params, ..., preset=None) -> RandomTuneResult
 """
+
 from __future__ import annotations
 
 import logging
@@ -50,6 +51,7 @@ _SCORE_WEIGHT_IDXS: frozenset[int] = frozenset({0, 1, 2, 3})
 # ---------------------------------------------------------------------------
 # Simplex sampler
 # ---------------------------------------------------------------------------
+
 
 def sample_weight_simplex(
     n_samples: int,
@@ -87,6 +89,7 @@ def _weight_bounds_from_config() -> list[tuple[float, float]]:
     """Read score-weight bounds from the tuning section of config."""
     try:
         from util import TUNING_PARAMS
+
         pb = TUNING_PARAMS.get("parameter_bounds", {})
         defaults = [(0.01, 0.90)] * 4
         paths = [
@@ -99,7 +102,9 @@ def _weight_bounds_from_config() -> list[tuple[float, float]]:
         for i, path in enumerate(paths):
             b = pb.get(path)
             if b:
-                bounds.append((float(b.get("min", defaults[i][0])), float(b.get("max", defaults[i][1]))))
+                bounds.append(
+                    (float(b.get("min", defaults[i][0])), float(b.get("max", defaults[i][1])))
+                )
             else:
                 bounds.append(defaults[i])
         return bounds
@@ -111,14 +116,16 @@ def _weight_bounds_from_config() -> list[tuple[float, float]]:
 # Result dataclasses
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class WeightCandidate:
     """A single sampled parameter combination and its robustness evaluation."""
+
     sample_id: int
-    active_values: np.ndarray       # shape (n_active,) — values for active params
-    active_names: list[str]         # PARAM_NAMES for each active value
-    full_params: np.ndarray         # shape (15,) — complete params vector
-    summary: RandomWindowSummary    # representative summary for display
+    active_values: np.ndarray  # shape (n_active,) — values for active params
+    active_names: list[str]  # PARAM_NAMES for each active value
+    full_params: np.ndarray  # shape (15,) — complete params vector
+    summary: RandomWindowSummary  # representative summary for display
     robust_score: float
     rank: int = 0
     scan_result: RobustScanResult | None = None  # populated when run_matrix used
@@ -133,23 +140,26 @@ class WeightCandidate:
 
     def to_row(self) -> dict:
         d = self.weights_dict()
-        d.update({
-            "rank":            self.rank,
-            "robust_score":    round(self.robust_score, 4),
-            "median_excess":   round(self.summary.median_excess_return, 4),
-            "median_sharpe":   round(self.summary.median_sharpe, 3),
-            "median_drawdown": round(self.summary.median_drawdown, 4),
-            "pct_beating":     round(self.summary.pct_beating_benchmark, 3),
-            "worst_decile_dd": round(self.summary.worst_decile_drawdown, 4),
-            "std_excess":      round(self.summary.std_excess_return, 4),
-            "n_windows":       self.summary.n_windows,
-        })
+        d.update(
+            {
+                "rank": self.rank,
+                "robust_score": round(self.robust_score, 4),
+                "median_excess": round(self.summary.median_excess_return, 4),
+                "median_sharpe": round(self.summary.median_sharpe, 3),
+                "median_drawdown": round(self.summary.median_drawdown, 4),
+                "pct_beating": round(self.summary.pct_beating_benchmark, 3),
+                "worst_decile_dd": round(self.summary.worst_decile_drawdown, 4),
+                "std_excess": round(self.summary.std_excess_return, 4),
+                "n_windows": self.summary.n_windows,
+            }
+        )
         return d
 
 
 @dataclass
 class RandomTuneResult:
     """Output of run_random_weight_tune — ranked candidates + current-config comparison."""
+
     n_samples: int
     n_windows: int
     window_days: int
@@ -157,7 +167,7 @@ class RandomTuneResult:
     active_param_names: list[str] = field(default_factory=list)
     candidates: list[WeightCandidate] = field(default_factory=list)
     best_candidate: WeightCandidate | None = None
-    current_weights: np.ndarray | None = None   # active param values for current config
+    current_weights: np.ndarray | None = None  # active param values for current config
     current_summary: RandomWindowSummary | None = None
     current_scan_result: RobustScanResult | None = None  # populated when run_matrix used
     warnings: list[str] = field(default_factory=list)
@@ -179,24 +189,34 @@ class RandomTuneResult:
             return None
 
         _PARAM_DISPLAY: dict[str, str] = {
-            "sw_value": "Value", "sw_quality": "Quality",
-            "sw_income": "Income", "sw_momentum": "Momentum",
-            "index_pct": "Index %", "metric_threshold": "Metric threshold",
-            "take_profit_pct": "Take-profit %", "sell_weak_below": "Sell-weak below",
-            "trailing_stop": "Trailing stop", "value_pe_weight": "P/E weight",
-            "mom_rs3m": "RS 3m", "mom_rs6m": "RS 6m",
-            "mom_radj": "Risk-adj 3m", "mom_trend": "Trend", "mom_r1m": "Return 1m",
+            "sw_value": "Value",
+            "sw_quality": "Quality",
+            "sw_income": "Income",
+            "sw_momentum": "Momentum",
+            "index_pct": "Index %",
+            "metric_threshold": "Metric threshold",
+            "take_profit_pct": "Take-profit %",
+            "sell_weak_below": "Sell-weak below",
+            "trailing_stop": "Trailing stop",
+            "value_pe_weight": "P/E weight",
+            "mom_rs3m": "RS 3m",
+            "mom_rs6m": "RS 6m",
+            "mom_radj": "Risk-adj 3m",
+            "mom_trend": "Trend",
+            "mom_r1m": "Return 1m",
         }
 
-        best_d   = self.best_candidate.weights_dict()
+        best_d = self.best_candidate.weights_dict()
         curr_arr = self.current_weights
         curr_sum = self.current_summary
 
         rows = []
         for i, name in enumerate(self.active_param_names):
             label = _PARAM_DISPLAY.get(name, name)
-            bval  = best_d.get(name, float("nan"))
-            cval  = float(curr_arr[i]) if curr_arr is not None and i < len(curr_arr) else float("nan")
+            bval = best_d.get(name, float("nan"))
+            cval = (
+                float(curr_arr[i]) if curr_arr is not None and i < len(curr_arr) else float("nan")
+            )
 
             # Format: percentage for most, small decimal for sub-weights
             if "pct" in name or "stop" in name or "weak" in name:
@@ -208,7 +228,9 @@ class RandomTuneResult:
 
             try:
                 b_str = fmt.format(bval)
-                c_str = fmt.format(cval) if not (isinstance(cval, float) and np.isnan(cval)) else "—"
+                c_str = (
+                    fmt.format(cval) if not (isinstance(cval, float) and np.isnan(cval)) else "—"
+                )
             except Exception:
                 b_str, c_str = str(bval), str(cval)
 
@@ -217,21 +239,40 @@ class RandomTuneResult:
         # Append robustness metrics
         best_sum = self.best_candidate.summary
         robustness_rows = [
-            ("robust_score",        f"{self.best_candidate.robust_score:+.4f}",
-             f"{curr_sum.robust_score:+.4f}" if curr_sum else "—"),
-            ("median excess",       f"{best_sum.median_excess_return:+.1%}",
-             f"{curr_sum.median_excess_return:+.1%}" if curr_sum else "—"),
-            ("median Sharpe",       f"{best_sum.median_sharpe:.3f}",
-             f"{curr_sum.median_sharpe:.3f}" if curr_sum else "—"),
-            ("median drawdown",     f"{best_sum.median_drawdown:.1%}",
-             f"{curr_sum.median_drawdown:.1%}" if curr_sum else "—"),
-            ("% beating benchmark", f"{best_sum.pct_beating_benchmark:.0%}",
-             f"{curr_sum.pct_beating_benchmark:.0%}" if curr_sum else "—"),
-            ("worst-decile DD",     f"{best_sum.worst_decile_drawdown:.1%}",
-             f"{curr_sum.worst_decile_drawdown:.1%}" if curr_sum else "—"),
+            (
+                "robust_score",
+                f"{self.best_candidate.robust_score:+.4f}",
+                f"{curr_sum.robust_score:+.4f}" if curr_sum else "—",
+            ),
+            (
+                "median excess",
+                f"{best_sum.median_excess_return:+.1%}",
+                f"{curr_sum.median_excess_return:+.1%}" if curr_sum else "—",
+            ),
+            (
+                "median Sharpe",
+                f"{best_sum.median_sharpe:.3f}",
+                f"{curr_sum.median_sharpe:.3f}" if curr_sum else "—",
+            ),
+            (
+                "median drawdown",
+                f"{best_sum.median_drawdown:.1%}",
+                f"{curr_sum.median_drawdown:.1%}" if curr_sum else "—",
+            ),
+            (
+                "% beating benchmark",
+                f"{best_sum.pct_beating_benchmark:.0%}",
+                f"{curr_sum.pct_beating_benchmark:.0%}" if curr_sum else "—",
+            ),
+            (
+                "worst-decile DD",
+                f"{best_sum.worst_decile_drawdown:.1%}",
+                f"{curr_sum.worst_decile_drawdown:.1%}" if curr_sum else "—",
+            ),
         ]
-        rows.extend({"metric": m, "best_config": b, "current_config": c}
-                    for m, b, c in robustness_rows)
+        rows.extend(
+            {"metric": m, "best_config": b, "current_config": c} for m, b, c in robustness_rows
+        )
 
         return pd.DataFrame(rows)
 
@@ -241,6 +282,7 @@ class RandomTuneResult:
             return ""
 
         from tuning.constants import PARAM_NAMES
+
         d = self.best_candidate.weights_dict()
 
         # Map PARAM_NAMES → config path via IDX_TO_CONFIG_PATH
@@ -248,20 +290,22 @@ class RandomTuneResult:
 
         nested: dict = {}
         for name, val in d.items():
-            path  = name_to_path.get(name, name)
+            path = name_to_path.get(name, name)
             parts = path.split(".")
-            cur   = nested
+            cur = nested
             for p in parts[:-1]:
                 cur = cur.setdefault(p, {})
             cur[parts[-1]] = round(float(val), 4)
 
         import yaml
+
         return yaml.dump(nested, default_flow_style=False, sort_keys=False)
 
 
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
+
 
 def run_random_weight_tune(
     precomp: PrecomputedData,
@@ -309,7 +353,7 @@ def run_random_weight_tune(
     # tails). get_default_params() returns only the 16-element base; tuning presets
     # may activate higher slots (e.g. slot 46 regime tilt), so pad from the
     # full-length _current_params() to keep base_params[active_idxs] in-bounds.
-    active_idxs  = _get_active_indices(scope=scope, preset=preset)
+    active_idxs = _get_active_indices(scope=scope, preset=preset)
     if active_idxs and max(active_idxs) >= len(base_params):
         full = _current_params()
         if len(full) > len(base_params):
@@ -317,11 +361,11 @@ def run_random_weight_tune(
             padded[: len(base_params)] = base_params
             base_params = padded
 
-    eff_bounds   = _effective_bounds(scope=scope, preset=preset)
+    eff_bounds = _effective_bounds(scope=scope, preset=preset)
     active_names = [PARAM_NAMES[i] for i in active_idxs]
-    active_bnds  = [eff_bounds[i] for i in active_idxs]
+    active_bnds = [eff_bounds[i] for i in active_idxs]
 
-    use_simplex = (set(active_idxs) == _SCORE_WEIGHT_IDXS)
+    use_simplex = set(active_idxs) == _SCORE_WEIGHT_IDXS
 
     if use_simplex:
         simplex_bounds = _weight_bounds_from_config() if respect_config_bounds else None
@@ -348,8 +392,9 @@ def run_random_weight_tune(
     def _evaluate(params_i, eval_seed):
         """Evaluate params_i via run_matrix scan or single window_backtest."""
         if run_matrix is not None:
-            scan = run_robust_scan(precomp, params_i, run_matrix, scope=scope,
-                                   regime_scope=regime_scope)
+            scan = run_robust_scan(
+                precomp, params_i, run_matrix, scope=scope, regime_scope=regime_scope
+            )
             rep_summary = scan.aggregate_summary()
             if rep_summary is None:
                 return None, None
@@ -357,7 +402,8 @@ def run_random_weight_tune(
             return rep_summary, rank_score, scan
         else:
             summary = random_window_backtest(
-                precomp, params_i,
+                precomp,
+                params_i,
                 n_windows=n_windows,
                 window_days=window_days,
                 seed=eval_seed,
@@ -393,15 +439,17 @@ def run_random_weight_tune(
             if result[0] is None:
                 continue
             summary, rank_score, scan = result
-            candidates.append(WeightCandidate(
-                sample_id=idx,
-                active_values=active_vals.copy(),
-                active_names=active_names,
-                full_params=params_i.copy(),
-                summary=summary,
-                robust_score=rank_score,
-                scan_result=scan,
-            ))
+            candidates.append(
+                WeightCandidate(
+                    sample_id=idx,
+                    active_values=active_vals.copy(),
+                    active_names=active_names,
+                    full_params=params_i.copy(),
+                    summary=summary,
+                    robust_score=rank_score,
+                    scan_result=scan,
+                )
+            )
         except Exception as exc:
             logger.warning("Sample %d failed: %s", idx, exc)
             warnings.append(f"Sample {idx} failed: {exc}")

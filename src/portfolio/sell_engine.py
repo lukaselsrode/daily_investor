@@ -51,8 +51,9 @@ _THESIS_CONFIRM_EVALS = int(SELL_RULES.get("thesis_exit_confirm_evals", 2))
 _TRAIL_ARM_GAIN = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
 
 
-def trailing_stop_armed(peak_price: float | None, cost_basis: float | None,
-                        arm_gain: float | None = None) -> bool:
+def trailing_stop_armed(
+    peak_price: float | None, cost_basis: float | None, arm_gain: float | None = None
+) -> bool:
     """True when the trailing stop may fire for this position.
 
     Armed once the peak has cleared cost * (1 + arm_gain). With arm_gain <= 0 the
@@ -95,17 +96,17 @@ class SellDecisionEngine:
             percent_change = pct_raw / 100.0
 
         if percent_change is None:
-            avg   = safe_float(holding.get("average_buy_price"))
+            avg = safe_float(holding.get("average_buy_price"))
             price = safe_float(holding.get("price"))
             if avg and avg > 0 and price:
                 percent_change = (price / avg) - 1.0
 
-        value_metric:    float | None = None
-        quality_score:   float | None = None
-        yield_trap_flag: bool  | None = None
+        value_metric: float | None = None
+        quality_score: float | None = None
+        yield_trap_flag: bool | None = None
 
         if metrics_row is not None:
-            value_metric  = safe_float(metrics_row.get("value_metric"))
+            value_metric = safe_float(metrics_row.get("value_metric"))
             quality_score = safe_float(metrics_row.get("quality_score"))
             yt = metrics_row.get("yield_trap_flag")
             if yt is not None:
@@ -123,27 +124,30 @@ class SellDecisionEngine:
         except Exception:
             pass
 
-        stop_loss   = SELL_RULES["stop_loss_pct"]
+        stop_loss = SELL_RULES["stop_loss_pct"]
         take_profit = SELL_RULES["take_profit_pct"]
-        sell_weak   = SELL_RULES["sell_weak_value_below"]
-        sell_yt     = SELL_RULES["sell_yield_trap"]
-        sell_lq     = SELL_RULES["sell_low_quality_below"]
-        min_days    = SELL_RULES["min_days_held_before_value_exit"]
+        sell_weak = SELL_RULES["sell_weak_value_below"]
+        sell_yt = SELL_RULES["sell_yield_trap"]
+        sell_lq = SELL_RULES["sell_low_quality_below"]
+        min_days = SELL_RULES["min_days_held_before_value_exit"]
 
         # Defensive-regime stop tightening (regime.defensive.stop_loss_tighten):
         # raise the stop floor by the configured amount in a defensive tape
         # (e.g. -0.30 → -0.25), cutting losers faster when the regime says
         # de-risk. This knob existed in config/UI but was never consumed.
+        # Applied AFTER the archetype deeper-drawdown widening below, as the
+        # simulator does (-0.30 * 1.5 + 0.05 = -0.40, not (-0.30 + 0.05) * 1.5).
+        _tighten = 0.0
         if regime == "defensive":
-            _tighten = float(REGIME_PARAMS.get("defensive", {}).get("stop_loss_tighten", 0.0))
-            if _tighten > 0:
-                stop_loss = stop_loss + _tighten
+            _tighten = max(
+                0.0, float(REGIME_PARAMS.get("defensive", {}).get("stop_loss_tighten", 0.0))
+            )
 
         # Archetype-aware overrides (position management only — hard sells are unchanged)
         _arch_enabled = ARCHETYPE_PARAMS.get("enabled", False)
         if _arch_enabled and archetype_policy is not None:
             take_profit = archetype_policy.harvest_profit_threshold
-            min_days    = max(min_days, archetype_policy.minimum_hold_days)
+            min_days = max(min_days, archetype_policy.minimum_hold_days)
 
         base: Any = dict(
             percent_change=percent_change,
@@ -177,6 +181,7 @@ class SellDecisionEngine:
         if _arch_active and archetype_policy.allow_deeper_drawdown:
             _eff_stop_loss = stop_loss * _DEEPER_DD_FACTOR
             _stop_source = "archetype_rule"
+        _eff_stop_loss = _eff_stop_loss + _tighten
         if percent_change is not None and percent_change <= _eff_stop_loss:
             return SellDecision(
                 symbol=symbol,
@@ -197,14 +202,21 @@ class SellDecisionEngine:
             current_p = safe_float(holding.get("price"))
             # Cost basis for arming: broker average, else back out of percent_change.
             cost_basis = safe_float(holding.get("average_buy_price"))
-            if (not cost_basis or cost_basis <= 0) and current_p and percent_change is not None \
-                    and percent_change > -1.0:
+            if (
+                (not cost_basis or cost_basis <= 0)
+                and current_p
+                and percent_change is not None
+                and percent_change > -1.0
+            ):
                 cost_basis = current_p / (1.0 + percent_change)
             _armed = trailing_stop_armed(peak_price, cost_basis)
             if current_p is not None and not _armed:
                 logger.debug(
                     "%s: trailing stop disarmed — peak $%.2f < cost $%.2f x (1 + %.0f%%)",
-                    symbol, peak_price, cost_basis or 0.0, _TRAIL_ARM_GAIN * 100,
+                    symbol,
+                    peak_price,
+                    cost_basis or 0.0,
+                    _TRAIL_ARM_GAIN * 100,
                 )
             if current_p is not None and _armed:
                 drawdown = (current_p / peak_price) - 1.0
@@ -271,13 +283,13 @@ class SellDecisionEngine:
                 if _arch_active
                 else _trim["trim_min_gain_pct"]
             )
-            _trim_fraction     = _trim["trim_fraction"]
-            _trim_score_below  = float(_trim["trim_score_below"])
+            _trim_fraction = _trim["trim_fraction"]
+            _trim_score_below = float(_trim["trim_score_below"])
 
-            _profitable       = percent_change >= _trim_min_gain
+            _profitable = percent_change >= _trim_min_gain
             _thesis_weakening = (
                 value_metric is not None
-                and value_metric >= sell_weak       # not yet thesis_exit territory
+                and value_metric >= sell_weak  # not yet thesis_exit territory
                 and value_metric < _trim_score_below  # weakened enough → trim
             )
 
@@ -343,9 +355,13 @@ class SellDecisionEngine:
         _oc = EXIT_DECISION_PARAMS.get("opportunity_cost", {}) or {}
         if _oc.get("enabled") and stall_days is not None:
             cur_price = safe_float(holding.get("price"))
-            momentum  = safe_float(metrics_row.get("momentum_score")) if metrics_row is not None else None
+            momentum = (
+                safe_float(metrics_row.get("momentum_score")) if metrics_row is not None else None
+            )
             progressing = is_progress(
-                cur_price, peak_price, momentum,
+                cur_price,
+                peak_price,
+                momentum,
                 float(_oc.get("reclaim_band", 0.03)),
                 float(_oc.get("progress_momentum_floor", 0.10)),
             )
@@ -433,18 +449,24 @@ def evaluate_sell_candidate(
     the canonical interface going forward.
     """
     d = _engine.evaluate(
-        symbol, holding, metrics_row, peak_price, archetype_policy, stall_days, weak_streak,
+        symbol,
+        holding,
+        metrics_row,
+        peak_price,
+        archetype_policy,
+        stall_days,
+        weak_streak,
         regime=regime,
     )
     return {
-        "should_sell":    d.should_sell,
-        "reason":         d.reason,
-        "severity":       d.severity,
-        "exit_type":      d.exit_type,
-        "trim_fraction":  d.trim_fraction,
+        "should_sell": d.should_sell,
+        "reason": d.reason,
+        "severity": d.severity,
+        "exit_type": d.exit_type,
+        "trim_fraction": d.trim_fraction,
         "percent_change": d.percent_change,
-        "value_metric":   d.value_metric,
-        "quality_score":  d.quality_score,
+        "value_metric": d.value_metric,
+        "quality_score": d.quality_score,
         "yield_trap_flag": d.yield_trap_flag,
         "decision_source": d.decision_source,
         "weak_streak_next": d.weak_streak_next,

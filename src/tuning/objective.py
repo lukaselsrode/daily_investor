@@ -72,7 +72,9 @@ def gate_simulation(
     shared evaluator for the post-selection gates (multi-horizon confirm and
     stress gauntlet), so their cost assumptions can never drift apart."""
     return run_simulation(
-        precomp, params, backtest_cfg.get("starting_capital", 10_000.0),
+        precomp,
+        params,
+        backtest_cfg.get("starting_capital", 10_000.0),
         slippage_bps=backtest_cfg.get("slippage_bps", 10.0),
         commission_per_trade=backtest_cfg.get("commission_per_trade", 0.0),
         weekly_contribution=backtest_cfg.get("weekly_contribution", 0.0),
@@ -94,12 +96,16 @@ def make_objective(
 ) -> Callable[[np.ndarray], float]:
     """Return the function scipy minimizes (−metric + diversification penalty)."""
     call_count = [0]
-    _min_soft = _MIN_TRADES_SOFT_ACTIVE if scope == "active_sleeve_compounding" else _MIN_TRADES_SOFT
+    _min_soft = (
+        _MIN_TRADES_SOFT_ACTIVE if scope == "active_sleeve_compounding" else _MIN_TRADES_SOFT
+    )
 
     def _obj(params: np.ndarray) -> float:
         call_count[0] += 1
         result = run_simulation(
-            precomp, params, starting_capital,
+            precomp,
+            params,
+            starting_capital,
             slippage_bps=slippage_bps,
             commission_per_trade=commission_per_trade,
             weekly_contribution=weekly_contribution,
@@ -140,13 +146,21 @@ def make_objective(
 
         bp = BACKTEST_PARAMS
         tp_threshold = bp.get("turnover_penalty_trade_count", 80)
-        tp_weight = bp.get("turnover_penalty_weight", 1.0) if bp.get("turnover_penalty_enabled", True) else 0.0
-        turnover_penalty = max(0.0, result.trades_made - tp_threshold) / max(tp_threshold, 1) * tp_weight
+        tp_weight = (
+            bp.get("turnover_penalty_weight", 1.0)
+            if bp.get("turnover_penalty_enabled", True)
+            else 0.0
+        )
+        turnover_penalty = (
+            max(0.0, result.trades_made - tp_threshold) / max(tp_threshold, 1) * tp_weight
+        )
 
         # Incumbent-relative churn penalty — steer DE away from regions the
         # turnover gate will reject anyway (see de_turnover_penalty).
         churn_penalty = de_turnover_penalty(
-            float(result.turnover_estimate), incumbent_turnover, bp,
+            float(result.turnover_estimate),
+            incumbent_turnover,
+            bp,
         )
 
         diversity_penalty = max(0.0, 5.0 - result.average_positions) * 0.4
@@ -183,10 +197,14 @@ def _run_single(
     # Incumbent turnover anchor for the incumbent-relative churn penalty —
     # computed ONCE per optimization (one extra sim), not per evaluation.
     incumbent_turnover: float | None = None
-    if bp.get("de_turnover_penalty_enabled", True) and bp.get("de_turnover_penalty_vs_incumbent", True):
+    if bp.get("de_turnover_penalty_enabled", True) and bp.get(
+        "de_turnover_penalty_vs_incumbent", True
+    ):
         try:
             _inc_res = run_simulation(
-                precomp, frozen_vals, starting_capital,
+                precomp,
+                frozen_vals,
+                starting_capital,
                 slippage_bps=bp["slippage_bps"],
                 commission_per_trade=bp["commission_per_trade"],
                 weekly_contribution=bp["weekly_contribution"],
@@ -204,7 +222,9 @@ def _run_single(
             print(f"  churn penalty anchor unavailable ({_exc}) — incumbent-relative penalty off")
 
     obj_fn_full = make_objective(
-        precomp, objective, starting_capital,
+        precomp,
+        objective,
+        starting_capital,
         slippage_bps=bp["slippage_bps"],
         commission_per_trade=bp["commission_per_trade"],
         weekly_contribution=bp["weekly_contribution"],
@@ -219,7 +239,9 @@ def _run_single(
     n_active = len(active)
     if n_active == 0:
         best_result = run_simulation(
-            precomp, frozen_vals, starting_capital,
+            precomp,
+            frozen_vals,
+            starting_capital,
             slippage_bps=bp["slippage_bps"],
             commission_per_trade=bp["commission_per_trade"],
             weekly_contribution=bp["weekly_contribution"],
@@ -244,20 +266,36 @@ def _run_single(
     # as popsize × n_active); aids convergence on larger composed surfaces.
     eff_maxiter = maxiter if n_active <= 8 else min(maxiter + (n_active - 8), maxiter * 2)
 
-    result = differential_evolution(
-        _obj,
-        bounds=active_bounds,
-        maxiter=eff_maxiter,
-        popsize=popsize,
-        tol=0.02,
-        seed=42,
-        workers=1,
-        disp=False,
-        polish=True,
-    )
+    # One bar per optimizer run, one tick per generation. The callback returns None,
+    # so it never stops the search (DE may still converge before maxiter).
+    from core.progress import open_track
+
+    _gen_bar = open_track(eff_maxiter, f"Optimizer · {n_active} params", "generations")
+
+    def _on_generation(intermediate_result=None, convergence=None) -> None:
+        fun = getattr(intermediate_result, "fun", None)
+        _gen_bar.advance(note=f"best {-float(fun):.4f}" if fun is not None else None)
+
+    try:
+        result = differential_evolution(
+            _obj,
+            bounds=active_bounds,
+            maxiter=eff_maxiter,
+            popsize=popsize,
+            tol=0.02,
+            seed=42,
+            workers=1,
+            disp=False,
+            polish=True,
+            callback=_on_generation,
+        )
+    finally:
+        _gen_bar.close()
     best_full = _expand_params(result.x, active, frozen_vals)
     best_result = run_simulation(
-        precomp, best_full, starting_capital,
+        precomp,
+        best_full,
+        starting_capital,
         slippage_bps=bp["slippage_bps"],
         commission_per_trade=bp["commission_per_trade"],
         weekly_contribution=bp["weekly_contribution"],

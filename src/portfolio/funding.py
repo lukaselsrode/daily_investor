@@ -53,7 +53,9 @@ def plan_deposit(
     if target <= 0:
         return DepositPlan(0.0, "no weekly target configured")
     if available >= target:
-        return DepositPlan(0.0, f"sufficient cash (${available:,.2f} ≥ ${target:,.2f}) — no deposit needed")
+        return DepositPlan(
+            0.0, f"sufficient cash (${available:,.2f} ≥ ${target:,.2f}) — no deposit needed"
+        )
     if last_deposit_date is not None and last_deposit_date >= today:
         return DepositPlan(
             0.0,
@@ -62,7 +64,9 @@ def plan_deposit(
         )
     needed = round(target - available, 2)
     if needed < min_deposit:
-        return DepositPlan(0.0, f"shortfall ${needed:,.2f} below the ${min_deposit:,.2f} minimum transfer")
+        return DepositPlan(
+            0.0, f"shortfall ${needed:,.2f} below the ${min_deposit:,.2f} minimum transfer"
+        )
     if max_deposit > 0 and needed > max_deposit:
         return DepositPlan(
             round(float(max_deposit), 2),

@@ -11,6 +11,7 @@ Tab layout
 
 Data pipeline reliability diagnostics live in System > Reliability.
 """
+
 from __future__ import annotations
 
 import streamlit as st
@@ -38,6 +39,7 @@ def _glossary():
 # Public render
 # ---------------------------------------------------------------------------
 
+
 def _survivorship_toggle() -> None:
     """Session-level switch: route every backtest AND tune below through the survivorship-free
     FMP cache (current universe + delisted names) instead of the survivor-only yfinance path.
@@ -46,6 +48,7 @@ def _survivorship_toggle() -> None:
     import os
 
     from util import BACKTEST_PARAMS
+
     cache_ok = os.path.isdir(
         os.path.join(os.environ.get("FMP_CACHE_DIR", "data/fmp_cache_adj"), "prices")
     )
@@ -54,8 +57,8 @@ def _survivorship_toggle() -> None:
         value=bool(BACKTEST_PARAMS.get("survivorship_free", False)),
         disabled=not cache_ok,
         help="Loads split-adjusted prices for the current universe PLUS the ~1,890 delisted names "
-             "from the FMP cache (≈2021-2026). The honest view — slower, fewer days available. "
-             "Applies to all backtests and tuning in this section.",
+        "from the FMP cache (≈2021-2026). The honest view — slower, fewer days available. "
+        "Applies to all backtests and tuning in this section.",
     )
     BACKTEST_PARAMS["survivorship_free"] = bool(sf and cache_ok)
     if not cache_ok:
@@ -73,26 +76,33 @@ def render() -> None:
 
     with tabs[0]:
         from ui.components.backtests import render as _bt
+
         _bt()
         st.divider()
         from ui.components.random_windows import render as _rw
+
         _rw()
 
     with tabs[1]:
         from ui.components.weight_tuner import render as _wt
+
         _wt()
 
     with tabs[2]:
         inner = st.tabs(["🔍 Diagnostics", "📋 Compare", "🔭 Stability", "🔗 Interactions"])
         with inner[0]:
             from ui.components.config_diagnostics import render as _r
+
             _r()
         with inner[1]:
             from ui.components.config_compare import render as _r
+
             _r()
         with inner[2]:
             from ui.components.stability import render as _r
+
             _r()
         with inner[3]:
             from ui.components.config_interactions import render as _r
+
             _r()

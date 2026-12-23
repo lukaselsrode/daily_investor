@@ -25,7 +25,7 @@ from scipy import stats
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_FACTORS  = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
+DEFAULT_FACTORS = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
 DEFAULT_HORIZONS = [5, 20, 60, 120, 252]
 
 
@@ -83,10 +83,10 @@ class FactorResearchEngine:
         min_overlap: int = 15,
         max_horizon_slop_pct: float = 0.5,
     ) -> None:
-        self.factors               = factors  or DEFAULT_FACTORS
-        self.horizons              = sorted(horizons or DEFAULT_HORIZONS)
-        self.min_overlap           = min_overlap
-        self.max_horizon_slop_pct  = max_horizon_slop_pct
+        self.factors = factors or DEFAULT_FACTORS
+        self.horizons = sorted(horizons or DEFAULT_HORIZONS)
+        self.min_overlap = min_overlap
+        self.max_horizon_slop_pct = max_horizon_slop_pct
         self._snap_cache: list[tuple[datetime.date, Path]] | None = None
 
     # ── Snapshot access ──────────────────────────────────────────────────────
@@ -94,6 +94,7 @@ class FactorResearchEngine:
     def _get_snapshots(self) -> list[tuple[datetime.date, Path]]:
         if self._snap_cache is None:
             from strategy.snapshots import list_snapshots
+
             self._snap_cache = list_snapshots()
         return self._snap_cache
 
@@ -127,7 +128,7 @@ class FactorResearchEngine:
         if "symbol" not in df_t.columns or "symbol" not in df_fwd.columns:
             return empty
 
-        t_idx   = df_t.set_index("symbol")
+        t_idx = df_t.set_index("symbol")
         fwd_idx = df_fwd.set_index("symbol")
 
         common = t_idx.index.intersection(fwd_idx.index)
@@ -135,9 +136,9 @@ class FactorResearchEngine:
             return empty
 
         if "current_price" in t_idx.columns and "current_price" in fwd_idx.columns:
-            t_px   = pd.to_numeric(t_idx.loc[common, "current_price"],   errors="coerce")
+            t_px = pd.to_numeric(t_idx.loc[common, "current_price"], errors="coerce")
             fwd_px = pd.to_numeric(fwd_idx.loc[common, "current_price"], errors="coerce")
-            valid  = t_px.notna() & fwd_px.notna() & (t_px > 0)
+            valid = t_px.notna() & fwd_px.notna() & (t_px > 0)
             if valid.sum() >= self.min_overlap:
                 return ((fwd_px / t_px) - 1.0)[valid].rename("forward_return")
 
@@ -162,15 +163,22 @@ class FactorResearchEngine:
 
         Columns: [date, factor, horizon_days, ic, n_stocks, p_value, forward_return_mean]
         """
-        use_factors  = factors  or self.factors
+        use_factors = factors or self.factors
         use_horizons = sorted(horizons or self.horizons)
 
         dates_map = self._load_dates_map()
         if len(dates_map) < 2:
-            return pd.DataFrame(columns=[
-                "date", "factor", "horizon_days", "ic",
-                "n_stocks", "p_value", "forward_return_mean",
-            ])
+            return pd.DataFrame(
+                columns=[
+                    "date",
+                    "factor",
+                    "horizon_days",
+                    "ic",
+                    "n_stocks",
+                    "p_value",
+                    "forward_return_mean",
+                ]
+            )
 
         sorted_dates = sorted(dates_map.keys())
         rows: list[dict] = []
@@ -183,7 +191,7 @@ class FactorResearchEngine:
                 # Find the nearest forward snapshot within the slop window
                 fwd_date: datetime.date | None = None
                 best_diff = 9999
-                for fwd in sorted_dates[i + 1:]:
+                for fwd in sorted_dates[i + 1 :]:
                     diff = (fwd - t_date).days
                     if diff < min_days:
                         continue
@@ -196,7 +204,7 @@ class FactorResearchEngine:
                 if fwd_date is None:
                     continue
 
-                df_t   = dates_map[t_date]
+                df_t = dates_map[t_date]
                 df_fwd = dates_map[fwd_date]
                 fr = self._forward_returns(df_t, df_fwd)
 
@@ -207,9 +215,9 @@ class FactorResearchEngine:
                     if factor not in df_t.columns or "symbol" not in df_t.columns:
                         continue
 
-                    fv = pd.to_numeric(
-                        df_t.set_index("symbol")[factor], errors="coerce"
-                    ).rename("factor_val")
+                    fv = pd.to_numeric(df_t.set_index("symbol")[factor], errors="coerce").rename(
+                        "factor_val"
+                    )
 
                     merged = pd.DataFrame({"factor_val": fv, "forward_return": fr}).dropna()
                     if len(merged) < self.min_overlap:
@@ -223,15 +231,17 @@ class FactorResearchEngine:
                         continue
                     ic_val, pv = correlation
 
-                    rows.append({
-                        "date":                t_date,
-                        "factor":              factor,
-                        "horizon_days":        h,
-                        "ic":                  round(float(ic_val), 4),
-                        "n_stocks":            len(merged),
-                        "p_value":             round(float(pv), 4),
-                        "forward_return_mean": round(float(rv_arr.mean()), 4),
-                    })
+                    rows.append(
+                        {
+                            "date": t_date,
+                            "factor": factor,
+                            "horizon_days": h,
+                            "ic": round(float(ic_val), 4),
+                            "n_stocks": len(merged),
+                            "p_value": round(float(pv), 4),
+                            "forward_return_mean": round(float(rv_arr.mean()), 4),
+                        }
+                    )
 
         return pd.DataFrame(rows)
 
@@ -252,26 +262,25 @@ class FactorResearchEngine:
             if len(ic_vals) < 2:
                 continue
 
-            mean_ic  = float(ic_vals.mean())
-            std_ic   = float(ic_vals.std())
-            icir     = mean_ic / std_ic if std_ic > 1e-9 else 0.0
+            mean_ic = float(ic_vals.mean())
+            std_ic = float(ic_vals.std())
+            icir = mean_ic / std_ic if std_ic > 1e-9 else 0.0
             hit_rate = float((ic_vals > 0).mean())
-            t_stat   = (
-                mean_ic / (std_ic / np.sqrt(len(ic_vals)))
-                if std_ic > 1e-9 else 0.0
-            )
+            t_stat = mean_ic / (std_ic / np.sqrt(len(ic_vals))) if std_ic > 1e-9 else 0.0
             cum_ic = float(ic_vals.cumsum().iloc[-1])
 
-            rows.append({
-                "factor":        factor,
-                "horizon_days":  horizon,
-                "mean_ic":       round(mean_ic, 4),
-                "icir":          round(icir, 3),
-                "hit_rate":      round(hit_rate, 3),
-                "t_stat":        round(t_stat, 3),
-                "n_periods":     len(ic_vals),
-                "cumulative_ic": round(cum_ic, 3),
-            })
+            rows.append(
+                {
+                    "factor": factor,
+                    "horizon_days": horizon,
+                    "mean_ic": round(mean_ic, 4),
+                    "icir": round(icir, 3),
+                    "hit_rate": round(hit_rate, 3),
+                    "t_stat": round(t_stat, 3),
+                    "n_periods": len(ic_vals),
+                    "cumulative_ic": round(cum_ic, 3),
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -288,7 +297,7 @@ class FactorResearchEngine:
         Returns [factor, horizon_days, mean_ic, icir, hit_rate].
         Plot horizon_days on x-axis, mean_ic on y-axis.
         """
-        ic_df   = self.compute_multi_horizon_ic(factors=factors, ic_type=ic_type)
+        ic_df = self.compute_multi_horizon_ic(factors=factors, ic_type=ic_type)
         summary = self.compute_ic_summary(ic_df)
         if summary.empty:
             return pd.DataFrame()
@@ -321,7 +330,7 @@ class FactorResearchEngine:
         for i, t_date in enumerate(sorted_dates):
             fwd_date: datetime.date | None = None
             best_diff = 9999
-            for fwd in sorted_dates[i + 1:]:
+            for fwd in sorted_dates[i + 1 :]:
                 diff = (fwd - t_date).days
                 if diff < min_days:
                     continue
@@ -334,7 +343,7 @@ class FactorResearchEngine:
             if fwd_date is None:
                 continue
 
-            df_t   = dates_map[t_date]
+            df_t = dates_map[t_date]
             df_fwd = dates_map[fwd_date]
 
             if "symbol" not in df_t.columns or factor not in df_t.columns:
@@ -344,9 +353,9 @@ class FactorResearchEngine:
             if fr.empty:
                 continue
 
-            fv = pd.to_numeric(
-                df_t.set_index("symbol")[factor], errors="coerce"
-            ).rename("factor_val")
+            fv = pd.to_numeric(df_t.set_index("symbol")[factor], errors="coerce").rename(
+                "factor_val"
+            )
 
             merged = pd.DataFrame({"factor_val": fv, "forward_return": fr}).dropna()
             if len(merged) >= n_deciles:
@@ -357,9 +366,9 @@ class FactorResearchEngine:
 
         all_data = pd.concat(pooled)
         try:
-            all_data["decile"] = pd.qcut(
-                all_data["factor_val"], n_deciles, labels=False, duplicates="drop"
-            ) + 1
+            all_data["decile"] = (
+                pd.qcut(all_data["factor_val"], n_deciles, labels=False, duplicates="drop") + 1
+            )
         except ValueError:
             return pd.DataFrame()
 
@@ -393,15 +402,15 @@ class FactorResearchEngine:
         if ic_df.empty:
             return pd.DataFrame()
 
-        grp = (
-            ic_df[ic_df["factor"] == factor]
-            .sort_values("date")
-            .copy()
-        )
+        grp = ic_df[ic_df["factor"] == factor].sort_values("date").copy()
         min_periods = max(2, window // 2)
-        grp["rolling_icir"] = grp["ic"].rolling(window, min_periods=min_periods).apply(
-            lambda x: x.mean() / x.std() if x.std() > 1e-9 else 0.0,
-            raw=True,
+        grp["rolling_icir"] = (
+            grp["ic"]
+            .rolling(window, min_periods=min_periods)
+            .apply(
+                lambda x: x.mean() / x.std() if x.std() > 1e-9 else 0.0,
+                raw=True,
+            )
         )
         grp["cumulative_ic"] = grp["ic"].cumsum()
         return grp[["date", "ic", "rolling_icir", "cumulative_ic"]].reset_index(drop=True)
@@ -431,13 +440,11 @@ class FactorResearchEngine:
         from strategy.regimes import RegimeDetector
         from strategy.regimes.models import RegimeHistoryEntry
 
-        use_factors = [
-            f for f in (factors or self.factors) if f != "value_metric"
-        ]
+        use_factors = [f for f in (factors or self.factors) if f != "value_metric"]
 
         # ── Build date → regime map ──────────────────────────────────────────
         detector = RegimeDetector()
-        history  = detector.classify_history(days=lookback_days)
+        history = detector.classify_history(days=lookback_days)
         if not history:
             logger.warning("regime_conditioned_ic: no regime history available")
             return pd.DataFrame()
@@ -453,9 +460,7 @@ class FactorResearchEngine:
                 return "bull"
             return "sideways"
 
-        regime_by_date: dict[datetime.date, str] = {
-            e.date: _label(e) for e in history
-        }
+        regime_by_date: dict[datetime.date, str] = {e.date: _label(e) for e in history}
 
         def _nearest_regime(d: datetime.date) -> str | None:
             for delta in range(6):
@@ -466,7 +471,7 @@ class FactorResearchEngine:
             return None
 
         # ── Iterate snapshot pairs, collect IC per regime ────────────────────
-        dates_map    = self._load_dates_map()
+        dates_map = self._load_dates_map()
         sorted_dates = sorted(dates_map.keys())
         if len(sorted_dates) < 2:
             return pd.DataFrame()
@@ -483,7 +488,7 @@ class FactorResearchEngine:
 
             fwd_date: datetime.date | None = None
             best_diff = 9999
-            for fwd in sorted_dates[i + 1:]:
+            for fwd in sorted_dates[i + 1 :]:
                 diff = (fwd - t_date).days
                 if diff < min_days:
                     continue
@@ -496,9 +501,9 @@ class FactorResearchEngine:
             if fwd_date is None:
                 continue
 
-            df_t   = dates_map[t_date]
+            df_t = dates_map[t_date]
             df_fwd = dates_map[fwd_date]
-            fr     = self._forward_returns(df_t, df_fwd)
+            fr = self._forward_returns(df_t, df_fwd)
             if fr.empty or len(fr) < self.min_overlap:
                 continue
 
@@ -506,9 +511,9 @@ class FactorResearchEngine:
                 if factor not in df_t.columns or "symbol" not in df_t.columns:
                     continue
 
-                fv = pd.to_numeric(
-                    df_t.set_index("symbol")[factor], errors="coerce"
-                ).rename("factor_val")
+                fv = pd.to_numeric(df_t.set_index("symbol")[factor], errors="coerce").rename(
+                    "factor_val"
+                )
 
                 merged = pd.DataFrame({"factor_val": fv, "forward_return": fr}).dropna()
                 if len(merged) < self.min_overlap:
@@ -532,24 +537,25 @@ class FactorResearchEngine:
         # ── Aggregate per (regime, factor) ───────────────────────────────────
         rows: list[dict] = []
         for (regime, factor), ic_vals in bucket.items():
-            arr      = np.array(ic_vals)
-            mean_ic  = float(arr.mean())
-            std_ic   = float(arr.std()) if len(arr) > 1 else 0.0
-            icir     = mean_ic / std_ic if std_ic > 1e-9 else 0.0
+            arr = np.array(ic_vals)
+            mean_ic = float(arr.mean())
+            std_ic = float(arr.std()) if len(arr) > 1 else 0.0
+            icir = mean_ic / std_ic if std_ic > 1e-9 else 0.0
             hit_rate = float((arr > 0).mean())
-            t_stat   = (
-                mean_ic / (std_ic / np.sqrt(len(arr)))
-                if std_ic > 1e-9 and len(arr) > 1 else 0.0
+            t_stat = (
+                mean_ic / (std_ic / np.sqrt(len(arr))) if std_ic > 1e-9 and len(arr) > 1 else 0.0
             )
-            rows.append({
-                "factor":    factor,
-                "regime":    regime,
-                "mean_ic":   round(mean_ic, 4),
-                "icir":      round(icir, 3),
-                "hit_rate":  round(hit_rate, 3),
-                "t_stat":    round(t_stat, 3),
-                "n_periods": len(arr),
-            })
+            rows.append(
+                {
+                    "factor": factor,
+                    "regime": regime,
+                    "mean_ic": round(mean_ic, 4),
+                    "icir": round(icir, 3),
+                    "hit_rate": round(hit_rate, 3),
+                    "t_stat": round(t_stat, 3),
+                    "n_periods": len(arr),
+                }
+            )
 
         return pd.DataFrame(rows)
 
@@ -576,7 +582,7 @@ class FactorResearchEngine:
             add_interaction_features,
         )
 
-        dates_map    = self._load_dates_map()
+        dates_map = self._load_dates_map()
         sorted_dates = sorted(dates_map.keys())
         if len(sorted_dates) < 2:
             return pd.DataFrame()
@@ -590,7 +596,7 @@ class FactorResearchEngine:
         for i, t_date in enumerate(sorted_dates):
             fwd_date: datetime.date | None = None
             best_diff = 9999
-            for fwd in sorted_dates[i + 1:]:
+            for fwd in sorted_dates[i + 1 :]:
                 diff = (fwd - t_date).days
                 if diff < min_days:
                     continue
@@ -603,9 +609,9 @@ class FactorResearchEngine:
             if fwd_date is None:
                 continue
 
-            df_t   = dates_map[t_date].copy()
+            df_t = dates_map[t_date].copy()
             df_fwd = dates_map[fwd_date]
-            fr     = self._forward_returns(df_t, df_fwd)
+            fr = self._forward_returns(df_t, df_fwd)
             if fr.empty or len(fr) < self.min_overlap:
                 continue
 
@@ -614,9 +620,9 @@ class FactorResearchEngine:
             for factor in all_factors:
                 if factor not in df_t.columns or "symbol" not in df_t.columns:
                     continue
-                fv = pd.to_numeric(
-                    df_t.set_index("symbol")[factor], errors="coerce"
-                ).rename("factor_val")
+                fv = pd.to_numeric(df_t.set_index("symbol")[factor], errors="coerce").rename(
+                    "factor_val"
+                )
                 merged = pd.DataFrame({"factor_val": fv, "forward_return": fr}).dropna()
                 if len(merged) < self.min_overlap:
                     continue
@@ -635,40 +641,40 @@ class FactorResearchEngine:
         for feature, ic_vals in bucket.items():
             if not ic_vals:
                 continue
-            arr      = np.array(ic_vals)
-            mean_ic  = float(arr.mean())
-            std_ic   = float(arr.std()) if len(arr) > 1 else 0.0
-            icir     = mean_ic / std_ic if std_ic > 1e-9 else 0.0
+            arr = np.array(ic_vals)
+            mean_ic = float(arr.mean())
+            std_ic = float(arr.std()) if len(arr) > 1 else 0.0
+            icir = mean_ic / std_ic if std_ic > 1e-9 else 0.0
             hit_rate = float((arr > 0).mean())
-            t_stat   = (
-                mean_ic / (std_ic / np.sqrt(len(arr)))
-                if std_ic > 1e-9 and len(arr) > 1 else 0.0
+            t_stat = (
+                mean_ic / (std_ic / np.sqrt(len(arr))) if std_ic > 1e-9 and len(arr) > 1 else 0.0
             )
-            tail_ic  = float(np.percentile(arr, 25)) if len(arr) >= 4 else mean_ic
+            tail_ic = float(np.percentile(arr, 25)) if len(arr) >= 4 else mean_ic
             stability = float((arr > 0).mean())
             meta = feat_meta.get(feature, {})
-            rows.append({
-                "feature":         feature,
-                "label":           meta.get("label", "Baseline Momentum"),
-                "group":           meta.get("group", "baseline"),
-                "description":     meta.get("description", "Raw momentum_score (benchmark)"),
-                "mean_ic":         round(mean_ic, 4),
-                "icir":            round(icir, 3),
-                "hit_rate":        round(hit_rate, 3),
-                "t_stat":          round(t_stat, 3),
-                "tail_ic":         round(tail_ic, 4),
-                "stability_score": round(stability, 3),
-                "n_periods":       len(arr),
-            })
+            rows.append(
+                {
+                    "feature": feature,
+                    "label": meta.get("label", "Baseline Momentum"),
+                    "group": meta.get("group", "baseline"),
+                    "description": meta.get("description", "Raw momentum_score (benchmark)"),
+                    "mean_ic": round(mean_ic, 4),
+                    "icir": round(icir, 3),
+                    "hit_rate": round(hit_rate, 3),
+                    "t_stat": round(t_stat, 3),
+                    "tail_ic": round(tail_ic, 4),
+                    "stability_score": round(stability, 3),
+                    "n_periods": len(arr),
+                }
+            )
 
         if not rows:
             return pd.DataFrame()
 
         result = pd.DataFrame(rows)
-        baseline    = result[result["feature"] == "momentum_score"]
-        engineered  = (
-            result[result["feature"] != "momentum_score"]
-            .sort_values("mean_ic", ascending=False)
+        baseline = result[result["feature"] == "momentum_score"]
+        engineered = result[result["feature"] != "momentum_score"].sort_values(
+            "mean_ic", ascending=False
         )
         return pd.concat([engineered, baseline], ignore_index=True)
 
@@ -687,7 +693,7 @@ class FactorResearchEngine:
             add_interaction_features,
         )
 
-        dates_map    = self._load_dates_map()
+        dates_map = self._load_dates_map()
         sorted_dates = sorted(dates_map.keys())
         if len(sorted_dates) < 2:
             return pd.DataFrame()
@@ -700,7 +706,7 @@ class FactorResearchEngine:
         for i, t_date in enumerate(sorted_dates):
             fwd_date: datetime.date | None = None
             best_diff = 9999
-            for fwd in sorted_dates[i + 1:]:
+            for fwd in sorted_dates[i + 1 :]:
                 diff = (fwd - t_date).days
                 if diff < min_days:
                     continue
@@ -713,9 +719,9 @@ class FactorResearchEngine:
             if fwd_date is None:
                 continue
 
-            df_t   = dates_map[t_date].copy()
+            df_t = dates_map[t_date].copy()
             df_fwd = dates_map[fwd_date]
-            fr     = self._forward_returns(df_t, df_fwd)
+            fr = self._forward_returns(df_t, df_fwd)
             if fr.empty or len(fr) < self.min_overlap:
                 continue
 
@@ -724,9 +730,9 @@ class FactorResearchEngine:
             for factor in all_factors:
                 if factor not in df_t.columns or "symbol" not in df_t.columns:
                     continue
-                fv = pd.to_numeric(
-                    df_t.set_index("symbol")[factor], errors="coerce"
-                ).rename("factor_val")
+                fv = pd.to_numeric(df_t.set_index("symbol")[factor], errors="coerce").rename(
+                    "factor_val"
+                )
                 merged = pd.DataFrame({"factor_val": fv, "forward_return": fr}).dropna()
                 if len(merged) < self.min_overlap:
                     continue
@@ -738,11 +744,13 @@ class FactorResearchEngine:
                 if correlation is None:
                     continue
                 ic_val, _ = correlation
-                rows.append({
-                    "date":    t_date,
-                    "feature": factor,
-                    "ic":      round(ic_val, 4),
-                })
+                rows.append(
+                    {
+                        "date": t_date,
+                        "feature": factor,
+                        "ic": round(ic_val, 4),
+                    }
+                )
 
         return pd.DataFrame(rows)
 

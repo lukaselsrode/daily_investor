@@ -22,6 +22,7 @@ import streamlit as st
 def _load_calibration_summary() -> dict:
     try:
         from portfolio.outcome_tracker import get_calibration_summary
+
         return get_calibration_summary()
     except Exception as exc:
         return {"_error": str(exc)}
@@ -31,6 +32,7 @@ def _load_calibration_summary() -> dict:
 def _load_outcomes() -> pd.DataFrame:
     try:
         from portfolio.outcome_tracker import load_outcomes
+
         return load_outcomes()
     except Exception:
         return pd.DataFrame()
@@ -52,14 +54,14 @@ def _render_summary(summary: dict) -> None:
         return
 
     premature = summary.get("premature_exit_rate")
-    trim_ok   = summary.get("trim_success_rate")
+    trim_ok = summary.get("trim_success_rate")
     harvest_r = summary.get("harvest_regret_rate")
-    bad_hold  = summary.get("bad_hold_rate")
+    bad_hold = summary.get("bad_hold_rate")
 
-    n_exit    = summary.get("n_exit", 0)
-    n_trim    = summary.get("n_trim", 0)
+    n_exit = summary.get("n_exit", 0)
+    n_trim = summary.get("n_trim", 0)
     n_harvest = summary.get("n_harvest", 0)
-    n_hold    = summary.get("n_hold", 0)
+    n_hold = summary.get("n_hold", 0)
 
     if all(v is None for v in [premature, trim_ok, harvest_r, bad_hold]):
         st.info(
@@ -126,14 +128,23 @@ def _render_recent_outcomes(df: pd.DataFrame) -> None:
         return
 
     outcome_cols = [
-        "decision_date", "symbol", "decision_state",
-        "percent_change", "future_30d_return", "future_30d_vs_spy",
-        "premature_exit", "good_trim", "bad_hold", "good_exit",
+        "decision_date",
+        "symbol",
+        "decision_state",
+        "percent_change",
+        "future_30d_return",
+        "future_30d_vs_spy",
+        "premature_exit",
+        "good_trim",
+        "bad_hold",
+        "good_exit",
     ]
     show = df[[c for c in outcome_cols if c in df.columns]].copy()
-    resolved = show[show["future_30d_return"].notna()].sort_values(
-        "decision_date", ascending=False
-    ).head(50)
+    resolved = (
+        show[show["future_30d_return"].notna()]
+        .sort_values("decision_date", ascending=False)
+        .head(50)
+    )
 
     if resolved.empty:
         st.info("No decisions with 30-day realized returns yet.")
@@ -141,9 +152,7 @@ def _render_recent_outcomes(df: pd.DataFrame) -> None:
 
     for col in ["percent_change", "future_30d_return", "future_30d_vs_spy"]:
         if col in resolved.columns:
-            resolved[col] = resolved[col].map(
-                lambda v: f"{v:.1%}" if pd.notna(v) else ""
-            )
+            resolved[col] = resolved[col].map(lambda v: f"{v:.1%}" if pd.notna(v) else "")
 
     st.dataframe(resolved, width="stretch", hide_index=True)
 

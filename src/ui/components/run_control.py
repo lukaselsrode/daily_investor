@@ -18,10 +18,18 @@ import streamlit as st
 from ui.utils import _SRC_DIR, BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, ui_config
 
 
-def _build_command(run_type: str, op_mode: str | None, skip_data: bool,
-                   n_days: int, bt_mode: str, objective: str,
-                   apply: bool, force_apply: bool, llm_review: bool,
-                   windows: list[int] | None) -> list[str]:
+def _build_command(
+    run_type: str,
+    op_mode: str | None,
+    skip_data: bool,
+    n_days: int,
+    bt_mode: str,
+    objective: str,
+    apply: bool,
+    force_apply: bool,
+    llm_review: bool,
+    windows: list[int] | None,
+) -> list[str]:
     base = [sys.executable, "-m", "cli"]
 
     if run_type == "Fetch Data":
@@ -99,16 +107,27 @@ def _stream_subprocess(cmd: list[str], out_container) -> int:
 
 def render() -> None:
     st.title("🚀 Run Control")
-    st.caption("Build and execute CLI commands. The equivalent shell command is shown before every run.")
+    st.caption(
+        "Build and execute CLI commands. The equivalent shell command is shown before every run."
+    )
 
     ui_cfg = ui_config()
     live = st.session_state.get("live_enabled", False)
 
     # ---- Run type ---------------------------------------------------------
     st.subheader("A. Run type")
-    run_type = st.selectbox("What do you want to run?", [
-        "Fetch Data", "Full Strategy Run", "Backtest", "Tune", "Auto-Tune", "Stability Scan", "Report",
-    ])
+    run_type = st.selectbox(
+        "What do you want to run?",
+        [
+            "Fetch Data",
+            "Full Strategy Run",
+            "Backtest",
+            "Tune",
+            "Auto-Tune",
+            "Stability Scan",
+            "Report",
+        ],
+    )
 
     # ---- Fetch Data info ---------------------------------------------------
     if run_type == "Fetch Data":
@@ -134,18 +153,30 @@ def render() -> None:
             skip_data = st.checkbox("Skip data refresh (use cached CSVs)", value=False)
         with c2:
             if not live:
-                st.warning("🔒 Live execution is OFF. Run will execute in dry-run / read-only observation mode unless enabled in sidebar.")
+                st.warning(
+                    "🔒 Live execution is OFF. Run will execute in dry-run / read-only observation mode unless enabled in sidebar."
+                )
     else:
         skip_data = False
 
     # ---- Backtest / tune settings -----------------------------------------
-    n_days, bt_mode, objective, apply_cfg, force_apply, llm_review, windows = 90, BACKTEST_MODES[0], "sharpe", False, False, False, None
+    n_days, bt_mode, objective, apply_cfg, force_apply, llm_review, windows = (
+        90,
+        BACKTEST_MODES[0],
+        "sharpe",
+        False,
+        False,
+        False,
+        None,
+    )
 
     if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
         st.subheader("C. Simulation settings")
         c1, c2, c3 = st.columns(3)
         with c1:
-            n_days = st.number_input("Look-back days", min_value=30, max_value=5000, value=90, step=30)
+            n_days = st.number_input(
+                "Look-back days", min_value=30, max_value=5000, value=90, step=30
+            )
         with c2:
             bt_mode = st.selectbox("Backtest mode", BACKTEST_MODES)
             st.caption(LOOKAHEAD_LABELS[bt_mode])
@@ -157,22 +188,38 @@ def render() -> None:
             st.subheader("D. Tune options")
             cc1, cc2, cc3 = st.columns(3)
             with cc1:
-                apply_cfg = st.checkbox("Apply if validation passes", value=False,
-                                        disabled=not ui_cfg.get("allow_config_writes"))
+                apply_cfg = st.checkbox(
+                    "Apply if validation passes",
+                    value=False,
+                    disabled=not ui_cfg.get("allow_config_writes"),
+                )
             with cc2:
-                force_apply = st.checkbox("Force apply (skip validation)",
-                                          disabled=not ui_cfg.get("allow_force_apply"))
+                force_apply = st.checkbox(
+                    "Force apply (skip validation)", disabled=not ui_cfg.get("allow_force_apply")
+                )
             with cc3:
                 llm_review = st.checkbox("LLM second-opinion review")
 
             if not ui_cfg.get("allow_config_writes"):
-                st.info("🔒 Config writes are disabled (`ui.allow_config_writes: false`). Results will be shown but not written.")
+                st.info(
+                    "🔒 Config writes are disabled (`ui.allow_config_writes: false`). Results will be shown but not written."
+                )
 
     # ---- Command preview --------------------------------------------------
     st.divider()
     st.subheader("Equivalent CLI command")
-    cmd = _build_command(run_type, op_mode_key, skip_data, n_days, bt_mode,
-                         objective, apply_cfg, force_apply, llm_review, windows)
+    cmd = _build_command(
+        run_type,
+        op_mode_key,
+        skip_data,
+        n_days,
+        bt_mode,
+        objective,
+        apply_cfg,
+        force_apply,
+        llm_review,
+        windows,
+    )
     st.code(_cmd_str(cmd), language="bash")
 
     # ---- Safety summary ---------------------------------------------------
@@ -195,10 +242,14 @@ def render() -> None:
                 st.markdown(f"- **Days:** {n_days}  |  **Mode:** {bt_mode}")
 
     if run_type == "current_universe_stress_test" or bt_mode == "current_universe_stress_test":
-        st.warning("⚠️ `current_universe_stress_test` uses current fundamental scores throughout history — this is a stress test with HIGH lookahead bias. Results are not predictive.")
+        st.warning(
+            "⚠️ `current_universe_stress_test` uses current fundamental scores throughout history — this is a stress test with HIGH lookahead bias. Results are not predictive."
+        )
 
     if force_apply:
-        st.error("⚠️ Force-apply bypasses validation gates. Config will be written regardless of out-of-sample performance.")
+        st.error(
+            "⚠️ Force-apply bypasses validation gates. Config will be written regardless of out-of-sample performance."
+        )
 
     # ---- Run button -------------------------------------------------------
     st.divider()
@@ -220,5 +271,7 @@ def render() -> None:
 
     # Show last run result if available
     if "last_cmd" in st.session_state:
-        st.caption(f"Last command: `{st.session_state['last_cmd']}`  |  "
-                   f"Exit: {st.session_state.get('last_run_rc', '?')}")
+        st.caption(
+            f"Last command: `{st.session_state['last_cmd']}`  |  "
+            f"Exit: {st.session_state.get('last_run_rc', '?')}"
+        )
