@@ -7,13 +7,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from ui.utils import (
     CFG_PATH,
-    DATA_DIR,
     LOG_PATH,
     data_date,
+    latest_csv_path,
     load_config_raw,
     load_latest_csv,
 )
@@ -75,9 +76,8 @@ def render() -> None:
     prefixes = ["holdings", "agg_data", "robinhood_data", "news"]
     cols = st.columns(len(prefixes))
     for col, prefix in zip(cols, prefixes):
-        latest = sorted(DATA_DIR.glob(f"{prefix}_*.csv"))
-        if latest:
-            p = latest[-1]
+        p = latest_csv_path(prefix)
+        if p:
             age = _file_age_hours(p)
             color = _freshness_color(age)
             age_str = f"{age:.0f}h ago" if age is not None else "?"
@@ -152,8 +152,6 @@ def render() -> None:
     if hdf is None:
         st.info("No holdings data yet. Run `daily-investor run` to populate.")
     else:
-        import pandas as pd
-
         for col in ["equity", "percent_change", "equity_change"]:
             if col in hdf.columns:
                 hdf[col] = pd.to_numeric(hdf[col], errors="coerce")
@@ -196,10 +194,8 @@ def render() -> None:
     if div_df is None:
         st.info("No dividend history yet. Runs automatically when the bot runs.")
     else:
-        import pandas as _pd
-
-        div_df["amount"] = _pd.to_numeric(
-            div_df.get("amount", _pd.Series(dtype=float)), errors="coerce"
+        div_df["amount"] = pd.to_numeric(
+            div_df.get("amount", pd.Series(dtype=float)), errors="coerce"
         ).fillna(0.0)
         paid = div_df[div_df["state"].eq("paid")] if "state" in div_df.columns else div_df
         total_paid = paid["amount"].sum()

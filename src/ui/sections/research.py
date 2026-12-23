@@ -9,13 +9,6 @@ from __future__ import annotations
 
 import streamlit as st
 
-_FRIENDLY: dict[str, str] = {
-    "value_score": "Value",
-    "quality_score": "Quality",
-    "income_score": "Income",
-    "momentum_score": "Momentum",
-    "value_metric": "Composite",
-}
 _ALL_FACTORS = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
 _ALL_HORIZONS = [5, 20, 60, 120, 252]
 _DEFAULT_FACTORS = ["value_score", "quality_score", "income_score", "momentum_score"]
@@ -23,6 +16,8 @@ _DEFAULT_FACTORS = ["value_score", "quality_score", "income_score", "momentum_sc
 
 def _research_controls() -> tuple[list[str], list[int], str]:
     """Shared controls that feed IC-dependent tabs (Overview, IC, Deciles, Regime)."""
+    from ui.components.factor_lab import _FRIENDLY
+
     c1, c2, c3 = st.columns([3, 3, 1])
     with c1:
         sel_factors = st.multiselect(

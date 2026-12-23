@@ -102,6 +102,18 @@ def _spring_layout(edges: pd.DataFrame, nodes_index: list[str]) -> dict:
         }
 
 
+def _edge_xy(e: pd.DataFrame, pos: dict) -> tuple[list, list]:
+    """Flatten edges into None-separated x/y line segments for one Scatter trace."""
+    ex, ey = [], []
+    for r in e.itertuples(index=False):
+        if r.source in pos and r.target in pos:
+            x0, y0 = pos[r.source]
+            x1, y1 = pos[r.target]
+            ex += [x0, x1, None]
+            ey += [y0, y1, None]
+    return ex, ey
+
+
 def _draw_network(
     edges: pd.DataFrame,
     feats: pd.DataFrame,
@@ -127,13 +139,7 @@ def _draw_network(
     fmap = f.set_index("symbol")
 
     # edge trace
-    ex, ey = [], []
-    for r in e.itertuples(index=False):
-        if r.source in pos and r.target in pos:
-            x0, y0 = pos[r.source]
-            x1, y1 = pos[r.target]
-            ex += [x0, x1, None]
-            ey += [y0, y1, None]
+    ex, ey = _edge_xy(e, pos)
     edge_trace = go.Scatter(
         x=ex,
         y=ey,
@@ -236,13 +242,7 @@ def _draw_ego_timelapse(
         n = nodes[nodes["date"].astype(str) == date].copy()
         e = edges[edges["date"].astype(str) == date].copy() if not edges.empty else pd.DataFrame()
         present = set(n["symbol"].astype(str))
-        ex, ey = [], []
-        for r in e.itertuples(index=False):
-            if r.source in pos and r.target in pos:
-                x0, y0 = pos[r.source]
-                x1, y1 = pos[r.target]
-                ex += [x0, x1, None]
-                ey += [y0, y1, None]
+        ex, ey = _edge_xy(e, pos)
         edge_trace = go.Scatter(
             x=ex,
             y=ey,

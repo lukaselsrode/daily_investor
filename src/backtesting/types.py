@@ -239,7 +239,3 @@ class CandidatePoolDiagnostics:
     n_momentum_gate_excluded: int
     n_floor_excluded: int
     excluded_high_income_low_momentum: list  # up to 10 symbol names
-    # Peer-rank gate diagnostics — populated by the unified scoring engine.
-    n_peer_relative_rank_excluded: int = 0
-    avg_peer_rank_pct: float = 0.0
-    peer_fallback_usage: dict = field(default_factory=dict)  # {fallback_reason → count}

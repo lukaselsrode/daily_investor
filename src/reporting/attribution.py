@@ -9,16 +9,9 @@ from __future__ import annotations
 import datetime
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-
-from backtesting.types import BacktestReport
-from core.types import TradeRecord
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +22,6 @@ logger = logging.getLogger(__name__)
 _STABLE = "STABLE"
 _MODERATELY_STABLE = "MODERATELY_STABLE"
 _UNSTABLE = "UNSTABLE"
-
-_STABILITY_PALETTE = {
-    _STABLE: "green",
-    _MODERATELY_STABLE: "orange",
-    _UNSTABLE: "red",
-}
 
 
 def _ensure_dir(path: str) -> str:
@@ -154,90 +141,3 @@ def compute_parameter_stability(
         )
 
     return pd.DataFrame(rows)
-
-
-# ---------------------------------------------------------------------------
-# AttributionReporter
-# ---------------------------------------------------------------------------
-
-
-class AttributionReporter:
-    """Parameter stability attribution and (future) factor attribution."""
-
-    def compute_stability(
-        self,
-        window_results: list[dict],
-        param_names: list[str],
-        cv_threshold: float = 0.30,
-        spread_threshold: float = 0.15,
-    ) -> pd.DataFrame:
-        return compute_parameter_stability(
-            window_results,
-            param_names,
-            cv_threshold=cv_threshold,
-            spread_threshold=spread_threshold,
-        )
-
-    def classify(
-        self,
-        cv: float,
-        spread: float,
-        cv_threshold: float = 0.30,
-        spread_threshold: float = 0.15,
-    ) -> str:
-        return classify_stability(cv, spread, cv_threshold, spread_threshold)
-
-    def factor_attribution(self, trades: list[TradeRecord]) -> dict:
-        """P&L breakdown by exit type for sell trades (proxy for factor attribution)."""
-        from collections import defaultdict
-
-        breakdown: dict = defaultdict(lambda: {"count": 0, "total_pnl": 0.0})
-        for t in trades:
-            if t.side == "sell":
-                key = t.exit_type or "unknown"
-                breakdown[key]["count"] += 1
-                breakdown[key]["total_pnl"] += t.pnl
-        for v in breakdown.values():
-            v["avg_pnl"] = v["total_pnl"] / max(v["count"], 1)
-        return dict(breakdown)
-
-    def sleeve_attribution(self, report: BacktestReport) -> dict:
-        """Split return attribution between ETF sleeve and active stock sleeve."""
-        sim = getattr(report, "train", None) or getattr(report, "train_result", None)
-        if sim is None:
-            return {}
-        return {
-            "etf": {
-                "return": getattr(sim, "etf_sleeve_return", None),
-                "excess_vs_spy": getattr(sim, "etf_excess_return", None),
-                "avg_allocation": getattr(sim, "etf_allocation_avg", None),
-                "turnover": getattr(sim, "etf_turnover", None),
-                "final_weights": getattr(sim, "etf_final_weights", None),
-            },
-            "stock": {
-                "return": getattr(sim, "active_total_return", None),
-                "excess_vs_spy": getattr(sim, "active_excess_return", None),
-            },
-        }
-
-    def exit_type_breakdown(self, trades: list[TradeRecord]) -> dict:
-        """Count and P&L summary grouped by exit type for sell trades."""
-        from collections import defaultdict
-
-        breakdown: dict = defaultdict(
-            lambda: {"count": 0, "total_pnl": 0.0, "wins": 0, "losses": 0}
-        )
-        for t in trades:
-            if t.side == "sell":
-                key = t.exit_type or "unknown"
-                breakdown[key]["count"] += 1
-                breakdown[key]["total_pnl"] += t.pnl
-                if t.pnl >= 0:
-                    breakdown[key]["wins"] += 1
-                else:
-                    breakdown[key]["losses"] += 1
-        for v in breakdown.values():
-            c = v["count"]
-            v["avg_pnl"] = v["total_pnl"] / max(c, 1)
-            v["win_rate"] = v["wins"] / c if c > 0 else 0.0
-        return dict(breakdown)

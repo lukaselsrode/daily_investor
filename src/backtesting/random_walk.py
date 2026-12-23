@@ -290,9 +290,8 @@ def random_window_backtest(
             actual_n,
         )
 
-    # Sample without replacement from eligible starts; then wrap if more requested.
-    replace = actual_n > n_possible
-    raw_positions = rng.choice(n_possible, size=actual_n, replace=replace)
+    # Sample without replacement from eligible starts (actual_n <= n_possible).
+    raw_positions = rng.choice(n_possible, size=actual_n, replace=False)
     start_indices = sorted(int(eligible_starts[pos]) for pos in set(int(p) for p in raw_positions))[
         :actual_n
     ]

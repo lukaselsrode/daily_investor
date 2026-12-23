@@ -12,9 +12,8 @@ CONFIG_FILE = os.environ.get(
 )
 RATIOS_FILE = os.path.join(CFG_DIRECTORY, "ratios.yaml")
 
-# Path-object aliases for convenience in code that uses / operator
+# Path-object alias for code that uses the / operator
 DATA_DIR = Path(DATA_DIRECTORY)
-CFG_DIR = Path(CFG_DIRECTORY)
 
 os.makedirs(DATA_DIRECTORY, exist_ok=True)
 

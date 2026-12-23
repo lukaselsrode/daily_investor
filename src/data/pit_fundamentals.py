@@ -4,8 +4,7 @@ data/pit_fundamentals.py — Point-in-time fundamentals from raw FMP statements.
 Reconstructs CAUSAL valuation/quality/income factors for any symbol as-of any historical
 date, using only company filings whose `filingDate` was public STRICTLY BEFORE `asof`
 (no same-day look-ahead) and the survivorship-free split-adjusted price. This is the
-production home (the `data/` layer owns FMP access); `research/pit_fundamentals.py` is a
-thin re-export so research/offline code keeps working without production depending on it.
+production home (the `data/` layer owns FMP access).
 
 Derivations (all causal):
   TTM EPS   = Σ epsDiluted over the last 4 DISTINCT fiscal quarters filed before `asof`
@@ -96,78 +95,6 @@ def fundamentals_asof(symbol: str, asof: str, price: float) -> dict | None:
         "leverage": debt / pos(assets) if np.isfinite(debt) else np.nan,
         "ttm_eps": ttm_eps,
     }
-
-
-def causal_ttm_series(symbol: str) -> pd.DataFrame | None:
-    """Per-filing causal TTM aggregates for `symbol` (cache-only), for vectorized PIT panels.
-
-    Returns a DataFrame sorted ascending by filing date with columns:
-      _fd       : filing date (datetime) — the date this row's data became public
-      ttm_eps   : Σ epsDiluted over the trailing 4 distinct quarters up to that filing
-      shares    : netIncome/epsDiluted of that filing's quarter (diluted share count)
-      book      : totalStockholdersEquity from the latest balance filed by that date
-    The caller looks up the row with `_fd` STRICTLY before an as-of date (no same-day
-    look-ahead). None if fewer than 4 distinct quarters were ever filed.
-    """
-    inc = fmp.statement(symbol, "income-statement", allow_fetch=False)
-    if inc is None or "filingDate" not in inc:
-        return None
-    inc = inc.copy()
-    inc["_fd"] = pd.to_datetime(inc["filingDate"], errors="coerce")
-    inc = inc[inc["_fd"].notna()]
-    if "fiscalYear" in inc.columns and "period" in inc.columns:
-        inc = inc.sort_values("_fd").drop_duplicates(subset=["fiscalYear", "period"], keep="last")
-    inc = inc.sort_values("_fd")
-    if len(inc) < 4:
-        return None
-    eps = pd.to_numeric(inc.get("epsDiluted"), errors="coerce")
-    ni = pd.to_numeric(inc.get("netIncome"), errors="coerce")
-    out = pd.DataFrame(
-        {
-            "_fd": inc["_fd"].to_numpy(),
-            "ttm_eps": eps.rolling(4).sum().to_numpy(),  # trailing 4 quarters incl. this filing
-            "shares": (ni / eps.replace(0, np.nan)).to_numpy(),
-        }
-    )
-    bal = fmp.statement(symbol, "balance-sheet-statement", allow_fetch=False)
-    if bal is not None and "filingDate" in bal:
-        bal = bal.copy()
-        bal["_bfd"] = pd.to_datetime(bal["filingDate"], errors="coerce")
-        bal = bal.dropna(subset=["_bfd"]).sort_values("_bfd")
-        bser = pd.DataFrame(
-            {
-                "_bfd": bal["_bfd"].to_numpy(),
-                "book": pd.to_numeric(
-                    bal.get("totalStockholdersEquity"), errors="coerce"
-                ).to_numpy(),
-            }
-        ).dropna()
-        if len(bser):
-            out = pd.merge_asof(
-                out.sort_values("_fd"),
-                bser.sort_values("_bfd"),
-                left_on="_fd",
-                right_on="_bfd",
-                direction="backward",
-            ).drop(columns=["_bfd"])
-    if "book" not in out.columns:
-        out["book"] = np.nan
-    out = out.dropna(subset=["ttm_eps"]).reset_index(drop=True)
-    return out if len(out) else None
-
-
-def dividend_records(symbol: str):
-    """Sorted (ex_dates ndarray[datetime64], amounts ndarray[float]) for `symbol`, or None.
-    Cache-only — for vectorized causal TTM-dividend lookups (ex-date strictly before as-of)."""
-    dv = fmp.statement(symbol, "dividends", allow_fetch=False)
-    if dv is None or "date" not in dv or "dividend" not in dv:
-        return None
-    d = dv.copy()
-    d["_d"] = pd.to_datetime(d["date"], errors="coerce")
-    d = d.dropna(subset=["_d"]).sort_values("_d")
-    if d.empty:
-        return None
-    return d["_d"].to_numpy(), pd.to_numeric(d["dividend"], errors="coerce").fillna(0.0).to_numpy()
 
 
 def dividend_yield_asof(symbol: str, asof: str, price: float) -> float:

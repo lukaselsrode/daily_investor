@@ -97,7 +97,8 @@ def apply_quality(df: pd.DataFrame, scoring_cfg: dict | None = None) -> None:
         if cfg_weights:
             logger.warning(
                 "quality: config quality_components carries no peer-3 component names "
-                "(%s) — using code defaults; run `daily-investor config migrate-scoring`",
+                "(%s) — using code defaults; rename them to the unified `scoring.*` layout "
+                "(the old migrator is in git history: `src/cli/migrate_scoring.py`)",
                 ", ".join(sorted(cfg_weights)),
             )
         weights_cfg = dict(_COMPONENT_WEIGHTS)

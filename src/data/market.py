@@ -1,8 +1,7 @@
 """
-data/market.py — MarketDataProvider and get_data() public entry point.
+data/market.py — get_data() public entry point.
 
 get_data() orchestrates: universe → fundamentals → news → merge → persist.
-MarketDataProvider handles raw price downloads.
 """
 
 from __future__ import annotations

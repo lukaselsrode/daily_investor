@@ -13,10 +13,11 @@ All logic is deterministic — no LLM, no randomness.
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 
 import pandas as pd
+
+from portfolio.exit_analysis import _holding_pct_change, _safe_float
 
 logger = logging.getLogger(__name__)
 
@@ -56,27 +57,6 @@ ETF_ROLES: dict[str, str] = {
 
 def etf_role(symbol: str) -> str:
     return ETF_ROLES.get(symbol.upper(), f"ETF / index exposure ({symbol})")
-
-
-# ---------------------------------------------------------------------------
-# Data helpers
-# ---------------------------------------------------------------------------
-
-
-def _safe_float(val) -> float | None:
-    try:
-        f = float(val)
-        return None if math.isnan(f) else f
-    except (TypeError, ValueError):
-        return None
-
-
-def _pct(val: float | None) -> str:
-    return f"{val:+.1%}" if val is not None else "—"
-
-
-def _score(val: float | None) -> str:
-    return f"{val:.3f}" if val is not None else "—"
 
 
 # ---------------------------------------------------------------------------
@@ -210,13 +190,7 @@ def classify_state(
     exit_rank_below = float(cfg.get("exit_rank_below_pct", 0.40))
     min_watch_days = int(cfg.get("min_holding_days_before_watch", 5))
 
-    pct_raw = _safe_float(holding.get("percent_change"))
-    pct_change = pct_raw / 100.0 if pct_raw is not None else None
-    if pct_change is None:
-        avg = _safe_float(holding.get("average_buy_price"))
-        cur = _safe_float(holding.get("current_price"))
-        if avg and avg > 0 and cur:
-            pct_change = (cur / avg) - 1.0
+    pct_change = _holding_pct_change(holding)
 
     value_metric = _safe_float(metrics.get("value_metric")) if metrics is not None else None
     quality_score = _safe_float(metrics.get("quality_score")) if metrics is not None else None
@@ -561,13 +535,7 @@ def build_position_rationale(
     universe_rank_pct: 0–1 percentile of value_metric in today's universe
     all_scores      : full agg_data DataFrame (for universe comparisons)
     """
-    pct_raw = _safe_float(holding.get("percent_change"))
-    pct_change = pct_raw / 100.0 if pct_raw is not None else None
-    if pct_change is None:
-        avg = _safe_float(holding.get("average_buy_price"))
-        cur = _safe_float(holding.get("current_price"))
-        if avg and avg > 0 and cur:
-            pct_change = (cur / avg) - 1.0
+    pct_change = _holding_pct_change(holding)
 
     state, state_reason = classify_state(
         symbol, holding, metrics, buy_context, peak_price, universe_rank_pct, stall_days

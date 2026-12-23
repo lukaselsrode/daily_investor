@@ -32,14 +32,6 @@ class RegimeState:
     def is_defensive(self) -> bool:
         return self.regime == "defensive"
 
-    @property
-    def is_bullish(self) -> bool:
-        return self.regime == "bullish"
-
-    @property
-    def transitioned(self) -> bool:
-        return self.previous_regime is not None and self.previous_regime != self.regime
-
 
 @dataclass
 class RegimeHistoryEntry:

@@ -27,13 +27,12 @@ Safety checks printed at the end:
      sell floors purely from recalibration
 
 RESEARCH-ONLY: prints a proposed YAML diff; NEVER writes config (apply via
-`daily-investor config migrate-scoring` / the gated UI writer per AGENTS.md).
+the gated UI writer per AGENTS.md).
 """
 from __future__ import annotations
 
 import sys
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, "src")

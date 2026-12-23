@@ -22,11 +22,7 @@ from util import (
     read_data_as_pd,
 )
 
-from .simulator import (  # noqa: F401 (re-exported)
-    _col_arr,
-    _momentum_score_warmup_vec,
-    split_price_window,
-)
+from .simulator import _col_arr, _momentum_score_warmup_vec
 from .types import PrecomputedData
 
 # Convenience aliases for backward-compat with old code that read flat dict keys

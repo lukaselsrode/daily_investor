@@ -96,23 +96,27 @@ def _render_summary_metrics(result) -> None:
     )
 
 
+def _fmt_outcome_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Title-case the columns and percent-format the return / hit-rate columns."""
+    table = df.copy()
+    table.columns = [c.replace("_", " ").title() for c in table.columns]
+    for col, spec in (
+        ("Mean 30D Return", "+.1%"),
+        ("Pct Positive", ".0%"),
+        ("Pct Negative", ".0%"),
+    ):
+        if col in table.columns:
+            table[col] = table[col].apply(lambda x, s=spec: format(x, s) if pd.notna(x) else "—")
+    return table
+
+
 def _render_by_state(result) -> None:
     st.subheader("Outcomes by Decision State")
     if result.by_state is None or result.by_state.empty:
         st.info("Not enough data yet. Outcomes are recorded each time the bot runs.")
         return
 
-    df = result.by_state.copy()
-    df.columns = [c.replace("_", " ").title() for c in df.columns]
-    if "Mean 30D Return" in df.columns:
-        df["Mean 30D Return"] = df["Mean 30D Return"].apply(
-            lambda x: f"{x:+.1%}" if pd.notna(x) else "—"
-        )
-    if "Pct Positive" in df.columns:
-        df["Pct Positive"] = df["Pct Positive"].apply(lambda x: f"{x:.0%}" if pd.notna(x) else "—")
-    if "Pct Negative" in df.columns:
-        df["Pct Negative"] = df["Pct Negative"].apply(lambda x: f"{x:.0%}" if pd.notna(x) else "—")
-    st.dataframe(df, width="stretch")
+    st.dataframe(_fmt_outcome_table(result.by_state), width="stretch")
 
 
 def _render_confusion_matrix(result) -> None:
@@ -273,21 +277,7 @@ def _render_by_group(result, attr: str, label: str, group_col: str) -> None:
         )
         st.plotly_chart(fig, width="stretch", key=f"by_group_{attr}")
 
-    table = display.copy()
-    table.columns = [c.replace("_", " ").title() for c in table.columns]
-    if "Mean 30D Return" in table.columns:
-        table["Mean 30D Return"] = table["Mean 30D Return"].apply(
-            lambda x: f"{x:+.1%}" if pd.notna(x) else "—"
-        )
-    if "Pct Positive" in table.columns:
-        table["Pct Positive"] = table["Pct Positive"].apply(
-            lambda x: f"{x:.0%}" if pd.notna(x) else "—"
-        )
-    if "Pct Negative" in table.columns:
-        table["Pct Negative"] = table["Pct Negative"].apply(
-            lambda x: f"{x:.0%}" if pd.notna(x) else "—"
-        )
-    st.dataframe(table, width="stretch")
+    st.dataframe(_fmt_outcome_table(display), width="stretch")
 
 
 def _render_apply_calibration(result) -> None:

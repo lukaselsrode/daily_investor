@@ -119,10 +119,3 @@ def run_robust_scan(
         regime_scope=regime_scope,
         progress_callback=progress_callback,
     )
-
-
-def list_saved_runs():
-    """Return metadata list of saved backtest artifact runs."""
-    from backtesting.artifacts import list_saved_runs as _list
-
-    return _list()

@@ -451,11 +451,6 @@ def information_ratio(active_values: np.ndarray, bench_values: np.ndarray) -> fl
 # ---------------------------------------------------------------------------
 
 
-def score_stocks(precomp: PrecomputedData, params: np.ndarray) -> np.ndarray:
-    """Compute per-stock scores. Uses day-0 snapshot — prefer score_stocks_at_day for simulation."""
-    return score_stocks_at_day(precomp, params, 0)
-
-
 def _oversold_score_at_day(precomp: PrecomputedData, day: int, ma_window: int = 25) -> np.ndarray:
     """Cross-sectional 'oversold' score for mean-reversion (Kotegawa/BNF daily analog).
 
@@ -1193,7 +1188,6 @@ def run_simulation(
     cluster_tracking: bool = False,
     scope: str = "overall_strategy",
     accounting_trace: list | None = None,
-    etf_alloc_params: dict | None = None,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1488,7 +1482,6 @@ def run_simulation(
     _cluster_buy_cluster: dict[int, str] = {}  # idx → cluster at last buy
     _cluster_decision_counts: dict[str, int] = {"allowed": 0, "downsized": 0, "blocked": 0}
     _cluster_violations_count: int = 0
-    _conc_limits = ARCHETYPE_PARAMS  # fallback; we use concentration_limits separately
     try:
         from util import CONCENTRATION_LIMIT_PARAMS as _CLP
     except Exception:
@@ -1984,7 +1977,7 @@ def run_simulation(
         return spent
 
     # ── ETF/core sleeve allocation weights (single source of truth) ───────────
-    # _etf_alloc_params defaults to config; the tuner passes a slot-derived override.
+    # Defaults to config; an ETF-scope tune overrides it from the param vector's slots.
     # enabled:false / equal_weight reproduce the historical equal-weight ETF behavior
     # exactly (the weighted path collapses to 1/n_valid). Mirrors live buy_cycle.
     from portfolio.etf_allocation import etf_target_weights as _etf_tw
@@ -1997,13 +1990,9 @@ def run_simulation(
         from tuning.constants import etf_alloc_params_from_params as _etf_from_vec
 
         _slot_p = _etf_from_vec(params)
-        _etf_alloc_p = (
-            _slot_p
-            if _slot_p is not None
-            else (etf_alloc_params if etf_alloc_params is not None else ETF_ALLOCATION_PARAMS)
-        )
+        _etf_alloc_p = _slot_p if _slot_p is not None else ETF_ALLOCATION_PARAMS
     else:
-        _etf_alloc_p = etf_alloc_params if etf_alloc_params is not None else ETF_ALLOCATION_PARAMS
+        _etf_alloc_p = ETF_ALLOCATION_PARAMS
     _etf_syms = list(getattr(precomp, "etf_symbols", []) or [])
     _etf_alloc_on = (
         bool(_etf_alloc_p.get("enabled", False))
@@ -3066,10 +3055,7 @@ def run_backtest_report(
     if precomp.regime_labels_daily is None:
         precomp = precomp._replace(regime_labels_daily=regime_labels(precomp))
 
-    def _slice_precomp(s: slice) -> PrecomputedData:
-        return slice_precomp(precomp, s)
-
-    train_precomp = _slice_precomp(train_slice)
+    train_precomp = slice_precomp(precomp, train_slice)
     train_n = train_precomp.prices.shape[0]
     _sim_kwargs = dict(
         starting_capital=bp["starting_capital"],
@@ -3085,7 +3071,7 @@ def run_backtest_report(
 
     val_result: SimResult | None = None
     if val_slice is not None:
-        val_precomp = _slice_precomp(val_slice)
+        val_precomp = slice_precomp(precomp, val_slice)
         if val_precomp.prices.shape[0] >= 5:
             val_result = run_simulation(val_precomp, params, **_sim_kwargs)
 
@@ -3138,9 +3124,6 @@ def run_backtest_report(
 
     from strategy.scoring.composite import SCORING_MODEL_VERSION
 
-    _engine_version = SCORING_MODEL_VERSION
-    _peer_cfg = dict(SCORING_PARAMS.get("peer_standardization", {}))
-
     return BacktestReport(
         mode=precomp.mode,
         universe_selection=precomp.universe_selection,
@@ -3160,9 +3143,36 @@ def run_backtest_report(
         trade_log=train_result.trade_log,
         config_hash=_cfg_hash,
         run_timestamp=_ts,
-        scoring_engine_version=_engine_version,
-        peer_config=_peer_cfg,
+        scoring_engine_version=SCORING_MODEL_VERSION,
+        peer_config=dict(SCORING_PARAMS.get("peer_standardization", {})),
     )
+
+
+def _train_window_for_compare(precomp: PrecomputedData) -> tuple[dict, PrecomputedData, float]:
+    """Shared setup for the mode-comparison runs: (config sim kwargs, train-window
+    precomp, benchmark return over that window)."""
+    bp = BACKTEST_PARAMS
+    sim_kwargs = dict(
+        starting_capital=bp["starting_capital"],
+        slippage_bps=bp["slippage_bps"],
+        commission_per_trade=bp["commission_per_trade"],
+        weekly_contribution=bp["weekly_contribution"],
+        rebalance_frequency_days=bp["rebalance_frequency_days"],
+    )
+
+    n_days = precomp.prices.shape[0]
+    train_slice, _ = split_price_window(n_days, bp.get("train_pct", 0.70))
+
+    # Canonical slicer — slices every per-day array (vix/spy/dollar-volume/…).
+    from .regime_scope import slice_precomp
+
+    bench_vals = precomp.benchmark_prices[train_slice]
+    bench_ret = (
+        float(bench_vals[-1] / bench_vals[0] - 1.0)
+        if (len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0)
+        else 0.0
+    )
+    return sim_kwargs, slice_precomp(precomp, train_slice), bench_ret
 
 
 def compare_archetype_modes(
@@ -3179,28 +3189,7 @@ def compare_archetype_modes(
     if params is None:
         params = get_default_params()
 
-    bp = BACKTEST_PARAMS
-    sim_kwargs = dict(
-        starting_capital=bp["starting_capital"],
-        slippage_bps=bp["slippage_bps"],
-        commission_per_trade=bp["commission_per_trade"],
-        weekly_contribution=bp["weekly_contribution"],
-        rebalance_frequency_days=bp["rebalance_frequency_days"],
-    )
-
-    n_days = precomp.prices.shape[0]
-    train_slice, _ = split_price_window(n_days, bp.get("train_pct", 0.70))
-
-    # Canonical slicer — slices every per-day array (vix/spy/dollar-volume/…).
-    from .regime_scope import slice_precomp
-
-    train = slice_precomp(precomp, train_slice)
-    bench_vals = precomp.benchmark_prices[train_slice]
-    bench_ret = (
-        float(bench_vals[-1] / bench_vals[0] - 1.0)
-        if (len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0)
-        else 0.0
-    )
+    sim_kwargs, train, bench_ret = _train_window_for_compare(precomp)
 
     uniform = run_simulation(train, params, archetype_aware=False, **sim_kwargs)
     arch = run_simulation(train, params, archetype_aware=True, **sim_kwargs)
@@ -3234,14 +3223,7 @@ def compare_candidate_selection_modes(
     if params is None:
         params = get_default_params()
 
-    bp = BACKTEST_PARAMS
-    sim_kwargs = dict(
-        starting_capital=bp["starting_capital"],
-        slippage_bps=bp["slippage_bps"],
-        commission_per_trade=bp["commission_per_trade"],
-        weekly_contribution=bp["weekly_contribution"],
-        rebalance_frequency_days=bp["rebalance_frequency_days"],
-    )
+    sim_kwargs, train_precomp, bench_ret = _train_window_for_compare(precomp)
 
     cs_base = CANDIDATE_SELECTION_PARAMS
     _GATE_OFF = -999.0
@@ -3273,20 +3255,6 @@ def compare_candidate_selection_modes(
         },
         "C_percentile_gates": dict(cs_base),
     }
-
-    n_days = precomp.prices.shape[0]
-    train_slice, _ = split_price_window(n_days, bp.get("train_pct", 0.70))
-
-    # Canonical slicer — slices every per-day array (vix/spy/dollar-volume/…).
-    from .regime_scope import slice_precomp
-
-    train_precomp = slice_precomp(precomp, train_slice)
-    bench_vals = precomp.benchmark_prices[train_slice]
-    bench_ret = (
-        float(bench_vals[-1] / bench_vals[0] - 1.0)
-        if (len(bench_vals) >= 2 and np.isfinite(bench_vals).all() and bench_vals[0] > 0)
-        else 0.0
-    )
 
     results: dict = {"_benchmark_return": bench_ret, "_n_days": train_precomp.prices.shape[0]}
     for label, cs in mode_configs.items():

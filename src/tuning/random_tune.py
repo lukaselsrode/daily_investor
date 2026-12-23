@@ -29,13 +29,10 @@ import pandas as pd
 from backtesting.random_walk import RandomWindowSummary, random_window_backtest
 from backtesting.types import BacktestScope, PrecomputedData
 from tuning.constants import _CONFIG_PATH_TO_PARAM_IDX as _C2I
+from tuning.reports import _set_config_path
 from tuning.robust_scan import RobustScanResult
 
 logger = logging.getLogger(__name__)
-
-# Score-weight positions in the 15-element params vector
-_WEIGHT_SLICE = slice(0, 4)  # [value, quality, income, momentum]
-_WEIGHT_NAMES = ["value", "quality", "income", "momentum"]
 
 # Param slot → nested config path (used for YAML export). Derived from the canonical
 # slot↔path mapping in constants.py so EVERY slot — base 0-15, archetype lifecycle,
@@ -130,11 +127,6 @@ class WeightCandidate:
     rank: int = 0
     scan_result: RobustScanResult | None = None  # populated when run_matrix used
 
-    # Backward-compat alias
-    @property
-    def weights(self) -> np.ndarray:
-        return self.active_values
-
     def weights_dict(self) -> dict[str, float]:
         return {name: float(v) for name, v in zip(self.active_names, self.active_values)}
 
@@ -169,14 +161,7 @@ class RandomTuneResult:
     best_candidate: WeightCandidate | None = None
     current_weights: np.ndarray | None = None  # active param values for current config
     current_summary: RandomWindowSummary | None = None
-    current_scan_result: RobustScanResult | None = None  # populated when run_matrix used
     warnings: list[str] = field(default_factory=list)
-
-    @property
-    def best_weights_dict(self) -> dict | None:
-        if self.best_candidate is None:
-            return None
-        return self.best_candidate.weights_dict()
 
     def to_dataframe(self) -> pd.DataFrame:
         if not self.candidates:
@@ -290,12 +275,7 @@ class RandomTuneResult:
 
         nested: dict = {}
         for name, val in d.items():
-            path = name_to_path.get(name, name)
-            parts = path.split(".")
-            cur = nested
-            for p in parts[:-1]:
-                cur = cur.setdefault(p, {})
-            cur[parts[-1]] = round(float(val), 4)
+            _set_config_path(nested, name_to_path.get(name, name), round(float(val), 4))
 
         import yaml
 
@@ -464,11 +444,10 @@ def run_random_weight_tune(
     # Evaluate current config as baseline — on the SAME windows as the candidates
     # (shared seed), so best-vs-current deltas are paired, not window-luck.
     current_summary: RandomWindowSummary | None = None
-    current_scan: RobustScanResult | None = None
     try:
         result = _evaluate(base_params.copy(), seed)
         if result[0] is not None:
-            current_summary, _, current_scan = result
+            current_summary = result[0]
     except Exception as exc:
         logger.warning("Current-config baseline evaluation failed: %s", exc)
         warnings.append(f"Current config evaluation failed: {exc}")
@@ -485,6 +464,5 @@ def run_random_weight_tune(
         best_candidate=best,
         current_weights=current_active,
         current_summary=current_summary,
-        current_scan_result=current_scan,
         warnings=warnings,
     )

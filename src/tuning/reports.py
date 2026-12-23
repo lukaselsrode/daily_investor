@@ -18,6 +18,8 @@ from .constants import (
     _ARCH_KEYS,
     _ARCH_SLOT_OFFSET,
     _CONFIG_PATH_TO_PARAM_IDX,
+    _CS_FILTER_FIELDS,
+    _CS_FILTER_SLOT_OFFSET,
     _REL_VOLUME_SLOT,
     PARAM_NAMES,
     _current_params,
@@ -340,23 +342,14 @@ def _diff_table(
                 )
 
     # Append candidate-filter rows when the params vector includes them (slots 40-42).
-    try:
-        from .constants import _CS_FILTER_FIELDS, _CS_FILTER_SLOT_OFFSET
-
-        if len(best_params) > _CS_FILTER_SLOT_OFFSET and len(cur) > _CS_FILTER_SLOT_OFFSET:
-            for _i, (_, _cs_field, _) in enumerate(_CS_FILTER_FIELDS):
-                _idx = _CS_FILTER_SLOT_OFFSET + _i
-                if _idx >= len(best_params):
-                    continue
-                rows.append(
-                    (
-                        f"candidate_selection.{_cs_field}",
-                        float(cur[_idx]),
-                        float(best_params[_idx]),
-                    )
-                )
-    except ImportError:
-        pass
+    if len(best_params) > _CS_FILTER_SLOT_OFFSET and len(cur) > _CS_FILTER_SLOT_OFFSET:
+        for _i, (_, _cs_field, _) in enumerate(_CS_FILTER_FIELDS):
+            _idx = _CS_FILTER_SLOT_OFFSET + _i
+            if _idx >= len(best_params):
+                continue
+            rows.append(
+                (f"candidate_selection.{_cs_field}", float(cur[_idx]), float(best_params[_idx]))
+            )
 
     print("CHANGES  (> 1% relative)")
     print("-" * 64)

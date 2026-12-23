@@ -94,8 +94,6 @@ def _compute_migration_state(
     history: list[dict],
     current_etf_pct: float,
     index_pct_target: float,
-    weekly_contribution: float = 400.0,
-    harvest_to_etf_pct: float = 0.85,
 ) -> dict:
     """
     Derive migration velocity and convergence estimate from historical snapshots.
@@ -147,7 +145,6 @@ def _compute_migration_state(
     # We estimate it from the observed trend.
     if slope_per_day > 1e-6:
         # Diverging — equilibrium is where active hits near-zero
-        total_now = history[-1]["total"]
         act_now = history[-1]["act_equity"]
         if act_now > 0 and slope_per_day > 0:
             days_to_zero = act_now / max(history[-1]["total"] * slope_per_day, 1e-9)
@@ -670,11 +667,10 @@ def render() -> None:
     st.markdown("---")
 
     try:
-        cfg = load_config_raw()
-        weekly_contrib = float((cfg.get("harvest") or {}).get("weekly_contribution", 400.0))
-        harvest_to_etf = float((cfg.get("harvest") or {}).get("harvest_to_etfs_pct", 0.85))
+        harvest_to_etf = float(
+            (load_config_raw().get("harvest") or {}).get("harvest_to_etfs_pct", 0.85)
+        )
     except Exception:
-        weekly_contrib = 400.0
         harvest_to_etf = 0.85
 
     history = _load_allocation_history(tuple(etfs))
@@ -682,8 +678,6 @@ def render() -> None:
         history,
         current_etf_pct=state.get("etf_pct", 0.0),
         index_pct_target=index_pct,
-        weekly_contribution=weekly_contrib,
-        harvest_to_etf_pct=harvest_to_etf,
     )
     if migration:
         migration["harvest_to_etf_pct"] = harvest_to_etf

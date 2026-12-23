@@ -98,6 +98,49 @@ def _exclude_pooled_vehicles_from_active_candidates(
     return df.loc[~fund_mask].copy(), excluded
 
 
+def _symbol_row(df: pd.DataFrame | None, symbol: str) -> pd.Series | None:
+    """First row of `df` for `symbol`; None when the frame is unusable or has no match."""
+    if df is None or df.empty or "symbol" not in df.columns:
+        return None
+    match = df[df["symbol"] == symbol]
+    return None if match.empty else match.iloc[0]
+
+
+def _read_data_or_none(name: str) -> pd.DataFrame | None:
+    try:
+        return read_data_as_pd(name)
+    except Exception:
+        return None
+
+
+_ARCHETYPE_SIGNAL_KEYS = (
+    "quality_score",
+    "momentum_score",
+    "value_score",
+    "income_score",
+    "value_metric",
+    "yield_trap_flag",
+    "sector",
+    "industry",
+    "buy_to_sell_ratio",
+)
+
+
+def _archetype_signals(symbol: str, row, extra_cols) -> dict:
+    """Classifier inputs for `symbol`: the non-null score/structure fields of `row`."""
+    signals: dict = {"symbol": symbol}
+    if row is not None:
+        for k in (*_ARCHETYPE_SIGNAL_KEYS, *extra_cols):
+            v = row.get(k)
+            if v is not None and not (isinstance(v, float) and pd.isna(v)):
+                signals[k] = v
+    return signals
+
+
+def _etf_equity(holdings: dict) -> float:
+    return sum(safe_float(holdings.get(etf, {}).get("equity")) or 0.0 for etf in ETFS)
+
+
 _HOLDINGS_SCHEMA = [
     "symbol",
     "name",
@@ -223,10 +266,8 @@ class PortfolioManager:
         today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         row = pd.DataFrame([{"symbol": symbol, "bought_date": today}])
         try:
-            if os.path.exists(self._BUY_HISTORY_CSV):
-                row.to_csv(self._BUY_HISTORY_CSV, mode="a", header=False, index=False)
-            else:
-                row.to_csv(self._BUY_HISTORY_CSV, index=False)
+            _new = not os.path.exists(self._BUY_HISTORY_CSV)
+            row.to_csv(self._BUY_HISTORY_CSV, mode="a", header=_new, index=False)
         except Exception as e:
             logger.warning(f"Could not record buy history for {symbol}: {e}")
 
@@ -298,10 +339,8 @@ class PortfolioManager:
         today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         row = pd.DataFrame([{"symbol": symbol, "sell_date": today, "was_loss": was_loss}])
         try:
-            if os.path.exists(self._SELL_HISTORY_CSV):
-                row.to_csv(self._SELL_HISTORY_CSV, mode="a", header=False, index=False)
-            else:
-                row.to_csv(self._SELL_HISTORY_CSV, index=False)
+            _new = not os.path.exists(self._SELL_HISTORY_CSV)
+            row.to_csv(self._SELL_HISTORY_CSV, mode="a", header=_new, index=False)
         except Exception as e:
             logger.warning(f"Could not record sell history for {symbol}: {e}")
 
@@ -342,14 +381,8 @@ class PortfolioManager:
         return {}
 
     def _build_stocks_data(self, candidates: pd.DataFrame, action: str) -> list[dict]:
-        try:
-            agg_df = read_data_as_pd("agg_data")
-        except Exception:
-            agg_df = None
-        try:
-            news_df = read_data_as_pd("news")
-        except Exception:
-            news_df = None
+        agg_df = _read_data_or_none("agg_data")
+        news_df = _read_data_or_none("news")
 
         agg_index = (
             agg_df.set_index("symbol")
@@ -389,12 +422,10 @@ class PortfolioManager:
         agg_df: pd.DataFrame | None,
         sector_exposure: dict[str, float],
     ) -> None:
-        if agg_df is None or agg_df.empty or "symbol" not in agg_df.columns:
+        row = _symbol_row(agg_df, symbol)
+        if row is None:
             return
-        row = agg_df[agg_df["symbol"] == symbol]
-        if row.empty:
-            return
-        sector = str(row.iloc[0].get("sector") or "Unknown")
+        sector = str(row.get("sector") or "Unknown")
         sector_exposure[sector] = sector_exposure.get(sector, 0.0) + allocation
 
     @staticmethod
@@ -410,11 +441,8 @@ class PortfolioManager:
         _s = row.get("sector") if hasattr(row, "get") else None
         if _s is not None and str(_s).strip():
             return str(_s)
-        if agg_df is not None and not agg_df.empty and "symbol" in agg_df.columns:
-            _r = agg_df[agg_df["symbol"] == symbol]
-            if not _r.empty:
-                return str(_r.iloc[0].get("sector") or "Unknown")
-        return "Unknown"
+        _r = _symbol_row(agg_df, symbol)
+        return "Unknown" if _r is None else str(_r.get("sector") or "Unknown")
 
     def _process_whole_share_queue(
         self,
@@ -439,11 +467,8 @@ class PortfolioManager:
                 skipped.extend(sym for sym, _ in queue[idx:])
                 break
 
-            current_price: float | None = None
-            if agg_df is not None and not agg_df.empty and "symbol" in agg_df.columns:
-                row = agg_df[agg_df["symbol"] == symbol]
-                if not row.empty:
-                    current_price = safe_float(row.iloc[0].get("current_price"))
+            _prow = _symbol_row(agg_df, symbol)
+            current_price = safe_float(_prow.get("current_price")) if _prow is not None else None
 
             if not current_price or current_price <= 0:
                 logger.warning(f"{symbol}: no price available for whole-share fallback — failing")
@@ -603,11 +628,8 @@ class PortfolioManager:
 
         for symbol, info in all_evaluated.items():
             try:
-                bc_row: dict | None = None
-                if bc_df is not None and not bc_df.empty and "symbol" in bc_df.columns:
-                    match = bc_df[bc_df["symbol"] == symbol]
-                    if not match.empty:
-                        bc_row = match.iloc[0].to_dict()
+                _bc = _symbol_row(bc_df, symbol)
+                bc_row = None if _bc is None else _bc.to_dict()
 
                 log_holding_decision(
                     symbol=symbol,
@@ -789,10 +811,7 @@ class PortfolioManager:
             logger.error(f"Could not fetch holdings: {e}")
             return sold, trimmed
 
-        try:
-            agg_df = read_data_as_pd("agg_data")
-        except Exception:
-            agg_df = None
+        agg_df = _read_data_or_none("agg_data")
 
         peaks = self._load_peak_prices()
         for symbol, data in holdings.items():
@@ -878,34 +897,14 @@ class PortfolioManager:
 
             scanned += 1
 
-            metrics_row = None
-            if agg_df is not None and not agg_df.empty and "symbol" in agg_df.columns:
-                row = agg_df[agg_df["symbol"] == symbol]
-                if not row.empty:
-                    metrics_row = row.iloc[0]
+            metrics_row = _symbol_row(agg_df, symbol)
 
             # Derive archetype policy for this position
             _arch_policy = None
             _arch_result = None
             if ARCHETYPE_PARAMS.get("enabled", False):
                 try:
-                    _signals: dict = {"symbol": symbol}
-                    if metrics_row is not None:
-                        for _k in (
-                            "quality_score",
-                            "momentum_score",
-                            "value_score",
-                            "income_score",
-                            "value_metric",
-                            "yield_trap_flag",
-                            "sector",
-                            "industry",
-                            "buy_to_sell_ratio",
-                            *MARKET_STRUCTURE_DF_COLS,
-                        ):
-                            _v = metrics_row.get(_k)
-                            if _v is not None and not (isinstance(_v, float) and pd.isna(_v)):
-                                _signals[_k] = _v
+                    _signals = _archetype_signals(symbol, metrics_row, MARKET_STRUCTURE_DF_COLS)
                     _arch_result = classify_archetype(_signals, ARCHETYPE_PARAMS)
                     _arch_policy = _arch_result.policy
                     logger.debug(
@@ -1252,9 +1251,7 @@ class PortfolioManager:
             holdings = self._broker.get_holdings()
             portfolio_equity = self._broker.get_portfolio_value()
             if portfolio_equity > 0:
-                current_etf = sum(
-                    safe_float(holdings.get(etf, {}).get("equity")) or 0.0 for etf in ETFS
-                )
+                current_etf = _etf_equity(holdings)
                 current_etf_pct = current_etf / portfolio_equity
                 drift = current_etf_pct - effective_index_pct
 
@@ -1543,9 +1540,7 @@ class PortfolioManager:
             try:
                 _pv = self._broker.get_portfolio_value()
                 _cash = self._broker.get_cash()
-                _etf_val = sum(
-                    safe_float(_early_holdings.get(e, {}).get("equity")) or 0.0 for e in ETFS
-                )
+                _etf_val = _etf_equity(_early_holdings)
                 _active_pct = (_pv - _cash - _etf_val) / max(_pv, 1.0)
                 active_is_underweight = _active_pct < (1.0 - effective_index_pct)
                 if active_is_underweight:
@@ -1706,10 +1701,7 @@ class PortfolioManager:
         holdings = _early_holdings if _early_holdings else self._broker.get_holdings()
         self._save_holdings_csv(holdings)
         portfolio_value = self._broker.get_portfolio_value()
-        try:
-            agg_df = read_data_as_pd("agg_data")
-        except Exception:
-            agg_df = None
+        agg_df = _read_data_or_none("agg_data")
 
         # Per-candidate archetype policy (used for enabled/min_score gate + sizing caps).
         # Built once and reused below. Empty dict when archetype management disabled.
@@ -1724,22 +1716,7 @@ class PortfolioManager:
             _to_drop: list[str] = []
             for _i_idx, _crow in candidates.iterrows():
                 _sym_c = _crow["symbol"]
-                _signals_c: dict = {"symbol": _sym_c}
-                for _k in (
-                    "quality_score",
-                    "momentum_score",
-                    "value_score",
-                    "income_score",
-                    "value_metric",
-                    "yield_trap_flag",
-                    "sector",
-                    "industry",
-                    "buy_to_sell_ratio",
-                    *MARKET_STRUCTURE_DF_COLS,
-                ):
-                    _v = _crow.get(_k)
-                    if _v is not None and not (isinstance(_v, float) and pd.isna(_v)):
-                        _signals_c[_k] = _v
+                _signals_c = _archetype_signals(_sym_c, _crow, MARKET_STRUCTURE_DF_COLS)
                 try:
                     _ar = classify_archetype(_signals_c, ARCHETYPE_PARAMS)
                     _policy_c = _ar.policy
@@ -1906,6 +1883,24 @@ class PortfolioManager:
         # Running deployed-to-archetype tally (for max_active_weight sleeve caps)
         _arch_deployed_this_pass: dict[str, float] = {}
 
+        def _log_skip(skip_reason: str, risk_ok: bool = True, risk_reason: str = "") -> None:
+            """Ledger a SKIP for the candidate the buy loop is currently on."""
+            self._log_candidate(
+                symbol,
+                row,
+                "SKIP",
+                False,
+                skip_reason,
+                _sent_result,
+                risk_ok,
+                risk_reason,
+                alloc,
+                0.0,
+                regime,
+                _cand_rank,
+                agg_df,
+            )
+
         for _, row in candidates.iterrows():
             _cand_rank += 1
 
@@ -1964,21 +1959,7 @@ class PortfolioManager:
                 )
                 if _sent.get("action") != "BUY" or _sent["confidence"] < CONFIDENCE_THRESHOLD:
                     logger.info(f"Skipping {symbol}")
-                    self._log_candidate(
-                        symbol,
-                        row,
-                        "SKIP",
-                        False,
-                        "sentiment_gate",
-                        _sent_result,
-                        True,
-                        "",
-                        alloc,
-                        0.0,
-                        regime,
-                        _cand_rank,
-                        agg_df,
-                    )
+                    _log_skip("sentiment_gate")
                     skipped.append(symbol)
                     continue
 
@@ -2050,31 +2031,11 @@ class PortfolioManager:
 
             if alloc < RISK_LIMITS["min_order_amount"]:
                 logger.info(f"Skipping {symbol}: archetype cap reduced alloc below min_order")
-                self._log_candidate(
-                    symbol,
-                    row,
-                    "SKIP",
-                    False,
-                    "archetype_cap",
-                    _sent_result,
-                    True,
-                    "",
-                    alloc,
-                    0.0,
-                    regime,
-                    _cand_rank,
-                    agg_df,
-                )
+                _log_skip("archetype_cap")
                 skipped.append(symbol)
                 continue
 
             # ── Cluster concentration enforcement (config-gated) ──────────────
-            _cluster_decision = None
-            _cluster_id_for_log: str | None = None
-            _cluster_cw = 0.0
-            _cluster_pw = 0.0
-            _cluster_limit = 0.0
-            _cluster_block_reason = ""
             from util import CONCENTRATION_LIMIT_PARAMS as _CLP
 
             if (
@@ -2113,28 +2074,13 @@ class PortfolioManager:
                         # built up concentrated in one cluster (the cold-start gap).
                         is_underweight=False,
                     )
-                    _cluster_pw = _cluster_cw + (_new_alloc / active_sleeve_value)
                     if _cluster_decision == "blocked":
                         logger.info(
                             "Skipping %s: %s",
                             symbol,
                             _cluster_block_reason,
                         )
-                        self._log_candidate(
-                            symbol,
-                            row,
-                            "SKIP",
-                            False,
-                            f"cluster_cap: {_cluster_block_reason}",
-                            _sent_result,
-                            True,
-                            "",
-                            alloc,
-                            0.0,
-                            regime,
-                            _cand_rank,
-                            agg_df,
-                        )
+                        _log_skip(f"cluster_cap: {_cluster_block_reason}")
                         skipped.append(symbol)
                         continue
                     if _cluster_decision == "downsized":
@@ -2187,21 +2133,7 @@ class PortfolioManager:
                             _max_sec_w * 100,
                             _sec_reason,
                         )
-                        self._log_candidate(
-                            symbol,
-                            row,
-                            "SKIP",
-                            False,
-                            f"sector_cap: {_sec}",
-                            _sent_result,
-                            True,
-                            "",
-                            alloc,
-                            0.0,
-                            regime,
-                            _cand_rank,
-                            agg_df,
-                        )
+                        _log_skip(f"sector_cap: {_sec}")
                         skipped.append(symbol)
                         continue
                     if _sec_decision == "downsized":
@@ -2234,21 +2166,7 @@ class PortfolioManager:
             )
             if not ok:
                 logger.info(f"Skipping {symbol}: {reason}")
-                self._log_candidate(
-                    symbol,
-                    row,
-                    "SKIP",
-                    False,
-                    reason,
-                    _sent_result,
-                    False,
-                    reason,
-                    alloc,
-                    0.0,
-                    regime,
-                    _cand_rank,
-                    agg_df,
-                )
+                _log_skip(reason, risk_ok=False, risk_reason=reason)
                 skipped.append(symbol)
                 continue
 
@@ -2256,21 +2174,7 @@ class PortfolioManager:
             if wash_warning:
                 if DIVIDEND_PARAMS.get("block_rebuy_on_wash_sale_risk"):
                     logger.warning(f"Blocking buy {symbol} — {wash_warning}")
-                    self._log_candidate(
-                        symbol,
-                        row,
-                        "SKIP",
-                        False,
-                        f"wash_sale: {wash_warning}",
-                        _sent_result,
-                        True,
-                        wash_warning,
-                        alloc,
-                        0.0,
-                        regime,
-                        _cand_rank,
-                        agg_df,
-                    )
+                    _log_skip(f"wash_sale: {wash_warning}", risk_reason=wash_warning)
                     skipped.append(symbol)
                     continue
                 logger.warning(f"TAX WARNING — {wash_warning}")
@@ -2318,39 +2222,11 @@ class PortfolioManager:
                         _ws_log_ctx[symbol] = (row, _sent_result, alloc, regime, _cand_rank)
                     else:
                         logger.warning(f"{symbol}: fractional failed ({detail}) — skipping")
-                        self._log_candidate(
-                            symbol,
-                            row,
-                            "SKIP",
-                            False,
-                            f"fractional_failed: {detail}",
-                            _sent_result,
-                            True,
-                            detail,
-                            alloc,
-                            0.0,
-                            regime,
-                            _cand_rank,
-                            agg_df,
-                        )
+                        _log_skip(f"fractional_failed: {detail}", risk_reason=detail)
                         failed.append(symbol)
             except Exception as e:
                 logger.error(f"Order failed for {symbol}: {e}")
-                self._log_candidate(
-                    symbol,
-                    row,
-                    "SKIP",
-                    False,
-                    f"order_exception: {e}",
-                    _sent_result,
-                    True,
-                    str(e),
-                    alloc,
-                    0.0,
-                    regime,
-                    _cand_rank,
-                    agg_df,
-                )
+                _log_skip(f"order_exception: {e}", risk_reason=str(e))
                 failed.append(symbol)
 
         if whole_share_queue:
@@ -2416,9 +2292,7 @@ class PortfolioManager:
             if portfolio_equity <= 0:
                 return remaining_cash * effective_index_pct
 
-            current_etf_equity = sum(
-                safe_float(holdings.get(etf, {}).get("equity")) or 0.0 for etf in ETFS
-            )
+            current_etf_equity = _etf_equity(holdings)
             target_etf = portfolio_equity * effective_index_pct
             deficit = max(0.0, target_etf - current_etf_equity)
             sweep = min(remaining_cash, deficit)

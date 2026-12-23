@@ -403,45 +403,6 @@ class DistributionAnalyzer:
 
         return pd.DataFrame(rows).sort_values("mean_return", ascending=False).reset_index(drop=True)
 
-    def compute_cluster_labels(
-        self,
-        features: list[str] | None = None,
-        n_clusters: int = 2,
-        method: str = "gmm",
-    ) -> pd.Series:
-        """Return a Series of cluster labels indexed by the original DataFrame's index."""
-        use_features = [
-            c
-            for c in (features or ["value_score", "quality_score", "momentum_score"])
-            if c in self.df.columns
-        ]
-        if not use_features:
-            return pd.Series(dtype=int)
-
-        sub = self.df[use_features].dropna()
-        X = sub.values
-        X_std = (X - X.mean(axis=0)) / np.maximum(X.std(axis=0), 1e-9)
-
-        try:
-            if method == "gmm":
-                from sklearn.mixture import GaussianMixture
-
-                labels = GaussianMixture(n_components=n_clusters, random_state=42).fit_predict(
-                    X_std
-                )
-            else:
-                from sklearn.cluster import KMeans
-
-                labels = KMeans(n_clusters=n_clusters, random_state=42, n_init=10).fit_predict(
-                    X_std
-                )
-        except ImportError:
-            labels = (X_std[:, 0] >= np.median(X_std[:, 0])).astype(int)
-        except Exception:
-            return pd.Series(dtype=int)
-
-        return pd.Series(labels, index=sub.index, name="cluster")
-
     # ── Conditional alpha ──────────────────────────────────────────────────────
 
     def compute_conditional_ic(

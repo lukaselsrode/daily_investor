@@ -43,12 +43,7 @@ def render_archetype_breakdown(sim_result) -> None:
         )
         return
 
-    try:
-        import plotly.graph_objects as go
-    except ImportError:
-        st.warning("plotly not installed — install with `pip install plotly`.")
-        _table_fallback(pnl, counts, exits)
-        return
+    import plotly.graph_objects as go
 
     all_archetypes = sorted(set(list(pnl.keys()) + list(counts.keys())))
 
@@ -139,21 +134,6 @@ def render_archetype_breakdown(sim_result) -> None:
                 "Weak-value": ex.get("weak_value", 0),
                 "Harvests": ex.get("harvest_exit", 0),
                 "Trims": ex.get("trim_exit", 0),
-            }
-        )
-    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-
-def _table_fallback(pnl, counts, exits) -> None:
-    import pandas as pd
-
-    rows = []
-    for a in sorted(set(list(pnl.keys()) + list(counts.keys()))):
-        rows.append(
-            {
-                "Archetype": _ARCHETYPE_LABELS.get(a, a),
-                "Sells": counts.get(a, 0),
-                "Total PnL": f"${pnl.get(a, 0.0):+,.2f}",
             }
         )
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)

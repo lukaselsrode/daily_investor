@@ -38,27 +38,20 @@ def print_backtest_report(report: BacktestReport) -> None:
             f"    Avg factors:   quality={pool.avg_quality:.2f}  momentum={pool.avg_momentum:.2f}  "
             f"income={pool.avg_income:.2f}  value={pool.avg_value:.2f}"
         )
-        peer_rank_excluded = getattr(pool, "n_peer_relative_rank_excluded", 0) or 0
         if (
             pool.n_floor_excluded
             or pool.n_quality_gate_excluded
             or pool.n_momentum_gate_excluded
             or pool.n_income_trap_excluded
-            or peer_rank_excluded
         ):
-            extra = f"  peer_rank={peer_rank_excluded}" if peer_rank_excluded else ""
             print(
                 f"    Gates excluded: floor={pool.n_floor_excluded}  "
                 f"quality={pool.n_quality_gate_excluded}  "
                 f"momentum={pool.n_momentum_gate_excluded}  "
-                f"income_trap={pool.n_income_trap_excluded}" + extra
+                f"income_trap={pool.n_income_trap_excluded}"
             )
         if pool.excluded_high_income_low_momentum:
             print(f"    Income-trap excluded: {', '.join(pool.excluded_high_income_low_momentum)}")
-        peer_fb = getattr(pool, "peer_fallback_usage", None)
-        if peer_fb:
-            top_fb = sorted(peer_fb.items(), key=lambda kv: -kv[1])[:4]
-            print("    Peer fallbacks: " + "  ".join(f"{k}={v}" for k, v in top_fb))
         if pool.sector_counts:
             top = sorted(pool.sector_counts.items(), key=lambda x: -x[1])[:6]
             print("    Sectors:       " + "  ".join(f"{s}={c}" for s, c in top))
@@ -171,33 +164,6 @@ def format_etf_sleeve_diagnostics(sim, label: str = "", current_weights: dict | 
             cur_s = "—" if cur is None else f"{cur:.1%}"
             lines.append(f"      {etf:<6} {fw[etf]:>6.1%}   (cur {cur_s})")
     return "\n".join(lines)
-
-
-def format_etf_regime_table(rows: list[dict]) -> str:
-    """Regime allocation table. Each row: regime, weights(dict), etf_return, spy_return,
-    excess, max_dd, etf_turnover."""
-    out = [
-        "\n  ETF ALLOCATION BY REGIME",
-        f"    {'regime':<10} {'ETF return':>11} {'SPY':>9} {'excess':>9} {'maxDD':>8} {'turnover':>9}",
-        "    " + "-" * 60,
-    ]
-    for r in rows:
-        _to = r.get("etf_turnover")
-        _to_s = "n/a" if _to is None else f"{_to:.2f}x"
-        out.append(
-            f"    {r.get('regime', ''):<10} {_fmt_pct(r.get('etf_return')):>11} "
-            f"{_fmt_pct(r.get('spy_return')):>9} {_fmt_pct(r.get('excess')):>9} "
-            f"{_fmt_pct(r.get('max_dd')):>8} {_to_s:>9}"
-        )
-        w = r.get("weights") or {}
-        if w:
-            out.append(
-                "      weights: "
-                + ", ".join(
-                    f"{k} {v:.0%}" for k, v in sorted(w.items(), key=lambda kv: -kv[1]) if v > 0.005
-                )
-            )
-    return "\n".join(out)
 
 
 def print_comparison_report(comparison: dict) -> None:

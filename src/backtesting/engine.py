@@ -13,66 +13,19 @@ import logging
 
 import numpy as np
 
-from .data_loader import load_and_precompute, split_price_window
-from .results import BacktestResult, ValidationResult
-from .simulator import run_backtest_report, run_simulation
-from .types import BacktestReport, PrecomputedData, SimResult
-from .validator import WalkForwardValidator
+from .data_loader import load_and_precompute
+from .results import BacktestResult
+from .simulator import run_backtest_report, split_price_window
 
 logger = logging.getLogger(__name__)
 
 
 class BacktestEngine:
     """
-    Orchestrates data loading, window splitting, simulation, and validation.
+    Orchestrates data loading, window splitting, and simulation.
 
-    Quick single-run:
-        engine = BacktestEngine()
-        result = engine.run(n_days=90)
-
-    Walk-forward with gates:
-        result = engine.run_walk_forward(n_days=90, params=my_params)
-        if result.passed:
-            write_config(result.report)
+        result = BacktestEngine().run(n_days=90)
     """
-
-    def __init__(self, config: dict | None = None) -> None:
-        self._cfg = config
-        self._validator = WalkForwardValidator(config)
-
-    # ------------------------------------------------------------------
-    # Low-level: single simulation over a precomputed dataset
-    # ------------------------------------------------------------------
-
-    def simulate(
-        self,
-        precomp: PrecomputedData,
-        params: np.ndarray | None = None,
-        **kwargs,
-    ) -> SimResult:
-        """Run one simulation pass. Returns a raw SimResult."""
-        return run_simulation(precomp, params, **kwargs)  # type: ignore[arg-type]
-
-    # ------------------------------------------------------------------
-    # Mid-level: train + optional validation report
-    # ------------------------------------------------------------------
-
-    def run_report(
-        self,
-        precomp: PrecomputedData,
-        params: np.ndarray,
-        train_slice: slice,
-        val_slice: slice | None = None,
-    ) -> BacktestReport:
-        """
-        Run train (and optionally validation) simulation on an existing
-        precomp and return a BacktestReport.
-        """
-        return run_backtest_report(precomp, params, train_slice, val_slice)
-
-    # ------------------------------------------------------------------
-    # High-level: load data + run report in one call
-    # ------------------------------------------------------------------
 
     def run(
         self,
@@ -140,36 +93,4 @@ class BacktestEngine:
             report=report,
             n_days=actual_n,
             mode=precomp.mode,
-        )
-
-    # ------------------------------------------------------------------
-    # Walk-forward validation
-    # ------------------------------------------------------------------
-
-    def run_walk_forward(
-        self,
-        n_days: int = 90,
-        params: np.ndarray | None = None,
-        mode: str | None = None,
-        train_pct: float = 0.70,
-        backtest_cfg: dict | None = None,
-        apply_flag: bool = False,
-        force_apply: bool = False,
-    ) -> ValidationResult:
-        """
-        Load data, run walk-forward split, evaluate gates.
-
-        Returns ValidationResult — caller inspects .passed before writing config.
-        Use .should_apply() to get the write-or-not decision including the
-        apply_flag / force_apply / auto_apply_if_valid logic.
-        """
-        precomp = load_and_precompute(n_days, mode=mode)
-        actual_n = precomp.prices.shape[0]
-
-        return self._validator.split_and_validate(
-            precomp=precomp,
-            params=params,  # type: ignore[arg-type]
-            n_days=actual_n,
-            train_pct=train_pct,
-            backtest_cfg=backtest_cfg,
         )

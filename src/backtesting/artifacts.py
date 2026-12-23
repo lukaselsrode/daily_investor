@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,12 +24,6 @@ BACKTESTS_DIR = os.path.join(ROOT_DIR, "reports", "backtests")
 def _ensure_dir(path: str) -> str:
     Path(path).mkdir(parents=True, exist_ok=True)
     return path
-
-
-def compute_config_hash(cfg: dict) -> str:
-    """SHA-256[:12] of the canonical JSON representation of a config dict."""
-    canonical = json.dumps(cfg, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
 def save_backtest_result(

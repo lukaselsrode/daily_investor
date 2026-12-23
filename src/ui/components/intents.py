@@ -11,7 +11,7 @@ import sys
 import pandas as pd
 import streamlit as st
 
-from ui.utils import _SRC_DIR, DATA_DIR, MODES
+from ui.utils import DATA_DIR, MODES, stream_subprocess
 
 _INTENT_COLS = [
     "symbol",
@@ -55,10 +55,6 @@ def render() -> None:
     st.code(" ".join(cmd_parts) + "  # (dry-run preview)", language="bash")
 
     if st.button("▶ Generate intent preview (dry run)"):
-        import subprocess
-        import threading
-        import time
-
         cmd = [sys.executable, "-m", "cli", "run"]
         if op_mode:
             cmd += ["--op-mode", op_mode]
@@ -67,31 +63,10 @@ def render() -> None:
         # For safety: dry-run mode means we call the real pipeline but
         # the UI's live_enabled=False prevents actual order placement via
         # the confirmation gate in main.py (auto_approve=False)
-        lines: list[str] = []
         out = st.empty()
         with st.spinner("Running dry-run…"):
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(_SRC_DIR),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-
-                def _r():
-                    for line in proc.stdout:
-                        lines.append(line.rstrip())
-
-                t = threading.Thread(target=_r, daemon=True)
-                t.start()
-                while proc.poll() is None or t.is_alive():
-                    out.code("\n".join(lines[-60:]) or "(waiting…)", language="text")
-                    time.sleep(0.4)
-                t.join()
-                out.code("\n".join(lines), language="text")
-                rc = proc.returncode
+                rc = stream_subprocess(cmd, out, tail=60, empty_msg="")
                 if rc == 0:
                     st.success("✅ Dry run complete.")
                     # Try to reload intents CSV

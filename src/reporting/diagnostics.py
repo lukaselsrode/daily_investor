@@ -219,37 +219,3 @@ def generate_all_reports(
         logger.warning("Heatmaps skipped: %s", e)
 
     return outputs
-
-
-class DiagnosticsReporter:
-    """Generates stability diagnostic output: CSV, robustness text report, and all-in-one bundle."""
-
-    def write_stability_csv(
-        self,
-        stability_df: pd.DataFrame,
-        window_results: list[dict],
-        output_dir: str,
-        date: str | None = None,
-    ) -> str:
-        return write_stability_summary_csv(stability_df, window_results, output_dir, date)
-
-    def write_robustness_txt(
-        self,
-        stability_df: pd.DataFrame,
-        window_results: list[dict],
-        param_names: list[str],
-        output_dir: str,
-        date: str | None = None,
-    ) -> str:
-        return write_robustness_report_txt(
-            stability_df, window_results, param_names, output_dir, date
-        )
-
-    def generate_all(
-        self,
-        window_results: list[dict],
-        stability_df: pd.DataFrame,
-        param_names: list[str],
-        output_dir: str,
-    ) -> dict[str, str]:
-        return generate_all_reports(window_results, stability_df, param_names, output_dir)

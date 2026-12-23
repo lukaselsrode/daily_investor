@@ -156,6 +156,18 @@ class TestStabilityReport:
     def test_unstable_params_empty_when_no_df(self):
         assert self._report().unstable_params == []
 
+    def test_unstable_params_reads_producer_frame(self):
+        from reporting.attribution import compute_parameter_stability
+
+        wr = [
+            {"params_avg": [1.0, 1.0], "params_sharpe": [1.0, 1.0], "params_calmar": [1.0, 1.0]},
+            {"params_avg": [1.0, 9.0], "params_sharpe": [1.0, 1.0], "params_calmar": [1.0, 9.0]},
+        ]
+        df = compute_parameter_stability(wr, ["steady", "wild"])
+        r = StabilityReport(window_results=wr, stability_df=df, output_paths={})
+        assert r.unstable_params == ["wild"]
+        assert "1 unstable params: ['wild']" in r.summary()
+
     def test_summary_contains_window_count(self):
         s = self._report(2).summary()
         assert "2 windows" in s
@@ -167,46 +179,6 @@ class TestStabilityReport:
     def test_stability_df_none_by_default(self):
         r = self._report()
         assert r.stability_df is None
-
-
-# ---------------------------------------------------------------------------
-# ParameterTuner introspection (no optimizer call)
-# ---------------------------------------------------------------------------
-
-class TestParameterTunerIntrospection:
-
-    def _tuner(self) -> ParameterTuner:
-        return ParameterTuner()
-
-    def test_param_names_is_list_of_strings(self):
-        names = self._tuner().param_names
-        assert isinstance(names, list)
-        assert all(isinstance(n, str) for n in names)
-        assert len(names) == _N_PARAMS
-
-    def test_active_params_subset_of_param_names(self):
-        t = self._tuner()
-        active = set(t.active_params)
-        all_names = set(t.param_names)
-        assert active <= all_names
-
-    def test_frozen_and_active_are_complementary(self):
-        t = self._tuner()
-        assert set(t.active_params) | set(t.frozen_params) == set(t.param_names)
-        assert set(t.active_params) & set(t.frozen_params) == set()
-
-    def test_effective_bounds_length_matches_params(self):
-        bounds = self._tuner().effective_bounds
-        assert len(bounds) == _N_PARAMS
-
-    def test_effective_bounds_are_valid_intervals(self):
-        for lo, hi in self._tuner().effective_bounds:
-            assert lo <= hi
-
-    def test_current_params_returns_array(self):
-        p = self._tuner().current_params()
-        assert isinstance(p, np.ndarray)
-        assert len(p) == _N_PARAMS
 
 
 # ---------------------------------------------------------------------------
@@ -393,8 +365,3 @@ class TestStabilityAnalyzerScan:
         with patch("tuning.stability.run_stability_scan", return_value=raw):
             result = StabilityAnalyzer().scan()
         assert result.stability_df is raw["stability_df"]
-
-    def test_param_names_returns_list(self):
-        names = StabilityAnalyzer().param_names()
-        assert isinstance(names, list)
-        assert len(names) == _N_PARAMS

@@ -68,9 +68,6 @@ def log_portfolio_review(positions: list[dict]) -> None:
         return
     rows = pd.DataFrame(positions, columns=_JOURNAL_COLS)
     try:
-        if path.exists():
-            rows.to_csv(path, mode="a", header=False, index=False)
-        else:
-            rows.to_csv(path, index=False)
+        rows.to_csv(path, mode="a", header=not path.exists(), index=False)
     except Exception as exc:
         logger.warning("Could not batch-write position_journal.csv: %s", exc)

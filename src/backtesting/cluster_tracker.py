@@ -59,9 +59,6 @@ class ClusterTrackingResult:
     cluster_timeline: np.ndarray | None = None  # (n_snapshots, n_clusters)
     n_clusters: int = 6
 
-    def max_weight_series(self) -> list[float]:
-        return [s.max_cluster_weight for s in self.snapshots]
-
     def violation_days(self) -> list[int]:
         return [s.day for s in self.snapshots if s.violation]
 
@@ -103,12 +100,6 @@ def _precomp_fingerprint(precomp, rebalance_days: list[int], n_clusters: int) ->
         tuple(rebalance_days),
         int(n_clusters),
     )
-
-
-def clear_cluster_label_cache() -> None:
-    """Drop all memoized cluster labels. Call between unrelated runs if needed."""
-    _LABEL_CACHE.clear()
-    _LABEL_CACHE_REFS.clear()
 
 
 def precompute_cluster_labels(

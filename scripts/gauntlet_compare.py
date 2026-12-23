@@ -70,7 +70,7 @@ def main() -> None:
 
     ri, rc = vi.get("robust_score", 0.0), vc.get("robust_score", 0.0)
     print("\n" + "=" * 64)
-    print(f"VERDICT (active-sleeve robust score, index_pct=0.90):")
+    print("VERDICT (active-sleeve robust score, index_pct=0.90):")
     print(f"  incumbent={ri:.4f}  candidate={rc:.4f}  Δ={rc - ri:+.4f}")
     better = rc > ri and vc.get("oos_passed")
     print(f"  → {'CANDIDATE wins the gauntlet' if better else 'INCUMBENT holds — candidate does NOT clear it'}")

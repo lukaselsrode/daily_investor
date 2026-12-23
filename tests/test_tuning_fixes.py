@@ -322,40 +322,21 @@ def test_run_auto_tune_gates_at_tuned_scope(monkeypatch):
 
 
 def _patch_auto_tune_revalidation(monkeypatch, validator_result=(True, [])):
-    """Patch ParameterTuner.auto_tune's collaborators; returns (tuner_module, captured)."""
-    import backtesting.validator as bv
+    """Patch ParameterTuner.auto_tune's collaborator: a run_auto_tune that, like the
+    real one, stashes its gate outcome. Returns (tuner_module, captured)."""
     import tuning.constants as tc
     import tuning.tuner as tt
 
     p = tc._current_params()
     raw = (p, _sim(), _sim(), _sim(), p, p + 0.01)
-    monkeypatch.setattr(tt, "run_auto_tune", lambda **k: raw)
-    monkeypatch.setattr(
-        tt, "load_and_precompute",
-        lambda *a, **k: SimpleNamespace(prices=np.zeros((100, 3))),
-    )
-    captured = {}
 
-    def fake_report(precomp, params, train_sl, val_sl, **kwargs):
-        captured.update(kwargs)
-        return object()
+    def fake_run_auto_tune(**k):
+        tt._LAST_GATE_OUTCOME = validator_result
+        return raw
 
-    monkeypatch.setattr(tt, "run_backtest_report", fake_report)
-
-    class _FakeValidator:
-        def validate_report(self, report, bp):
-            return validator_result
-
-    monkeypatch.setattr(bv, "WalkForwardValidator", _FakeValidator)
-    return tt, captured
-
-
-def test_parameter_tuner_auto_tune_revalidates_at_tuned_scope(monkeypatch):
-    tt, captured = _patch_auto_tune_revalidation(monkeypatch)
-    tt.ParameterTuner().auto_tune(
-        n_days=90, scope="active_sleeve_compounding", preset="active_exit_floors",
-    )
-    assert captured.get("scope") == "active_sleeve_compounding"
+    monkeypatch.setattr(tt, "run_auto_tune", fake_run_auto_tune)
+    monkeypatch.setattr(tt, "_LAST_GATE_OUTCOME", None)  # restored after the test
+    return tt, {}
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +573,7 @@ def test_checkpoint_write_is_atomic_and_leaves_no_tmp(monkeypatch, tmp_path):
     assert (tmp_path / "t6.json").exists()
     assert not list(tmp_path.glob(".*tmp*")), "atomic write left a tmp sibling behind"
     again = ck.load("t6")
-    np.testing.assert_allclose(again.baseline_array(), [0.5, 0.25])
+    np.testing.assert_allclose(again.baseline, [0.5, 0.25])
     assert ck.clear("t6") and not (tmp_path / "t6.json").exists()
 
 

@@ -45,3 +45,19 @@ def test_model_resolution_env_overrides(monkeypatch):
     # Without env or config, falls back to the built-in default — pinned to the
     # current cutover target so a silent regression to a stale/retired id is caught.
     assert sentiment._resolve_model() == "claude-opus-4-8"
+
+
+def test_no_api_key_returns_real_neutral_hold_not_sentinel(monkeypatch):
+    """No client → every symbol gets a zero-confidence HOLD that is NOT an API-error
+    sentinel (buys are declined per symbol; the all-sentinel fail-closed rule stays off)."""
+    from data import sentiment
+
+    monkeypatch.setattr(sentiment, "_async_client", None)
+    out = sentiment.get_batch_sentiment_recommendations(
+        [{"symbol": "AAA"}, {"symbol": "BBB"}], action="sell"
+    )
+    assert set(out) == {"AAA", "BBB"}
+    for res in out.values():
+        assert (res["action"], res["sentiment"], res["confidence"]) == ("HOLD", "neutral", 0.0)
+        assert set(res) == {"action", "sentiment", "confidence", "reasoning"}
+        assert not sentiment.is_api_error_sentinel(res)

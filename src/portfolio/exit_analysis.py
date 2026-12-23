@@ -59,17 +59,6 @@ class ExitAnalysis:
     confidence: str  # "HIGH" / "MEDIUM" / "LOW"
 
 
-@dataclass
-class PrematureExitFlag:
-    symbol: str
-    thesis_intact_score: float
-    quality_score: float | None
-    momentum_score: float | None
-    pct_change: float | None
-    primary_exit_driver: str
-    reason: str
-
-
 # ---------------------------------------------------------------------------
 # Config / sell-rule helpers
 # ---------------------------------------------------------------------------
@@ -106,6 +95,16 @@ def _safe_float(val) -> float | None:
         return None if math.isnan(f) else f
     except (TypeError, ValueError):
         return None
+
+
+def _holding_pct_change(holding: dict) -> float | None:
+    """Fractional P/L: broker `percent_change` (in %), else current / average_buy_price - 1."""
+    pct_raw = _safe_float(holding.get("percent_change"))
+    if pct_raw is not None:
+        return pct_raw / 100.0
+    avg = _safe_float(holding.get("average_buy_price"))
+    cur = _safe_float(holding.get("current_price"))
+    return (cur / avg) - 1.0 if avg and avg > 0 and cur else None
 
 
 # ---------------------------------------------------------------------------
@@ -433,13 +432,7 @@ def compute_exit_analysis(
     """
     sr = _sell_rules()
 
-    pct_raw = _safe_float(holding.get("percent_change"))
-    pct_change = pct_raw / 100.0 if pct_raw is not None else None
-    if pct_change is None:
-        avg = _safe_float(holding.get("average_buy_price"))
-        cur = _safe_float(holding.get("current_price"))
-        if avg and avg > 0 and cur:
-            pct_change = (cur / avg) - 1.0
+    pct_change = _holding_pct_change(holding)
 
     current_price = _safe_float(holding.get("current_price"))
     value_metric = _safe_float(metrics.get("value_metric")) if metrics is not None else None

@@ -20,12 +20,7 @@ def render_cluster_diagnostics(cluster_result) -> None:
         )
         return
 
-    try:
-        import plotly.graph_objects as go
-    except ImportError:
-        st.warning("plotly not installed — install with `pip install plotly`.")
-        _text_fallback(cluster_result)
-        return
+    import plotly.graph_objects as go
 
     snapshots = cluster_result.snapshots
     days = [s.day for s in snapshots]
@@ -137,12 +132,6 @@ def render_cluster_diagnostics(cluster_result) -> None:
                 )
         with st.expander(f"Violation details ({cluster_result.n_violation_days} days)"):
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-
-def _text_fallback(cluster_result) -> None:
-    st.write(f"Avg max cluster weight: {cluster_result.avg_max_cluster_weight:.1%}")
-    st.write(f"Worst max cluster weight: {cluster_result.worst_max_cluster_weight:.1%}")
-    st.write(f"Violation days: {cluster_result.n_violation_days}")
 
 
 def render_cluster_attribution_table(sim_result) -> None:

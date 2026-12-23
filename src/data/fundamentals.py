@@ -27,9 +27,10 @@ import yfinance as yf
 
 from core.utils import safe_float
 from data.cache import read_data_as_pd, store_data_as_csv
+from data.fundamental_features import FUND_FEATURE_COLS
 from data.valuation import get_investment_ratios
+from data.volume_features import FEATURE_COLS as _DOLLAR_VOLUME_COLS
 from strategy.scoring.composite import compute_metric
-from strategy.snapshots import backfill_from_csvs as _backfill_snapshots  # noqa: F401
 from util import (
     AGG_DATA_COLUMNS,
     EARNINGS_PARAMS,
@@ -82,26 +83,10 @@ _PEER_DIAGNOSTIC_COLS = {
 _MARKET_STRUCTURE_COLS = {"instrument_type"}
 # Dollar-volume features are batch-merged by data.volume_features (FMP cache),
 # not produced by the per-stock _evaluate_stock loop.
-_VOLUME_FEATURE_COLS = {
-    "dollar_vol_5d",
-    "dollar_vol_21d",
-    "dollar_vol_63d",
-    "dollar_vol_cv_63d",
-}
+_VOLUME_FEATURE_COLS = set(_DOLLAR_VOLUME_COLS)
 # PIT statement features are batch-merged by data.fundamental_features after the
 # per-stock rows are assembled, so they must not be part of that row schema.
-_FUNDAMENTAL_FEATURE_COLS = {
-    "roe_ttm",
-    "gross_margin_ttm",
-    "gm_trend_yoy",
-    "debt_to_assets",
-    "neg_accruals",
-    "fcf_to_assets",
-    "share_count_shrink_yoy",
-    "div_fcf_coverage_ttm",
-    "div_growth_1y",
-    "div_streak_quarters",
-}
+_FUNDAMENTAL_FEATURE_COLS = set(FUND_FEATURE_COLS)
 _BASE_AGG_COLUMNS = [
     c
     for c in AGG_DATA_COLUMNS

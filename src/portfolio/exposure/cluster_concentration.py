@@ -83,15 +83,6 @@ class ConcentrationReport:
     def has_violations(self) -> bool:
         return bool(self.violations)
 
-    @property
-    def symbol_to_cluster(self) -> dict[str, str]:
-        """Inverted view of cluster_symbols — used by buy-cycle cluster enforcement."""
-        lookup: dict[str, str] = {}
-        for cluster_id, symbols in (self.cluster_symbols or {}).items():
-            for sym in symbols or []:
-                lookup[str(sym)] = str(cluster_id)
-        return lookup
-
     def log_warnings(self) -> None:
         """Emit a WARNING log entry for every violation."""
         for v in self.violations:

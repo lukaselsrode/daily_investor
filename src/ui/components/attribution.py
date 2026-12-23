@@ -71,10 +71,9 @@ def _render_stability_attribution() -> None:
         return
 
     try:
-        from reporting.attribution import AttributionReporter
+        from reporting.attribution import compute_parameter_stability
 
-        reporter = AttributionReporter()
-        stab_df = reporter.compute_stability(window_results, param_names)
+        stab_df = compute_parameter_stability(window_results, param_names)
         if stab_df.empty:
             st.info("Stability computation returned empty result.")
             return

@@ -491,11 +491,3 @@ def build_and_persist_features() -> pd.DataFrame:
         except Exception as exc:
             logger.warning("Could not persist comention features: %s", exc)
     return feats
-
-
-def load_comention_features() -> pd.DataFrame:
-    """Read the persisted per-node feature artifact. Empty frame when not built."""
-    fp = _features_path()
-    if fp.exists():
-        return pd.read_csv(fp)
-    return pd.DataFrame(columns=["symbol", *GRAPH_FEATURE_COLS])

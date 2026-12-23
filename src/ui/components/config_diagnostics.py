@@ -12,17 +12,13 @@ from __future__ import annotations
 
 import difflib
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 import yaml
 
-ROOT = Path(__file__).resolve().parents[3]
-CFG_DIR = ROOT / "cfg"
-CFG_PATH = CFG_DIR / "config.yaml"
-
+from ui.utils import CFG_PATH
 
 # ---------------------------------------------------------------------------
 # Audit finding data structure

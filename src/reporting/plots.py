@@ -210,33 +210,3 @@ def generate_validation_heatmap(
     plt.close()
     logger.info("Saved validation heatmap: %s", out)
     return out
-
-
-class PlotManager:
-    """Generates and saves heatmap PNGs for stability analysis reports."""
-
-    def param_heatmap(
-        self,
-        window_results: list[dict],
-        param_names: list[str],
-        output_dir: str,
-        date: str | None = None,
-    ) -> str:
-        return generate_param_heatmap(window_results, param_names, output_dir, date)
-
-    def objective_heatmap(
-        self,
-        window_results: list[dict],
-        param_names: list[str],
-        output_dir: str,
-        date: str | None = None,
-    ) -> str:
-        return generate_objective_heatmap(window_results, param_names, output_dir, date)
-
-    def validation_heatmap(
-        self,
-        window_results: list[dict],
-        output_dir: str,
-        date: str | None = None,
-    ) -> str:
-        return generate_validation_heatmap(window_results, output_dir, date)

@@ -30,8 +30,7 @@ from util import (
     TUNING_PARAMS,
 )
 
-# Local aliases for nested scoring sub-blocks (used by the param-vector seeding logic).
-MOMENTUM_INPUT_PARAMS = SCORING_PARAMS["momentum_inputs"]
+# Local alias for a nested scoring sub-block (used by the param-vector seeding logic).
 VALUE_FACTOR_PARAMS = SCORING_PARAMS["factors"]["value"]
 
 # ── Archetype lifecycle slot layout ────────────────────────────────────────
@@ -305,12 +304,6 @@ def exit_floors_cfg_from_params(params) -> dict:
     return out
 
 
-def _exit_floor_default_frozen_indices() -> set[int]:
-    """Exit-floor slots default to frozen — unfrozen only via active_exit_floors."""
-    _paths = {p for _, p, _ in _EXIT_FLOOR_FIELDS}
-    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
-
-
 # ── Append opportunity-cost ("max hold without progress") slots 54-56 ──────
 # Three tunable thresholds for the stall exit (the `enabled` flag stays a config
 # toggle, not a tuned slot). Frozen by default; the `active_opportunity_cost`
@@ -353,12 +346,6 @@ def opportunity_cost_cfg_from_params(params) -> dict:
     return out
 
 
-def _opportunity_cost_default_frozen_indices() -> set[int]:
-    """Opportunity-cost slots default to frozen — unfrozen only via active_opportunity_cost."""
-    _paths = {p for _, p, _ in _OC_FIELDS}
-    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
-
-
 # ── Append rebalance-cadence / cooldown slots 57-59 ────────────────────────
 # Backtest rebalance cadence + post-sell/post-stopout re-buy cooldowns — the
 # params the simulator actually consumes (NOT candidate_rotation.buy_cooldown_days,
@@ -396,18 +383,12 @@ def rebalance_cfg_from_params(params) -> dict:
     return out
 
 
-def _rebalance_default_frozen_indices() -> set[int]:
-    """Rebalance/cooldown slots default to frozen — unfrozen only via active_rebalance_cooldown."""
-    _paths = {p for _, p, _ in _REBAL_FIELDS}
-    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
-
-
 # ── Append per-archetype policy-switch BOOLEAN slots (a single group at the very END
 # of the vector, so no existing slot index moves and the simulator's many index-based
 # tail reads stay valid). 6 archetypes × 2 booleans = 12 slots. Paths reuse the
 # archetype_management.<arch>.<field> convention so the classifier + archetype_cfg_from_params
-# pick them up; they are frozen by default (already covered by _archetype_default_frozen_indices,
-# which freezes every archetype_management.* path) and intentionally NOT in presets._ARCH_FIELDS.
+# pick them up; they are frozen by default (every appended slot is) and intentionally
+# NOT in presets._ARCH_FIELDS.
 _ARCH_BOOL_SLOT_OFFSET = len(PARAM_NAMES)
 for _ai, _alabel in enumerate(_ARCH_KEYS):
     _short = _ARCH_SHORT[_alabel]
@@ -470,12 +451,6 @@ def contribution_timing_cfg_from_params(params) -> dict:
     ):
         _m["min_multiplier"], _m["max_multiplier"] = _m["max_multiplier"], _m["min_multiplier"]
     return out
-
-
-def _contribution_timing_default_frozen_indices() -> set[int]:
-    """Contribution-timing slots default to frozen — unfrozen only via the contribution_timing preset."""
-    _paths = {p for _, p, _ in _CT_FIELDS}
-    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _paths}
 
 
 # ── ETF/core sleeve allocation slots (regime × bucket weights) ─────────────────
@@ -563,57 +538,12 @@ def etf_alloc_params_from_params(params) -> dict | None:
     }
 
 
-def _etf_alloc_default_frozen_indices() -> set[int]:
-    """All ETF-allocation slots are frozen by default — unfrozen only via an ETF preset
-    AND only ever active under scope == 'etf_allocation'."""
-    out = {_ETF_ENABLED_SLOT}
-    out |= {
-        _idx
-        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path.startswith("etf_allocation.regime_weights.")
-    }
-    return out
-
-
 def _etf_weight_slot_indices() -> set[int]:
     """The 21 regime×bucket weight slots (NOT the enabled flag)."""
     return {
         _idx
         for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
         if _path.startswith("etf_allocation.regime_weights.")
-    }
-
-
-def position_sizing_cfg_from_params(params) -> dict:
-    """
-    Build a position-sizing override dict from the sizing slots in *params*.
-    Returns {} when params lacks the appended sizing slots (len <= _PS_SLOT_OFFSET).
-    max_buys_per_rebalance and max_candidates are integers.
-    """
-    if params is None or len(params) <= _PS_SLOT_OFFSET:
-        return {}
-    out: dict = {}
-    if _PS_SLOT_OFFSET < len(params):
-        out["max_single_position_pct"] = float(params[_PS_SLOT_OFFSET])
-    if _PS_SLOT_OFFSET + 1 < len(params):
-        out["max_buys_per_rebalance"] = round(float(params[_PS_SLOT_OFFSET + 1]))
-    if _PS_SLOT_OFFSET + 2 < len(params):
-        out["max_candidates"] = round(float(params[_PS_SLOT_OFFSET + 2]))
-    return out
-
-
-def _position_sizing_default_frozen_indices() -> set[int]:
-    """Sizing slots default to frozen — unfrozen only via active_position_sizing."""
-    _ps_paths = {p for _, p, _ in _PS_FIELDS}
-    return {_idx for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items() if _path in _ps_paths}
-
-
-def _candidate_filter_default_frozen_indices() -> set[int]:
-    """All candidate-filter slots default to frozen — unfrozen only via active_candidate_filters preset."""
-    return {
-        _idx
-        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path.startswith("candidate_selection.")
     }
 
 
@@ -673,31 +603,6 @@ def _effective_bounds(
     return bounds
 
 
-def _archetype_default_frozen_indices() -> set[int]:
-    """All archetype lifecycle slots default to frozen — they unfreeze only via an archetype preset."""
-    return {
-        _idx
-        for _path, _idx in _CONFIG_PATH_TO_PARAM_IDX.items()
-        if _path.startswith("archetype_management.")
-    }
-
-
-def _regime_tilt_default_frozen_indices() -> set[int]:
-    """Regime tilt + mean-reversion + low-vol + residual-momentum blend slots default
-    to frozen — unfrozen via presets."""
-    out: set[int] = set()
-    for path in (
-        "regime.bullish.momentum_tilt",
-        "regime.defensive.mean_reversion_blend",
-        "scoring.quality_low_vol_blend",
-        "scoring.momentum_residual_blend",
-    ):
-        idx = _CONFIG_PATH_TO_PARAM_IDX.get(path)
-        if idx is not None:
-            out.add(idx)
-    return out
-
-
 def _get_active_indices(scope: str = "overall_strategy", preset: str | None = None) -> list[int]:
     # Operator-declared freezes from cfg config `tuning.frozen_parameters`. These are
     # AUTHORITATIVE: re-applied after the preset unfreeze below, so a preset can never
@@ -710,26 +615,11 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         for p in TUNING_PARAMS.get("frozen_parameters", [])
         if p in _CONFIG_PATH_TO_PARAM_IDX
     }
-    frozen = set(config_frozen)
-    # Archetype lifecycle slots are frozen-by-default; an archetype preset unfreezes them.
-    frozen |= _archetype_default_frozen_indices()
-    # Candidate-filter slots are frozen-by-default; active_candidate_filters unfreezes them.
-    frozen |= _candidate_filter_default_frozen_indices()
-    frozen |= _position_sizing_default_frozen_indices()
-    # Regime-conditional tilt slot is frozen-by-default; active_regime_tilt unfreezes it.
-    frozen |= _regime_tilt_default_frozen_indices()
-    # DAE soft-exit floor slots are frozen-by-default; active_exit_floors unfreezes them.
-    frozen |= _exit_floor_default_frozen_indices()
-    # Opportunity-cost stall slots are frozen-by-default; active_opportunity_cost unfreezes them.
-    frozen |= _opportunity_cost_default_frozen_indices()
-    # Rebalance/cooldown slots are frozen-by-default; active_rebalance_cooldown unfreezes them.
-    frozen |= _rebalance_default_frozen_indices()
-    # Contribution-timing slots are frozen-by-default; the contribution_timing preset unfreezes them.
-    frozen |= _contribution_timing_default_frozen_indices()
-    # ETF-allocation slots are frozen-by-default; an ETF preset unfreezes them.
-    frozen |= _etf_alloc_default_frozen_indices()
-    # peer-2 scoring add-on slots (rel_volume / value benchmark blend) default frozen.
-    frozen |= _scoring_addon_default_frozen_indices()
+    # Every appended slot family (archetype lifecycle onward — candidate filters, sizing,
+    # regime/scoring blends, exit floors, opportunity cost, rebalance, archetype booleans,
+    # contribution timing, ETF allocation, peer-2 add-ons) is frozen-by-default; only a
+    # preset unfreezes it.
+    frozen = config_frozen | set(range(_ARCH_SLOT_OFFSET, len(PARAM_NAMES)))
     if preset is not None:
         from .presets import apply_preset_to_frozen
 
@@ -758,6 +648,19 @@ def _expand_params(reduced: np.ndarray, active: list[int], frozen_vals: np.ndarr
     return full
 
 
+def _or_mid(value, bnd: tuple[float, float]) -> float:
+    """Config value for a slot, or the midpoint of its bounds when config omits it."""
+    return float((bnd[0] + bnd[1]) / 2.0 if value is None else value)
+
+
+def _float_or_zero(read) -> float:
+    """float(read()) — 0.0 (off) when the config block is missing or malformed."""
+    try:
+        return float(read())
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
 def _current_params() -> np.ndarray:
     sw = SCORE_WEIGHTS
     mi_w = SCORING_PARAMS["momentum_inputs"]["weights"]
@@ -784,21 +687,15 @@ def _current_params() -> np.ndarray:
     ]
     # Archetype lifecycle slots 16-39 — read from ARCHETYPE_PARAMS, fall back to slot bounds midpoint
     arch_tail: list[float] = []
-    for _ai, _alabel in enumerate(_ARCH_KEYS):
+    for _alabel in _ARCH_KEYS:
         entry = (ARCHETYPE_PARAMS or {}).get(_alabel, {}) or {}
-        for _fi, (_field, _suffix, _bnd) in enumerate(_ARCH_FIELDS):
-            _idx = _ARCH_SLOT_OFFSET + _ai * len(_ARCH_FIELDS) + _fi
-            _default = entry.get(_field)
-            if _default is None:
-                _default = (_bnd[0] + _bnd[1]) / 2.0
-            arch_tail.append(float(_default))
+        for _field, _suffix, _bnd in _ARCH_FIELDS:
+            arch_tail.append(_or_mid(entry.get(_field), _bnd))
     # Candidate-filter slots 40-42 — read from live CANDIDATE_SELECTION_PARAMS
-    cs_tail: list[float] = []
-    for _name, _cs_field, _bnd in _CS_FILTER_FIELDS:
-        _default = (CANDIDATE_SELECTION_PARAMS or {}).get(_cs_field)
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        cs_tail.append(float(_default))
+    cs_tail = [
+        _or_mid((CANDIDATE_SELECTION_PARAMS or {}).get(_cs_field), _bnd)
+        for _name, _cs_field, _bnd in _CS_FILTER_FIELDS
+    ]
     # Position-sizing slots 43-45 — read from live RISK_LIMITS / CANDIDATE_SELECTION_PARAMS
     ps_tail: list[float] = []
     for _name, _path, _bnd in _PS_FIELDS:
@@ -806,64 +703,33 @@ def _current_params() -> np.ndarray:
             _default = (CANDIDATE_SELECTION_PARAMS or {}).get("max_candidates")
         else:
             _default = (RISK_LIMITS or {}).get(_path.split(".", 1)[1])
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        ps_tail.append(float(_default))
-    # Regime-tilt slot 46 — read from live REGIME_PARAMS; default 0.0 (off).
-    _tilt_default = 0.0
-    try:
-        _tilt_default = float((REGIME_PARAMS or {}).get("bullish", {}).get("momentum_tilt", 0.0))
-    except (TypeError, ValueError, AttributeError):
-        _tilt_default = 0.0
-    regime_tail: list[float] = [_tilt_default]
-    # Mean-reversion blend slot 47 — read from REGIME_PARAMS defensive block; default 0.0.
-    _mr_default = 0.0
-    try:
-        _mr_default = float(
-            (REGIME_PARAMS or {}).get("defensive", {}).get("mean_reversion_blend", 0.0)
-        )
-    except (TypeError, ValueError, AttributeError):
-        _mr_default = 0.0
-    regime_tail.append(_mr_default)
-    # Low-vol quality blend slot 48 — read from SCORING_PARAMS; default 0.0 (off).
-    _lv_default = 0.0
-    try:
-        _lv_default = float((SCORING_PARAMS or {}).get("quality_low_vol_blend", 0.0))
-    except (TypeError, ValueError, AttributeError):
-        _lv_default = 0.0
-    regime_tail.append(_lv_default)
-    # Residual-momentum blend slot 49 — read from SCORING_PARAMS; default 0.0 (off).
-    _rm_default = 0.0
-    try:
-        _rm_default = float((SCORING_PARAMS or {}).get("momentum_residual_blend", 0.0))
-    except (TypeError, ValueError, AttributeError):
-        _rm_default = 0.0
-    regime_tail.append(_rm_default)
+        ps_tail.append(_or_mid(_default, _bnd))
+    # Slots 46-49, all default 0.0 (off): regime momentum tilt and defensive
+    # mean-reversion blend (REGIME_PARAMS), low-vol quality blend and
+    # residual-momentum blend (SCORING_PARAMS).
+    regime_tail: list[float] = [
+        _float_or_zero(lambda: (REGIME_PARAMS or {}).get("bullish", {}).get("momentum_tilt", 0.0)),
+        _float_or_zero(
+            lambda: (REGIME_PARAMS or {}).get("defensive", {}).get("mean_reversion_blend", 0.0)
+        ),
+        _float_or_zero(lambda: (SCORING_PARAMS or {}).get("quality_low_vol_blend", 0.0)),
+        _float_or_zero(lambda: (SCORING_PARAMS or {}).get("momentum_residual_blend", 0.0)),
+    ]
     # DAE soft-exit floor slots 50-53 — read from EXIT_DECISION_PARAMS.
-    ef_tail: list[float] = []
-    for _name, _path, _bnd in _EXIT_FLOOR_FIELDS:
-        _field = _path.split(".", 1)[1]
-        _default = (EXIT_DECISION_PARAMS or {}).get(_field)
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        ef_tail.append(float(_default))
+    ef_tail = [
+        _or_mid((EXIT_DECISION_PARAMS or {}).get(_path.split(".", 1)[1]), _bnd)
+        for _name, _path, _bnd in _EXIT_FLOOR_FIELDS
+    ]
     # Opportunity-cost slots 54-56 — read from EXIT_DECISION_PARAMS["opportunity_cost"].
     _oc_cfg = (EXIT_DECISION_PARAMS or {}).get("opportunity_cost", {}) or {}
-    oc_tail: list[float] = []
-    for _name, _path, _bnd in _OC_FIELDS:
-        _field = _path.split(".")[-1]
-        _default = _oc_cfg.get(_field)
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        oc_tail.append(float(_default))
+    oc_tail = [
+        _or_mid(_oc_cfg.get(_path.split(".")[-1]), _bnd) for _name, _path, _bnd in _OC_FIELDS
+    ]
     # Rebalance/cooldown slots 57-59 — read from BACKTEST_PARAMS.
-    rb_tail: list[float] = []
-    for _name, _path, _bnd in _REBAL_FIELDS:
-        _field = _path.split(".", 1)[1]
-        _default = (BACKTEST_PARAMS or {}).get(_field)
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        rb_tail.append(float(_default))
+    rb_tail = [
+        _or_mid((BACKTEST_PARAMS or {}).get(_path.split(".", 1)[1]), _bnd)
+        for _name, _path, _bnd in _REBAL_FIELDS
+    ]
     # Appended per-archetype policy-switch booleans (0/1), read from config. Absent in
     # config → 0.0 (False); the shipped config sets all of them explicitly.
     arch_bool_tail: list[float] = []
@@ -876,13 +742,10 @@ def _current_params() -> np.ndarray:
     _ct_wts = ((CONTRIBUTION_TIMING_PARAMS or {}).get("dip_signal", {}) or {}).get(
         "weights", {}
     ) or {}
-    ct_tail: list[float] = []
-    for _name, _path, _bnd in _CT_FIELDS:
-        _field = _path.split(".")[-1]
-        _default = (_ct_wts if ".weights." in _path else _ct_mult).get(_field)
-        if _default is None:
-            _default = (_bnd[0] + _bnd[1]) / 2.0
-        ct_tail.append(float(_default))
+    ct_tail = [
+        _or_mid((_ct_wts if ".weights." in _path else _ct_mult).get(_path.split(".")[-1]), _bnd)
+        for _name, _path, _bnd in _CT_FIELDS
+    ]
     # ETF-allocation slots — incumbent is the historical equal-weight behavior, so the
     # enabled flag is 0.0 (the weight slots carry a VALID core-heavy default so that a
     # candidate seeded from the incumbent and flipped to enabled=1 starts in-bounds).

@@ -4,7 +4,10 @@ ui/utils.py — Shared path constants and helpers for all UI components.
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -83,6 +86,38 @@ def render_overlay_banner(cfg: dict | None = None) -> None:
     )
 
 
+def stream_subprocess(
+    cmd: list[str], out_container, tail: int = 80, empty_msg: str = "(no output)"
+) -> int:
+    """Run command from src/, stream stdout+stderr to out_container. Returns exit code."""
+    lines: list[str] = []
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(_SRC_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+
+    def _reader():
+        for line in proc.stdout:
+            lines.append(line.rstrip())
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+
+    placeholder = out_container.empty()
+    while proc.poll() is None or t.is_alive():
+        placeholder.code("\n".join(lines[-tail:]) or "(waiting…)", language="text")
+        time.sleep(0.4)
+
+    t.join()
+    placeholder.code("\n".join(lines) or empty_msg, language="text")
+    return proc.returncode
+
+
 def ui_config() -> dict:
     """Read ui: section from config, falling back to safe defaults."""
     cfg = load_config_raw()
@@ -117,14 +152,6 @@ def no_data_msg(prefix: str) -> str:
     return f"No `{prefix}_*.csv` found in `data/`. Run the bot first to generate data."
 
 
-def pct(val: float) -> str:
-    return f"{val:+.1%}"
-
-
-def dollars(val: float) -> str:
-    return f"${val:,.2f}"
-
-
 MODES = {
     "Default (from config)": None,
     "Safe (manual confirm)": "safe",
@@ -144,13 +171,6 @@ LOOKAHEAD_LABELS = {
     "current_universe_stress_test": "HIGH — full universe ranked by current score, forward-looking selection bias. Not predictive.",
 }
 
-# (level_str, emoji) pairs — used where compact display is needed
-LOOKAHEAD_LEVELS = {
-    "liquid_universe_full": ("MEDIUM", "🟡"),
-    "walk_forward_price_only_test": ("LOW", "🟢"),
-    "current_universe_stress_test": ("HIGH", "🔴"),
-}
-
 
 def fmt_bin_index(counts: pd.Series) -> pd.Series:
     """Replace pd.IntervalIndex labels with 'left–right' strings for st.bar_chart."""
@@ -163,3 +183,67 @@ def fmt_bin_index(counts: pd.Series) -> pd.Series:
         counts = counts.copy()
         counts.index = [f"{fmt.format(i.left)}–{fmt.format(i.right)}" for i in counts.index]
     return counts
+
+
+def profile_selectors(col_r, col_h, prefix: str) -> tuple[str, str]:
+    """Robustness + horizon profile selectboxes. Returns (robustness, horizon)."""
+    import streamlit as st
+
+    from tuning.profiles import HORIZON_PROFILES, ROBUSTNESS_PROFILES
+
+    with col_r:
+        robustness = st.selectbox(
+            "Robustness",
+            list(ROBUSTNESS_PROFILES),
+            index=1,  # default: standard
+            format_func=lambda k: {
+                "quick": "Quick — fast sanity check",
+                "standard": "Standard — normal research",
+                "deep": "Deep — stronger robustness",
+                "exhaustive": "Exhaustive — overnight",
+            }[k],
+            key=f"{prefix}_robustness",
+        )
+    with col_h:
+        horizon = st.selectbox(
+            "Horizon profile",
+            list(HORIZON_PROFILES),
+            index=3,  # default: mixed
+            format_func=lambda k: {
+                "short": "Short-term (30–90d)",
+                "medium": "Medium-term (90–180d)",
+                "long": "Long-term (180–365d)",
+                "mixed": "Mixed (30–365d)",
+            }[k],
+            key=f"{prefix}_horizon",
+        )
+    return robustness, horizon
+
+
+def _nan_fmt(spec: str):
+    return lambda v: format(v, spec) if not (v != v) else "—"
+
+
+def fmt_horizon_heatmap(df: pd.DataFrame) -> pd.DataFrame:
+    """Display-format a RobustScanResult.horizon_heatmap_df() (NaN → '—')."""
+    disp = df.copy()
+    for cols, spec in (
+        (["median excess", "median DD"], "+.1%"),
+        (["median Sharpe", "robust score"], ".3f"),
+        (["% beating"], ".0%"),
+    ):
+        for col in cols:
+            if col in disp.columns:
+                disp[col] = disp[col].map(_nan_fmt(spec))
+    if "horizon (days)" in disp.columns:
+        disp["horizon (days)"] = disp["horizon (days)"].astype(str) + "d"
+    return disp
+
+
+def fmt_seed_stability(df: pd.DataFrame) -> pd.DataFrame:
+    """Display-format a RobustScanResult.seed_stability_df() (NaN → '—')."""
+    disp = df.copy()
+    for col in df.columns:
+        if col != "seed":
+            disp[col] = disp[col].map(_nan_fmt("+.1%"))
+    return disp

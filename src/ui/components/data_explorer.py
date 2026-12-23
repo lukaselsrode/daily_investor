@@ -133,16 +133,12 @@ def render() -> None:
         x = sc1.selectbox("X axis", num_cols, index=0)
         y = sc2.selectbox("Y axis", num_cols, index=min(1, len(num_cols) - 1))
         color_by = sc3.selectbox("Color by", ["(none)"] + df.select_dtypes(object).columns.tolist())
-        scatter_df = view[[x, y]].dropna()
-        try:
-            import plotly.express as px
+        import plotly.express as px
 
-            color_col = color_by if color_by != "(none)" and color_by in view.columns else None
-            sdf = view[[x, y] + ([color_col] if color_col else [])].dropna()
-            fig = px.scatter(sdf, x=x, y=y, color=color_col, opacity=0.6)
-            st.plotly_chart(fig, width="stretch")
-        except ImportError:
-            st.scatter_chart(scatter_df, x=x, y=y)
+        color_col = color_by if color_by != "(none)" and color_by in view.columns else None
+        sdf = view[[x, y] + ([color_col] if color_col else [])].dropna()
+        fig = px.scatter(sdf, x=x, y=y, color=color_col, opacity=0.6)
+        st.plotly_chart(fig, width="stretch")
 
     elif chart_type == "Bar (grouped)" and "sector" in view.columns and num_cols:
         bcol = st.selectbox(
@@ -155,18 +151,15 @@ def render() -> None:
         score_cols = [c for c in _SCORE_COLS if c in view.columns]
         if len(score_cols) >= 2:
             corr = view[score_cols].corr()
-            try:
-                import plotly.express as px
+            import plotly.express as px
 
-                fig = px.imshow(
-                    corr,
-                    text_auto=".2f",
-                    color_continuous_scale="RdBu_r",
-                    title="Factor score correlations",
-                )
-                st.plotly_chart(fig, width="stretch")
-            except ImportError:
-                st.dataframe(corr.style.background_gradient(cmap="RdBu", vmin=-1, vmax=1))
+            fig = px.imshow(
+                corr,
+                text_auto=".2f",
+                color_continuous_scale="RdBu_r",
+                title="Factor score correlations",
+            )
+            st.plotly_chart(fig, width="stretch")
         else:
             st.info("Need at least 2 score columns for correlation heatmap.")
 
@@ -210,24 +203,17 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
         and "momentum_score" in df.columns
         and "quality_score" in df.columns
     ):
-        try:
-            import plotly.express as px
+        import plotly.express as px
 
-            fig = px.scatter(
-                df,
-                x="quality_score",
-                y="momentum_score",
-                color="sector" if "sector" in df.columns else None,
-                hover_data=["symbol"] if "symbol" in df.columns else None,
-                opacity=0.6,
-            )
-            st.plotly_chart(fig, width="stretch")
-        except ImportError:
-            st.scatter_chart(
-                df[["quality_score", "momentum_score"]].dropna(),
-                x="quality_score",
-                y="momentum_score",
-            )
+        fig = px.scatter(
+            df,
+            x="quality_score",
+            y="momentum_score",
+            color="sector" if "sector" in df.columns else None,
+            hover_data=["symbol"] if "symbol" in df.columns else None,
+            opacity=0.6,
+        )
+        st.plotly_chart(fig, width="stretch")
 
     elif preset == "Dividend yield vs yield_trap_flag" and all(
         c in df.columns for c in ["dividend_yield", "yield_trap_flag"]
@@ -244,13 +230,10 @@ def _render_preset(df: pd.DataFrame, preset: str, num_cols: list[str]) -> None:
 
     elif preset == "Correlation matrix (factor scores)" and len(score_cols) >= 2:
         corr = df[score_cols].corr()
-        try:
-            import plotly.express as px
+        import plotly.express as px
 
-            fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r")
-            st.plotly_chart(fig, width="stretch")
-        except ImportError:
-            st.dataframe(corr)
+        fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r")
+        st.plotly_chart(fig, width="stretch")
 
     elif preset == "Volume distribution" and "volume" in df.columns:
         vol = df["volume"].dropna()

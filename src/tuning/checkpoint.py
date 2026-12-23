@@ -111,20 +111,6 @@ def run_identity(
 
 
 @dataclass
-class DEState:
-    """Best-so-far inside one cluster's differential_evolution run.
-
-    `x` is the REDUCED vector over the preset's active slots (what DE optimizes), not
-    a full param vector — it is only meaningful together with `cluster`.
-    """
-
-    cluster: str = ""
-    generation: int = 0
-    best_x: list[float] = field(default_factory=list)
-    best_fun: float = float("inf")  # DE minimizes; robust score is -fun
-
-
-@dataclass
 class TuneCheckpoint:
     run_id: str
     identity: str
@@ -146,9 +132,6 @@ class TuneCheckpoint:
     # tuned against the FROZEN incumbent, so a resume can rebuild the noise band and the
     # promotion decision without re-running completed clusters.
     marginals: dict = field(default_factory=dict)
-
-    def baseline_array(self) -> np.ndarray:
-        return np.asarray(self.baseline, dtype=float)
 
 
 def save(ckpt: TuneCheckpoint) -> Path:

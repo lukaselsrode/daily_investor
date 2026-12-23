@@ -2,7 +2,7 @@
 data/cache.py — DataCache: filesystem-backed CSV cache.
 
 Module-level functions (store_data_as_csv, read_data_as_pd) are the canonical
-implementations. DataCache is the class-based adapter.
+implementations.
 """
 
 from __future__ import annotations
@@ -28,13 +28,8 @@ def store_data_as_csv(
     dataset: str,
     schema: list[str],
     data: list[list] | pd.DataFrame,
-    add_timestamp: bool = True,
 ) -> None:
-    filename = (
-        _dated_filename(dataset)
-        if add_timestamp
-        else os.path.join(DATA_DIRECTORY, f"{dataset}.csv")
-    )
+    filename = _dated_filename(dataset)
 
     if isinstance(data, pd.DataFrame):
         data.to_csv(filename, index=False)

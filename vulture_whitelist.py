@@ -8,10 +8,8 @@ from cli.main import main  # noqa: F401
 
 # Reserved API parameters — accepted by callers via keyword arg, not yet used in body.
 # cluster_tracker.compute_cluster_snapshot: reserved for future sector-weight enforcement.
-# allocation_diagnostics._compute_migration_state: called as harvest_to_etf_pct=... in render().
 # Streamlit @st.cache_data discriminator arguments: not used in body but control cache key.
 max_sector_weight_threshold  # noqa: F821
-harvest_to_etf_pct  # noqa: F821
 features_key  # noqa: F821
 score_cols_key  # noqa: F821
 factors_key  # noqa: F821

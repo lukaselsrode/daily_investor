@@ -28,15 +28,14 @@ import numpy as np
 import streamlit as st
 import yaml
 
-ROOT = Path(__file__).resolve().parents[3]
+from ui.utils import BACKTEST_MODES, ROOT
+
 CFG_DIR = ROOT / "cfg"
 
 # User-saved variants are transient — keep them OUT of the tracked cfg/ directory
 # so they don't accumulate as tracked files. Env-overridable; defaults to a
 # gitignored dir under the repo.
 VARIANTS_DIR = Path(os.environ.get("DAILY_INVESTOR_VARIANTS_DIR", str(ROOT / ".variants")))
-
-from ui.utils import BACKTEST_MODES
 
 # ---------------------------------------------------------------------------
 # Config I/O helpers
@@ -146,6 +145,7 @@ def _save_variant(cfg: dict, name: str) -> Path:
 
 def _run_variant(cfg: dict, n_days: int, mode: str) -> dict:
     try:
+        from backtesting.regime_scope import slice_precomp
         from backtesting.simulator import run_simulation, split_price_window
         from ui.services.backtest_service import load_precomp
 
@@ -156,33 +156,10 @@ def _run_variant(cfg: dict, n_days: int, mode: str) -> dict:
         actual_n = precomp.prices.shape[0]
 
         train_pct = float(cfg.get("backtest", {}).get("train_pct", 0.70))
-        train_slice, _ = split_price_window(actual_n, train_pct)
-        s = train_slice
-
-        daily_keys = [
-            "position_52w_daily",
-            "return_1m_daily",
-            "bin_indices_daily",
-            "has_position_52w_daily",
-            "ret_5d_daily",
-            "ret_3m_daily",
-            "ret_6m_daily",
-            "rs_3m_daily",
-            "rs_6m_daily",
-            "vol_3m_daily",
-            "above_50dma_daily",
-            "above_200dma_daily",
-        ]
-        kw = {
-            k: (getattr(precomp, k)[s] if getattr(precomp, k) is not None else None)
-            for k in daily_keys
-        }
-        train_pc = precomp._replace(
-            prices=precomp.prices[s],
-            etf_prices=precomp.etf_prices[s],
-            benchmark_prices=precomp.benchmark_prices[s],
-            **kw,
-        )
+        s, _ = split_price_window(actual_n, train_pct)
+        # Canonical slicer: also slices the PIT panels / spy / vix / dates the old
+        # hand-rolled copy here left in full-load coordinates.
+        train_pc = slice_precomp(precomp, s)
 
         sim = run_simulation(train_pc, params, cs_params=cs_params, **bt_kw)
 
@@ -218,31 +195,41 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
 
     out = copy.deepcopy(cfg)
 
+    def _f(col, d, k, label, lo, hi, default, key, step=0.01, **kw) -> None:
+        d[k] = col.slider(
+            label, lo, hi, float(d.get(k, default)), step, key=f"{key_prefix}_{key}", **kw
+        )
+
+    def _n(col, d, k, label, lo, hi, default, key, step=1) -> None:
+        cast = type(lo)  # int or float number_input, chosen by the bound's type
+        d[k] = cast(
+            col.number_input(
+                label, lo, hi, cast(d.get(k, default)), step, key=f"{key_prefix}_{key}"
+            )
+        )
+
+    def _b(col, d, k, label, default, key) -> None:
+        d[k] = col.checkbox(label, bool(d.get(k, default)), key=f"{key_prefix}_{key}")
+
     with st.expander("📊 Score Weights", expanded=True):
         sw = out.setdefault("score_weights", {})
         sc = out.setdefault("scoring", {})
         c1, c2, c3, c4 = st.columns(4)
-        sw["value"] = c1.slider(
-            "Value", 0.0, 1.0, float(sw.get("value", 0.05)), 0.01, key=f"{key_prefix}_sw_val"
-        )
-        sw["quality"] = c2.slider(
-            "Quality", 0.0, 1.0, float(sw.get("quality", 0.45)), 0.01, key=f"{key_prefix}_sw_qua"
-        )
-        sw["income"] = c3.slider(
-            "Income", 0.0, 1.0, float(sw.get("income", 0.20)), 0.01, key=f"{key_prefix}_sw_inc"
-        )
-        sw["momentum"] = c4.slider(
-            "Momentum", 0.0, 1.0, float(sw.get("momentum", 0.30)), 0.01, key=f"{key_prefix}_sw_mom"
-        )
+        _f(c1, sw, "value", "Value", 0.0, 1.0, 0.05, "sw_val")
+        _f(c2, sw, "quality", "Quality", 0.0, 1.0, 0.45, "sw_qua")
+        _f(c3, sw, "income", "Income", 0.0, 1.0, 0.20, "sw_inc")
+        _f(c4, sw, "momentum", "Momentum", 0.0, 1.0, 0.30, "sw_mom")
         total = sum(sw.values())
         st.caption(f"Raw sum: {total:.2f} — normalized to 1.0 during simulation.")
-        sc["value_pe_weight"] = st.slider(
+        _f(
+            st,
+            sc,
+            "value_pe_weight",
             "Value: PE weight (vs PB)",
             0.0,
             1.0,
-            float(sc.get("value_pe_weight", 0.60)),
-            0.01,
-            key=f"{key_prefix}_pe_w",
+            0.60,
+            "pe_w",
             help="1.0 = pure PE scoring, 0.0 = pure PB, 0.5 = equal blend",
         )
         sc["value_pb_weight"] = round(1.0 - sc["value_pe_weight"], 4)
@@ -254,64 +241,18 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
             .setdefault("weights", {})
         )
         c1, c2, c3, c4, c5, c6 = st.columns(6)
-        mv2["rs_3m"] = c1.slider(
-            "RS 3m", 0.0, 1.0, float(mv2.get("rs_3m", 0.25)), 0.01, key=f"{key_prefix}_m_rs3m"
-        )
-        mv2["rs_6m"] = c2.slider(
-            "RS 6m", 0.0, 1.0, float(mv2.get("rs_6m", 0.25)), 0.01, key=f"{key_prefix}_m_rs6m"
-        )
-        mv2["risk_adj_3m"] = c3.slider(
-            "Risk-adj 3m",
-            0.0,
-            1.0,
-            float(mv2.get("risk_adj_3m", 0.20)),
-            0.01,
-            key=f"{key_prefix}_m_ra3m",
-        )
-        mv2["trend_structure"] = c4.slider(
-            "Trend",
-            0.0,
-            1.0,
-            float(mv2.get("trend_structure", 0.15)),
-            0.01,
-            key=f"{key_prefix}_m_trend",
-        )
-        mv2["return_1m"] = c5.slider(
-            "Return 1m",
-            0.0,
-            1.0,
-            float(mv2.get("return_1m", 0.10)),
-            0.01,
-            key=f"{key_prefix}_m_r1m",
-        )
-        mv2["return_5d"] = c6.slider(
-            "Return 5d",
-            0.0,
-            0.30,
-            float(mv2.get("return_5d", 0.05)),
-            0.01,
-            key=f"{key_prefix}_m_r5d",
-        )
+        _f(c1, mv2, "rs_3m", "RS 3m", 0.0, 1.0, 0.25, "m_rs3m")
+        _f(c2, mv2, "rs_6m", "RS 6m", 0.0, 1.0, 0.25, "m_rs6m")
+        _f(c3, mv2, "risk_adj_3m", "Risk-adj 3m", 0.0, 1.0, 0.20, "m_ra3m")
+        _f(c4, mv2, "trend_structure", "Trend", 0.0, 1.0, 0.15, "m_trend")
+        _f(c5, mv2, "return_1m", "Return 1m", 0.0, 1.0, 0.10, "m_r1m")
+        _f(c6, mv2, "return_5d", "Return 5d", 0.0, 0.30, 0.05, "m_r5d")
         st.caption("Sub-weights are normalized internally before use.")
 
     with st.expander("🏦 Allocation"):
         c1, c2 = st.columns(2)
-        out["index_pct"] = c1.slider(
-            "index_pct",
-            0.40,
-            1.00,
-            float(out.get("index_pct", 0.85)),
-            0.01,
-            key=f"{key_prefix}_idx",
-        )
-        out["metric_threshold"] = c2.slider(
-            "metric_threshold (exit anchor)",
-            0.30,
-            1.50,
-            float(out.get("metric_threshold", 1.15)),
-            0.01,
-            key=f"{key_prefix}_mt",
-        )
+        _f(c1, out, "index_pct", "index_pct", 0.40, 1.00, 0.85, "idx")
+        _f(c2, out, "metric_threshold", "metric_threshold (exit anchor)", 0.30, 1.50, 1.15, "mt")
 
     with st.expander("🎯 Candidate Selection"):
         cs = out.setdefault("candidate_selection", {})
@@ -322,49 +263,12 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
             index=0 if cs.get("mode", "percentile") == "percentile" else 1,
             key=f"{key_prefix}_cs_mode",
         )
-        cs["top_percentile"] = c2.slider(
-            "Top percentile",
-            0.05,
-            0.50,
-            float(cs.get("top_percentile", 0.15)),
-            0.01,
-            key=f"{key_prefix}_cs_tp",
-        )
-        cs["max_candidates"] = int(
-            c3.number_input(
-                "Max candidates",
-                5,
-                50,
-                int(cs.get("max_candidates", 25)),
-                1,
-                key=f"{key_prefix}_cs_mc",
-            )
-        )
+        _f(c2, cs, "top_percentile", "Top percentile", 0.05, 0.50, 0.15, "cs_tp")
+        _n(c3, cs, "max_candidates", "Max candidates", 5, 50, 25, "cs_mc")
         c1, c2, c3 = st.columns(3)
-        cs["absolute_score_floor"] = c1.slider(
-            "Absolute floor",
-            0.0,
-            0.8,
-            float(cs.get("absolute_score_floor", 0.45)),
-            0.01,
-            key=f"{key_prefix}_cs_af",
-        )
-        cs["min_quality_score"] = c2.slider(
-            "Min quality",
-            0.0,
-            0.6,
-            float(cs.get("min_quality_score", 0.30)),
-            0.01,
-            key=f"{key_prefix}_cs_mq",
-        )
-        cs["min_momentum_score"] = c3.slider(
-            "Min momentum",
-            -0.5,
-            0.5,
-            float(cs.get("min_momentum_score", -0.10)),
-            0.01,
-            key=f"{key_prefix}_cs_mm",
-        )
+        _f(c1, cs, "absolute_score_floor", "Absolute floor", 0.0, 0.8, 0.45, "cs_af")
+        _f(c2, cs, "min_quality_score", "Min quality", 0.0, 0.6, 0.30, "cs_mq")
+        _f(c3, cs, "min_momentum_score", "Min momentum", -0.5, 0.5, -0.10, "cs_mm")
         c1, c2, c3 = st.columns(3)
         cs["entry_threshold_override"] = c1.slider(
             "Entry gate (live)",
@@ -375,80 +279,44 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
             key=f"{key_prefix}_cs_eto",
         )
         c1, c2, c3 = st.columns(3)
-        cs["min_conditional_momentum_score"] = c1.slider(
-            "Min cond mom",
-            -0.5,
-            0.5,
-            float(cs.get("min_conditional_momentum_score", 0.00)),
-            0.01,
-            key=f"{key_prefix}_cs_cm",
-        )
-        cs["use_absolute_score_floor"] = c2.checkbox(
-            "Use absolute floor",
-            bool(cs.get("use_absolute_score_floor", True)),
-            key=f"{key_prefix}_cs_uaf",
-        )
-        cs["allow_income_defensive_exception"] = c3.checkbox(
+        _f(c1, cs, "min_conditional_momentum_score", "Min cond mom", -0.5, 0.5, 0.00, "cs_cm")
+        _b(c2, cs, "use_absolute_score_floor", "Use absolute floor", True, "cs_uaf")
+        _b(
+            c3,
+            cs,
+            "allow_income_defensive_exception",
             "Allow income def. exception",
-            bool(cs.get("allow_income_defensive_exception", False)),
-            key=f"{key_prefix}_cs_aide",
+            False,
+            "cs_aide",
         )
 
     with st.expander("📉 Sell Rules"):
         sr = out.setdefault("sell_rules", {})
         c1, c2, c3, c4 = st.columns(4)
-        sr["take_profit_pct"] = c1.slider(
-            "Take profit",
-            0.10,
-            2.00,
-            float(sr.get("take_profit_pct", 0.60)),
-            0.01,
-            key=f"{key_prefix}_sr_tp",
-        )
-        sr["trailing_stop_pct"] = c2.slider(
-            "Trailing stop",
-            -0.45,
-            -0.02,
-            float(sr.get("trailing_stop_pct", -0.39)),
-            0.01,
-            key=f"{key_prefix}_sr_ts",
-        )
-        sr["stop_loss_pct"] = c3.slider(
-            "Stop loss",
-            -0.50,
-            -0.05,
-            float(sr.get("stop_loss_pct", -0.20)),
-            0.01,
-            key=f"{key_prefix}_sr_sl",
-        )
-        sr["sell_weak_value_below"] = c4.slider(
-            "Sell weak value",
-            -0.45,
-            0.90,
-            float(sr.get("sell_weak_value_below", -0.18)),
-            0.01,
-            key=f"{key_prefix}_sr_sw",
-        )
+        _f(c1, sr, "take_profit_pct", "Take profit", 0.10, 2.00, 0.60, "sr_tp")
+        _f(c2, sr, "trailing_stop_pct", "Trailing stop", -0.45, -0.02, -0.39, "sr_ts")
+        _f(c3, sr, "stop_loss_pct", "Stop loss", -0.50, -0.05, -0.20, "sr_sl")
+        _f(c4, sr, "sell_weak_value_below", "Sell weak value", -0.45, 0.90, -0.18, "sr_sw")
         c1, c2 = st.columns(2)
-        sr["min_days_held_before_value_exit"] = int(
-            c1.number_input(
-                "Min days before value exit",
-                0,
-                90,
-                int(sr.get("min_days_held_before_value_exit", 21)),
-                1,
-                key=f"{key_prefix}_sr_mdv",
-            )
+        _n(
+            c1,
+            sr,
+            "min_days_held_before_value_exit",
+            "Min days before value exit",
+            0,
+            90,
+            21,
+            "sr_mdv",
         )
-        sr["minimum_days_before_take_profit"] = int(
-            c2.number_input(
-                "Min days before take-profit",
-                0,
-                90,
-                int(sr.get("minimum_days_before_take_profit", 0)),
-                1,
-                key=f"{key_prefix}_sr_mdtp",
-            )
+        _n(
+            c2,
+            sr,
+            "minimum_days_before_take_profit",
+            "Min days before take-profit",
+            0,
+            90,
+            0,
+            "sr_mdtp",
         )
 
     with st.expander("✂️ Exit / Trim / Harvest"):
@@ -457,70 +325,22 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
         )
         ex = out.setdefault("exit_decision", {})
         c1, c2, c3, c4 = st.columns(4)
-        ex["trim_enabled"] = c1.checkbox(
-            "Trim enabled", bool(ex.get("trim_enabled", True)), key=f"{key_prefix}_ex_te"
-        )
-        ex["trim_fraction"] = c2.slider(
-            "Trim fraction",
-            0.10,
-            0.70,
-            float(ex.get("trim_fraction", 0.33)),
-            0.01,
-            key=f"{key_prefix}_ex_tf",
-        )
-        ex["trim_min_gain_pct"] = c3.slider(
-            "Trim min gain",
-            0.02,
-            0.30,
-            float(ex.get("trim_min_gain_pct", 0.08)),
-            0.01,
-            key=f"{key_prefix}_ex_tmg",
-        )
-        ex["trim_score_delta_threshold"] = c4.slider(
-            "Trim score delta",
-            -0.50,
-            0.00,
-            float(ex.get("trim_score_delta_threshold", -0.15)),
-            0.01,
-            key=f"{key_prefix}_ex_tsd",
-        )
+        _b(c1, ex, "trim_enabled", "Trim enabled", True, "ex_te")
+        _f(c2, ex, "trim_fraction", "Trim fraction", 0.10, 0.70, 0.33, "ex_tf")
+        _f(c3, ex, "trim_min_gain_pct", "Trim min gain", 0.02, 0.30, 0.08, "ex_tmg")
+        _f(c4, ex, "trim_score_delta_threshold", "Trim score delta", -0.50, 0.00, -0.15, "ex_tsd")
         c1, c2, c3, c4 = st.columns(4)
-        ex["harvest_profit_threshold"] = c1.slider(
-            "Harvest threshold",
-            0.05,
-            0.50,
-            float(ex.get("harvest_profit_threshold", 0.15)),
-            0.01,
-            key=f"{key_prefix}_ex_hpt",
-        )
-        ex["harvest_fraction"] = c2.slider(
-            "Harvest fraction",
-            0.10,
-            0.70,
-            float(ex.get("harvest_fraction", 0.40)),
-            0.01,
-            key=f"{key_prefix}_ex_hf",
-        )
-        ex["review_score_below"] = c3.slider(
-            "Review floor",
-            0.10,
-            0.70,
-            float(ex.get("review_score_below", 0.45)),
-            0.01,
-            key=f"{key_prefix}_ex_rsb",
-        )
-        ex["hard_exit_score_below"] = c4.slider(
-            "Hard exit floor",
-            -0.60,
-            0.40,
-            float(ex.get("hard_exit_score_below", -0.35)),
-            0.01,
-            key=f"{key_prefix}_ex_hesb",
-        )
-        ex["positive_pnl_exit_downgrade"] = st.checkbox(
+        _f(c1, ex, "harvest_profit_threshold", "Harvest threshold", 0.05, 0.50, 0.15, "ex_hpt")
+        _f(c2, ex, "harvest_fraction", "Harvest fraction", 0.10, 0.70, 0.40, "ex_hf")
+        _f(c3, ex, "review_score_below", "Review floor", 0.10, 0.70, 0.45, "ex_rsb")
+        _f(c4, ex, "hard_exit_score_below", "Hard exit floor", -0.60, 0.40, -0.35, "ex_hesb")
+        _b(
+            st,
+            ex,
+            "positive_pnl_exit_downgrade",
             "Positive PNL suppresses downgrade exits",
-            bool(ex.get("positive_pnl_exit_downgrade", True)),
-            key=f"{key_prefix}_ex_ppd",
+            True,
+            "ex_ppd",
         )
 
     with st.expander("🛡️ Risk Limits"):
@@ -529,51 +349,12 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
         )
         risk = out.setdefault("risk", {})
         c1, c2, c3 = st.columns(3)
-        risk["max_single_position_pct"] = c1.slider(
-            "Max single position",
-            0.02,
-            0.20,
-            float(risk.get("max_single_position_pct", 0.08)),
-            0.01,
-            key=f"{key_prefix}_rl_msp",
-        )
-        risk["max_sector_pct"] = c2.slider(
-            "Max sector",
-            0.10,
-            0.60,
-            float(risk.get("max_sector_pct", 0.30)),
-            0.01,
-            key=f"{key_prefix}_rl_msc",
-        )
-        risk["max_order_pct_of_cash"] = c3.slider(
-            "Max order of cash",
-            0.10,
-            1.00,
-            float(risk.get("max_order_pct_of_cash", 0.50)),
-            0.01,
-            key=f"{key_prefix}_rl_moc",
-        )
+        _f(c1, risk, "max_single_position_pct", "Max single position", 0.02, 0.20, 0.08, "rl_msp")
+        _f(c2, risk, "max_sector_pct", "Max sector", 0.10, 0.60, 0.30, "rl_msc")
+        _f(c3, risk, "max_order_pct_of_cash", "Max order of cash", 0.10, 1.00, 0.50, "rl_moc")
         c1, c2 = st.columns(2)
-        risk["max_buys_per_rebalance"] = int(
-            c1.number_input(
-                "Max buys / rebalance",
-                1,
-                20,
-                int(risk.get("max_buys_per_rebalance", 4)),
-                1,
-                key=f"{key_prefix}_rl_mbr",
-            )
-        )
-        risk["min_order_amount"] = float(
-            c2.number_input(
-                "Min order ($)",
-                1.0,
-                500.0,
-                float(risk.get("min_order_amount", 5.0)),
-                1.0,
-                key=f"{key_prefix}_rl_moa",
-            )
-        )
+        _n(c1, risk, "max_buys_per_rebalance", "Max buys / rebalance", 1, 20, 4, "rl_mbr")
+        _n(c2, risk, "min_order_amount", "Min order ($)", 1.0, 500.0, 5.0, "rl_moa", 1.0)
 
     with st.expander("⚙️ Backtest Mechanics"):
         st.caption(
@@ -581,61 +362,31 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
         )
         bt = out.setdefault("backtest", {})
         c1, c2, c3 = st.columns(3)
-        bt["cooldown_days_after_sell"] = int(
-            c1.number_input(
-                "Cooldown after sell (days)",
-                0,
-                20,
-                int(bt.get("cooldown_days_after_sell", 3)),
-                1,
-                key=f"{key_prefix}_bt_cas",
-            )
+        _n(c1, bt, "cooldown_days_after_sell", "Cooldown after sell (days)", 0, 20, 3, "bt_cas")
+        _n(
+            c2,
+            bt,
+            "cooldown_days_after_stopout",
+            "Cooldown after stopout (days)",
+            0,
+            30,
+            7,
+            "bt_cso",
         )
-        bt["cooldown_days_after_stopout"] = int(
-            c2.number_input(
-                "Cooldown after stopout (days)",
-                0,
-                30,
-                int(bt.get("cooldown_days_after_stopout", 7)),
-                1,
-                key=f"{key_prefix}_bt_cso",
-            )
-        )
-        bt["max_trades_per_week"] = int(
-            c3.number_input(
-                "Max trades / week",
-                1,
-                30,
-                int(bt.get("max_trades_per_week", 10)),
-                1,
-                key=f"{key_prefix}_bt_mtw",
-            )
-        )
+        _n(c3, bt, "max_trades_per_week", "Max trades / week", 1, 30, 10, "bt_mtw")
         c1, c2, c3 = st.columns(3)
-        bt["slippage_bps"] = float(
-            c1.number_input(
-                "Slippage (bps)",
-                0.0,
-                100.0,
-                float(bt.get("slippage_bps", 10.0)),
-                1.0,
-                key=f"{key_prefix}_bt_slip",
-            )
-        )
-        bt["vol_slippage_scaling"] = c2.checkbox(
-            "Volume slippage scaling",
-            bool(bt.get("vol_slippage_scaling", True)),
-            key=f"{key_prefix}_bt_vss",
-        )
-        bt["vol_slippage_multiplier"] = float(
-            c3.number_input(
-                "Vol slippage multiplier",
-                0.0,
-                5.0,
-                float(bt.get("vol_slippage_multiplier", 2.0)),
-                0.1,
-                key=f"{key_prefix}_bt_vsm",
-            )
+        _n(c1, bt, "slippage_bps", "Slippage (bps)", 0.0, 100.0, 10.0, "bt_slip", 1.0)
+        _b(c2, bt, "vol_slippage_scaling", "Volume slippage scaling", True, "bt_vss")
+        _n(
+            c3,
+            bt,
+            "vol_slippage_multiplier",
+            "Vol slippage multiplier",
+            0.0,
+            5.0,
+            2.0,
+            "bt_vsm",
+            0.1,
         )
 
     return out
@@ -647,12 +398,8 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
 
 
 def _comparison_charts(results: dict[str, dict]) -> None:
-    try:
-        import plotly.graph_objects as go
-        from plotly.subplots import make_subplots
-    except ImportError:
-        st.warning("plotly not installed.")
-        return
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
 
     colors = ["#4c8ef5", "#f5a623", "#4CAF50", "#e91e63", "#9c27b0", "#00bcd4"]
 

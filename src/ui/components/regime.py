@@ -130,18 +130,9 @@ def render() -> None:
     st.subheader("Risk limits (current config)")
     c1, c2 = st.columns(2)
     with c1:
-        for k, v in {
-            "max_single_position_pct": f"{risk_cfg.get('max_single_position_pct', '—'):.0%}"
-            if isinstance(risk_cfg.get("max_single_position_pct"), float)
-            else "—",
-            "max_sector_pct": f"{risk_cfg.get('max_sector_pct', '—'):.0%}"
-            if isinstance(risk_cfg.get("max_sector_pct"), float)
-            else "—",
-            "max_order_pct_of_cash": f"{risk_cfg.get('max_order_pct_of_cash', '—'):.0%}"
-            if isinstance(risk_cfg.get("max_order_pct_of_cash"), float)
-            else "—",
-        }.items():
-            st.metric(k, v)
+        for k in ["max_single_position_pct", "max_sector_pct", "max_order_pct_of_cash"]:
+            v = risk_cfg.get(k)
+            st.metric(k, f"{v:.0%}" if isinstance(v, float) else "—")
     with c2:
         for k in ["min_order_amount", "min_liquidity_volume", "max_buys_per_rebalance"]:
             st.metric(k, risk_cfg.get(k, "—"))

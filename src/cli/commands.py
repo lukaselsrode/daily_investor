@@ -548,8 +548,6 @@ def cmd_interaction_screen(
     the full universe with the robust multi-window objective. The full screen is an
     overnight job; --profile quick runs a fast smoke version.
     """
-    import os
-
     from backtesting.data_loader import load_and_precompute
     from tuning.interaction_screen import DEFAULT_CLUSTERS, screen_interactions
     from tuning.profiles import expand_run_matrix
@@ -629,14 +627,12 @@ def cmd_update_outcomes() -> None:
     NEVER modifies live factor weights or decision logic.
     """
     import datetime
-    import logging
 
     import yfinance as yf
 
     from portfolio.outcome_tracker import fill_future_returns, load_outcomes
 
-    log = logging.getLogger(__name__)
-    log.info("=== update-outcomes: backfilling realized outcomes ===")
+    logger.info("=== update-outcomes: backfilling realized outcomes ===")
 
     df = load_outcomes()
     if df.empty:
@@ -694,23 +690,7 @@ def cmd_update_outcomes() -> None:
     print(
         f"update-outcomes complete: {n_updated} outcome cells filled across {len(df)} recorded decisions."
     )
-    log.info("update-outcomes: %d cells updated", n_updated)
-
-
-def cmd_config(action: str, *, dry_run: bool = False, no_backup: bool = False) -> None:
-    """Config maintenance commands.
-
-    Currently supports:
-      migrate-scoring — rewrite legacy YAML (top-level scoring_v3/momentum_v2/value_v2)
-                        into the unified `scoring:` block expected by the new util.py reader.
-                        Idempotent. Creates .bak copies by default.
-    """
-    if action != "migrate-scoring":
-        print(f"Unknown config action: {action!r} (expected: migrate-scoring)")
-        return
-    from cli.migrate_scoring import cmd_migrate_scoring
-
-    cmd_migrate_scoring(dry_run=dry_run, no_backup=no_backup)
+    logger.info("update-outcomes: %d cells updated", n_updated)
 
 
 # ---------------------------------------------------------------------------
@@ -830,9 +810,13 @@ def cmd_experiment(
         params = get_default_params()
 
         # Snapshot original globals so we can restore between variants
-        _orig_arch = _copy.deepcopy(ARCHETYPE_PARAMS)
-        _orig_cl = _copy.deepcopy(CONCENTRATION_LIMIT_PARAMS)
-        _orig_ac = _copy.deepcopy(ARCHETYPE_CLASSIFIER_PARAMS)
+        _globals = (ARCHETYPE_PARAMS, CONCENTRATION_LIMIT_PARAMS, ARCHETYPE_CLASSIFIER_PARAMS)
+        _originals = _copy.deepcopy(_globals)
+
+        def _restore(_globals=_globals, _originals=_originals) -> None:
+            for live, orig in zip(_globals, _originals, strict=True):
+                live.clear()
+                live.update(orig)
 
         try:
             for variant_id in selected_ids:
@@ -854,20 +838,9 @@ def cmd_experiment(
                 except Exception as exc:
                     print(f"{n_days:>5}d  {variant_id:<30}  ERROR: {exc}")
                 finally:
-                    # Restore globals between variants
-                    ARCHETYPE_PARAMS.clear()
-                    ARCHETYPE_PARAMS.update(_orig_arch)
-                    CONCENTRATION_LIMIT_PARAMS.clear()
-                    CONCENTRATION_LIMIT_PARAMS.update(_orig_cl)
-                    ARCHETYPE_CLASSIFIER_PARAMS.clear()
-                    ARCHETYPE_CLASSIFIER_PARAMS.update(_orig_ac)
+                    _restore()  # between variants
         finally:
-            ARCHETYPE_PARAMS.clear()
-            ARCHETYPE_PARAMS.update(_orig_arch)
-            CONCENTRATION_LIMIT_PARAMS.clear()
-            CONCENTRATION_LIMIT_PARAMS.update(_orig_cl)
-            ARCHETYPE_CLASSIFIER_PARAMS.clear()
-            ARCHETYPE_CLASSIFIER_PARAMS.update(_orig_ac)
+            _restore()
         print()  # blank line between windows
 
 

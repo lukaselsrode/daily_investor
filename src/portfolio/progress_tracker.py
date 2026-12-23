@@ -28,8 +28,6 @@ def load_last_progress() -> dict[str, datetime.date]:
     out: dict[str, datetime.date] = {}
     try:
         df = pd.read_csv(_LAST_PROGRESS_CSV)
-    except FileNotFoundError:
-        return out
     except Exception:
         return out
     if "symbol" not in df.columns or "last_progress_date" not in df.columns:

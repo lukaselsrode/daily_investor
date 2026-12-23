@@ -16,12 +16,12 @@ import numpy as np
 from backtesting.data_loader import load_and_precompute
 from backtesting.simulator import run_backtest_report, run_simulation
 from backtesting.types import BacktestReport, BacktestScope, SimResult
+from backtesting.validator import WalkForwardValidator
 from util import BACKTEST_PARAMS
 
 from .constants import (
     PARAM_NAMES,
     _current_params,
-    _effective_bounds,
     _get_active_indices,
 )
 from .gauntlet import print_gauntlet_table, stress_gauntlet
@@ -71,27 +71,16 @@ def validate_tuned_params(
         `max_turnover_multiple` (default 2.0 — churn blowups are how overfit
         configs harvest in-sample noise).
     """
-    if report.validation_result is None:
-        return False, ["No validation window available — cannot validate"]
-
+    _, reasons = WalkForwardValidator().validate_report(report, backtest_cfg)
     vr = report.validation_result
-    reasons: list[str] = []
 
-    min_exc = backtest_cfg.get("min_validation_excess_return", 0.0)
-    val_excess = vr.total_return - report.validation_benchmark_return
-    if val_excess < min_exc:
-        reasons.append(f"Validation excess return {val_excess:+.2%} < {min_exc:+.2%}")
-
-    max_dd = backtest_cfg.get("max_validation_drawdown", -0.20)
-    if vr.max_drawdown < max_dd:
-        reasons.append(f"Validation max drawdown {vr.max_drawdown:.2%} < {max_dd:.2%}")
-
-    min_sh = backtest_cfg.get("min_validation_sharpe", 0.25)
-    if vr.sharpe < min_sh:
-        reasons.append(f"Validation Sharpe {vr.sharpe:.3f} < {min_sh:.3f}")
-
-    if incumbent_report is not None and incumbent_report.validation_result is not None:
+    if (
+        vr is not None
+        and incumbent_report is not None
+        and incumbent_report.validation_result is not None
+    ):
         ivr = incumbent_report.validation_result
+        val_excess = vr.total_return - report.validation_benchmark_return
         inc_excess = ivr.total_return - incumbent_report.validation_benchmark_return
 
         margin = backtest_cfg.get("min_excess_vs_incumbent", 0.0)
@@ -746,18 +735,9 @@ def should_apply_tuned_config(
 # ---------------------------------------------------------------------------
 
 
-def run_tuner(
-    n_days: int = 90,
-    objective: Literal["sharpe", "calmar", "info_ratio"] = "sharpe",
-    starting_capital: float = 10_000.0,
-    maxiter: int = 25,
-    popsize: int = 8,
-    mode: str | None = None,
-    scope: BacktestScope = "overall_strategy",
-    preset: str | None = None,
-    regime_scope: str = "all",
-) -> tuple[np.ndarray, SimResult]:
-    """Optimize a single objective. Returns (best_params, SimResult)."""
+def _load_tune_precomp(n_days: int, mode: str | None, preset: str | None, regime_scope: str):
+    """Shared tune setup: validate the preset, require scipy, load history and apply
+    the regime scope. Returns (precomp, n_days actually available)."""
     if preset is not None:
         from .presets import validate_preset
 
@@ -779,6 +759,22 @@ def run_tuner(
             f"({regime_meta['selected_days']}/{regime_meta['total_days']} days, "
             f"slice={regime_meta['start_day']}:{regime_meta['end_day']})"
         )
+    return precomp, n_days
+
+
+def run_tuner(
+    n_days: int = 90,
+    objective: Literal["sharpe", "calmar", "info_ratio"] = "sharpe",
+    starting_capital: float = 10_000.0,
+    maxiter: int = 25,
+    popsize: int = 8,
+    mode: str | None = None,
+    scope: BacktestScope = "overall_strategy",
+    preset: str | None = None,
+    regime_scope: str = "all",
+) -> tuple[np.ndarray, SimResult]:
+    """Optimize a single objective. Returns (best_params, SimResult)."""
+    precomp, n_days = _load_tune_precomp(n_days, mode, preset, regime_scope)
     _preset_label = f", preset={preset}" if preset else ""
     print(
         f"\nOptimizing {len(PARAM_NAMES)} parameters over {n_days} trading days "
@@ -920,31 +916,11 @@ def run_auto_tune(
     global _LAST_GATE_OUTCOME
     _LAST_GATE_OUTCOME = None
 
-    if preset is not None:
-        from .presets import validate_preset
-
-        validate_preset(preset)
-
-    try:
-        from scipy.optimize import differential_evolution  # noqa: F401
-    except ImportError as exc:
-        raise RuntimeError("scipy is required. Install: pip install scipy") from exc
-
     bp = BACKTEST_PARAMS
     use_val = bp.get("use_out_of_sample_validation", True)
     train_pct = bp.get("train_pct", 0.70)
 
-    precomp = load_and_precompute(n_days, mode=mode)
-    if regime_scope != "all":
-        from backtesting.regime_scope import apply_regime_scope
-
-        precomp, regime_meta = apply_regime_scope(precomp, regime_scope)
-        n_days = precomp.prices.shape[0]
-        print(
-            f"Regime scope: {regime_meta['requested']} → {regime_meta['effective']} "
-            f"({regime_meta['selected_days']}/{regime_meta['total_days']} days, "
-            f"slice={regime_meta['start_day']}:{regime_meta['end_day']})"
-        )
+    precomp, n_days = _load_tune_precomp(n_days, mode, preset, regime_scope)
 
     from backtesting.simulator import split_price_window
 
@@ -1112,13 +1088,6 @@ class ParameterTuner:
     Runs in a reduced parameter space defined by config.tuning.frozen_parameters.
     """
 
-    def __init__(self, config=None) -> None:
-        self._cfg = config
-
-    @property
-    def param_names(self) -> list[str]:
-        return list(PARAM_NAMES)
-
     @staticmethod
     def _active_param_names(
         scope: BacktestScope = "overall_strategy", preset: str | None = None
@@ -1130,18 +1099,6 @@ class ParameterTuner:
     @property
     def active_params(self) -> list[str]:
         return self._active_param_names()
-
-    @property
-    def frozen_params(self) -> list[str]:
-        active_idx = set(_get_active_indices())
-        return [name for i, name in enumerate(PARAM_NAMES) if i not in active_idx]
-
-    @property
-    def effective_bounds(self) -> list[tuple[float, float]]:
-        return _effective_bounds()
-
-    def current_params(self) -> np.ndarray:
-        return _current_params()
 
     def tune(
         self,
@@ -1206,48 +1163,15 @@ class ParameterTuner:
         )
         avg_params, sharpe_result, calmar_result, avg_result, sharpe_params, calmar_params = raw
 
-        bp = BACKTEST_PARAMS
-        use_val = bp.get("use_out_of_sample_validation", True)
-
-        validation_passed = False
-        validation_reasons: list[str] = []
-
-        if _LAST_GATE_OUTCOME is not None:
-            # run_auto_tune just executed and stashed the exact gate outcome it
-            # used for the write decision (absolute + incumbent-relative +
-            # random-window gates). Consume it instead of recomputing a weaker
-            # approximation that could disagree with what was actually written.
-            validation_passed, validation_reasons = _LAST_GATE_OUTCOME
-        elif use_val:
-            try:
-                from backtesting.simulator import split_price_window
-
-                precomp = load_and_precompute(n_days, mode=mode)
-                if regime_scope != "all":
-                    from backtesting.regime_scope import apply_regime_scope
-
-                    precomp, _ = apply_regime_scope(precomp, regime_scope)
-                actual_n = precomp.prices.shape[0]
-                train_pct = bp.get("train_pct", 0.70)
-                train_sl, val_sl = split_price_window(actual_n, train_pct)
-                # Re-validate at the scope the run was tuned at (see run_auto_tune).
-                report = run_backtest_report(precomp, avg_params, train_sl, val_sl, scope=scope)
-                from backtesting.validator import WalkForwardValidator
-
-                validation_passed, validation_reasons = WalkForwardValidator().validate_report(
-                    report, bp
-                )
-            except Exception as e:
-                logger.warning("Could not re-run validation for AutoTuneResult: %s", e)
-                validation_passed = False
-                validation_reasons = [str(e)]
-        else:
-            validation_passed = True
+        # run_auto_tune stashes the exact gate outcome it used for the write decision
+        # (absolute + incumbent-relative + random-window gates) before it returns;
+        # consume it rather than recomputing an approximation that could disagree.
+        validation_passed, validation_reasons = _LAST_GATE_OUTCOME or (False, [])
 
         # Mirror the EXACT predicate run_auto_tune uses before writing (it also
         # writes on auto_apply_if_valid, which the old flag ignored).
         config_written = should_apply_tuned_config(
-            apply, validation_passed, bp, force_apply=force_apply
+            apply, validation_passed, BACKTEST_PARAMS, force_apply=force_apply
         )
 
         return AutoTuneResult(

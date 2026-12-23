@@ -14,7 +14,7 @@ Daily Investor is a portfolio research, scoring, backtesting, and validation sys
 
 | Package | Owns |
 |---------|------|
-| `core/` | Shared types (`TradeRecord`, `SellDecision`, `PositionSnapshot`), path constants, logging setup, generic utilities (`safe_float`, `run_async`) |
+| `core/` | Shared types (`TradeRecord`, `SellDecision`), path constants, logging setup, generic utilities (`safe_float`, `run_async`) |
 | `config/` | Config schema (frozen dataclasses), config loading, singleton `ConfigManager`, validation |
 | `strategy/` | Production factor scoring: value, quality, income, momentum, composite, regimes, factor interactions, snapshots |
 | `portfolio/` | Portfolio state, sleeves, risk rules, buy/sell/trim/harvest decisions, position rationale, exposure analysis |
@@ -57,7 +57,7 @@ from ui.services.backtest_service import run_single_backtest
 result = run_single_backtest(n_days=..., mode=..., params=...)
 ```
 
-The only justified exception is `ablation_runner.py`, which calls `run_simulation()` directly because it needs raw simulation with params built from arbitrary config files. This bypass is documented inline.
+The only justified exception is `config_variants.py` (`_run_variant`), which calls `run_simulation()` directly because it needs raw simulation with params built from arbitrary config files. This bypass is documented inline.
 
 Random-window execution goes through:
 
@@ -163,7 +163,7 @@ entry gate and get sized. Treat every IC study as a Tier 0 generator.
 
 - `research/` is for **offline evaluation and calibration only**.
 - All analysis is read-only (never writes config or orders).
-- `ic_engine.py` (IC analytics) lives in `research/`, not `strategy/`. The compat re-export `from strategy.research import FactorResearchEngine` is kept for backward compatibility but should not be used in new code.
+- `ic_engine.py` (IC analytics) lives in `research/`, not `strategy/`: `from research.ic_engine import FactorResearchEngine`.
 - `strategy/` contains only production scoring logic.
 
 ---
@@ -247,4 +247,4 @@ A change is done when:
 - [ ] CLI help reflects actual command structure
 - [ ] Architecture tests pass
 - [ ] No new `streamlit` imports in core packages
-- [ ] No new direct `run_simulation()` calls from UI (except `ablation_runner.py`)
+- [ ] No new direct `run_simulation()` calls from UI (except `config_variants.py`)

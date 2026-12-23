@@ -255,18 +255,12 @@ def test_no_research_imports_in_core_packages():
     src = pathlib.Path(__file__).resolve().parent.parent / "src"
     core_pkgs = ["backtesting", "strategy", "portfolio", "tuning", "data", "execution",
                  "config", "core", "reporting"]
-    # Pre-existing compatibility shim (FactorResearchEngine moved to research/ic_engine);
-    # NOT introduced by the PIT work. Everything else (incl. all PIT code) must be clean.
-    allow = {"strategy/research/__init__.py"}
     pat = re.compile(r"^\s*(from|import)\s+research(\.|\s|$)", re.M)
     offenders = []
     for pkg in core_pkgs:
         for p in (src / pkg).rglob("*.py"):
-            rel = str(p.relative_to(src))
-            if rel in allow:
-                continue
             if pat.search(p.read_text()):
-                offenders.append(rel)
+                offenders.append(str(p.relative_to(src)))
     assert not offenders, f"core packages import research/: {offenders}"
     # The PIT modules specifically must never import research/.
     for f in ("data/pit_fundamentals.py", "backtesting/pit_precompute.py"):

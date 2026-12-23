@@ -16,7 +16,13 @@ import io
 import numpy as np
 import streamlit as st
 
-from ui.utils import BACKTEST_MODES
+from ui.utils import (
+    BACKTEST_MODES,
+    fmt_horizon_heatmap,
+    fmt_seed_stability,
+    profile_selectors,
+    ui_config,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -227,99 +233,55 @@ def _build_param_df(
     return pd.DataFrame(rows)
 
 
-def _weight_change_bar(
+def _param_bar(
     cur: np.ndarray,
     named_candidates: list[tuple[str, np.ndarray, str]],
+    idxs: list[int],
+    height: int,
+    yaxis: dict,
 ) -> None:
-    """Grouped bar chart of score weights (indices 0-3): current vs each candidate."""
+    """Grouped bar chart of the param slots `idxs`: current vs each candidate."""
     try:
         import plotly.graph_objects as go
     except ImportError:
         return
     from tuning.constants import PARAM_NAMES
 
-    weight_names = [_PARAM_DISPLAY.get(PARAM_NAMES[i], PARAM_NAMES[i]) for i in range(4)]
+    names = [_PARAM_DISPLAY.get(PARAM_NAMES[i], PARAM_NAMES[i]) for i in idxs]
     default_colors = ["#aaaaaa", "#4c8ef5", "#f5a04c", "#5dbb6b"]
-    cur_vals = [float(cur[i]) for i in range(4)]
     fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            name="Current",
-            x=weight_names,
-            y=cur_vals,
-            marker_color=default_colors[0],
-            text=[f"{v:.3f}" for v in cur_vals],
-            textposition="outside",
-        )
-    )
-    for k, (label, arr, color) in enumerate(named_candidates):
-        vals = [float(arr[i]) for i in range(4)]
+    for k, (label, arr, color) in enumerate(
+        [("Current", cur, default_colors[0]), *named_candidates]
+    ):
+        vals = [float(arr[i]) for i in idxs]
         fig.add_trace(
             go.Bar(
                 name=label,
-                x=weight_names,
+                x=names,
                 y=vals,
-                marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
+                marker_color=color or default_colors[min(k, len(default_colors) - 1)],
                 text=[f"{v:.3f}" for v in vals],
                 textposition="outside",
             )
         )
     fig.update_layout(
         barmode="group",
-        height=300,
+        height=height,
         margin=dict(l=0, r=0, t=10, b=0),
-        yaxis=dict(title="Weight", range=[0, 1.0]),
+        yaxis=yaxis,
         legend=dict(orientation="h"),
     )
     st.plotly_chart(fig, width="stretch")
 
 
-def _momentum_weight_bar(
-    cur: np.ndarray,
-    named_candidates: list[tuple[str, np.ndarray, str]],
-) -> None:
-    """Grouped bar chart of momentum sub-weights (indices 10-14)."""
-    try:
-        import plotly.graph_objects as go
-    except ImportError:
-        return
-    from tuning.constants import PARAM_NAMES
+def _weight_change_bar(cur, named_candidates) -> None:
+    """Score weights (indices 0-3)."""
+    _param_bar(cur, named_candidates, [0, 1, 2, 3], 300, dict(title="Weight", range=[0, 1.0]))
 
-    mom_idxs = list(range(10, 15))
-    mom_names = [_PARAM_DISPLAY.get(PARAM_NAMES[i], PARAM_NAMES[i]) for i in mom_idxs]
-    default_colors = ["#aaaaaa", "#4c8ef5", "#f5a04c", "#5dbb6b"]
-    cur_vals = [float(cur[i]) for i in mom_idxs]
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            name="Current",
-            x=mom_names,
-            y=cur_vals,
-            marker_color=default_colors[0],
-            text=[f"{v:.3f}" for v in cur_vals],
-            textposition="outside",
-        )
-    )
-    for k, (label, arr, color) in enumerate(named_candidates):
-        vals = [float(arr[i]) for i in mom_idxs]
-        fig.add_trace(
-            go.Bar(
-                name=label,
-                x=mom_names,
-                y=vals,
-                marker_color=color or default_colors[min(k + 1, len(default_colors) - 1)],
-                text=[f"{v:.3f}" for v in vals],
-                textposition="outside",
-            )
-        )
-    fig.update_layout(
-        barmode="group",
-        height=280,
-        margin=dict(l=0, r=0, t=10, b=0),
-        yaxis=dict(title="Sub-weight"),
-        legend=dict(orientation="h"),
-    )
-    st.plotly_chart(fig, width="stretch")
+
+def _momentum_weight_bar(cur, named_candidates) -> None:
+    """Momentum sub-weights (indices 10-14)."""
+    _param_bar(cur, named_candidates, list(range(10, 15)), 280, dict(title="Sub-weight"))
 
 
 def _multi_equity_chart(named_sims: list[tuple[str, object, str]]) -> None:
@@ -368,6 +330,36 @@ def _multi_equity_chart(named_sims: list[tuple[str, object, str]]) -> None:
         hovermode="x unified",
     )
     st.plotly_chart(fig, width="stretch")
+
+
+def _override_input(label: str, max_value: int, key: str, **kw) -> int | None:
+    """Number input where 0 means 'use the profile value' (returns None)."""
+    v = st.number_input(label, min_value=0, max_value=max_value, value=0, key=key, **kw)
+    return int(v) if v > 0 else None
+
+
+def _render_scan_tables(scan, label: str) -> None:
+    """Horizon heatmap + seed-stability tables for a robust-scan result."""
+
+    try:
+        st.dataframe(
+            fmt_horizon_heatmap(scan.horizon_heatmap_df()), width="stretch", hide_index=True
+        )
+    except Exception as exc:
+        st.caption(f"Could not render horizon heatmap: {exc}")
+
+    # Seed stability — only if multiple seeds
+    try:
+        sd = scan.seed_stability_df()
+        if len(sd) >= 2:
+            st.subheader(f"{label} — stability across seeds")
+            st.dataframe(fmt_seed_stability(sd), width="stretch", hide_index=True)
+            st.caption(
+                "Each row is a random seed. Similar values across rows → results are seed-stable; "
+                "large variance → config may be sensitive to luck."
+            )
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -656,39 +648,9 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 
     # ── Profile selectors (primary inputs) ────────────────────────────────
     if use_random_windows:
-        pcol1, pcol2 = st.columns(2)
-        with pcol1:
-            robustness = st.selectbox(
-                "Robustness",
-                list(ROBUSTNESS_PROFILES),
-                index=1,
-                format_func=lambda k: {
-                    "quick": "Quick — fast sanity check",
-                    "standard": "Standard — normal research",
-                    "deep": "Deep — stronger robustness",
-                    "exhaustive": "Exhaustive — overnight",
-                }[k],
-                key="at_robustness",
-            )
-        with pcol2:
-            horizon = st.selectbox(
-                "Horizon profile",
-                list(HORIZON_PROFILES),
-                index=3,
-                format_func=lambda k: {
-                    "short": "Short-term (30–90d)",
-                    "medium": "Medium-term (90–180d)",
-                    "long": "Long-term (180–365d)",
-                    "mixed": "Mixed (30–365d)",
-                }[k],
-                key="at_horizon",
-            )
+        robustness, horizon = profile_selectors(*st.columns(2), "at")
 
     # ── Advanced expander (manual overrides) ──────────────────────────────
-    adv_n_samples = None
-    adv_n_windows = None
-    adv_window_days = None
-    adv_seed = None
     n_days_load = 730
     mode = BACKTEST_MODES[0]
     respect_bounds = True
@@ -696,42 +658,27 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
     with st.expander("Advanced options", expanded=False):
         adv_c1, adv_c2, adv_c3, adv_c4 = st.columns(4)
         with adv_c1:
-            _ns = st.number_input(
-                "Weight samples override (0=profile)",
-                min_value=0,
-                max_value=500,
-                value=0,
-                step=10,
-                key="at_adv_n_samples",
+            adv_n_samples = _override_input(
+                "Weight samples override (0=profile)", 500, "at_adv_n_samples", step=10
             )
-            adv_n_samples = int(_ns) if _ns > 0 else None
         with adv_c2:
-            _nw = st.number_input(
+            adv_n_windows = _override_input(
                 "Windows/sample override (0=profile)",
-                min_value=0,
-                max_value=100,
-                value=0,
+                100,
+                "at_adv_n_windows",
                 step=5,
-                key="at_adv_n_windows",
                 disabled=not use_random_windows,
             )
-            adv_n_windows = int(_nw) if _nw > 0 else None
         with adv_c3:
-            _wd = st.number_input(
+            adv_window_days = _override_input(
                 "Window length override (days, 0=profile)",
-                min_value=0,
-                max_value=365,
-                value=0,
+                365,
+                "at_adv_window_days",
                 step=10,
-                key="at_adv_window_days",
                 disabled=not use_random_windows,
             )
-            adv_window_days = int(_wd) if _wd > 0 else None
         with adv_c4:
-            _sd = st.number_input(
-                "Seed override (0=profile)", min_value=0, max_value=9999, value=0, key="at_adv_seed"
-            )
-            adv_seed = int(_sd) if _sd > 0 else None
+            adv_seed = _override_input("Seed override (0=profile)", 9999, "at_adv_seed")
 
         adv_c5, adv_c6, adv_c7 = st.columns(3)
         with adv_c5:
@@ -891,17 +838,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         if best:
             import yaml as _yaml
 
-            # Build nested config YAML from active param values
-            from tuning.constants import _CONFIG_PATH_TO_PARAM_IDX, PARAM_NAMES
-
-            _path_inv = {v: k for k, v in _CONFIG_PATH_TO_PARAM_IDX.items()}
-            _name_to_path = {
-                n: _path_inv.get(n, n)
-                for i, n in enumerate(PARAM_NAMES)
-                for _path_inv_k in [_CONFIG_PATH_TO_PARAM_IDX]
-                if True
-            }
-            # Simpler: directly map param name to config path
+            # Map param name to config path, then build nested config YAML
             _n2p = {
                 "sw_value": "score_weights.value",
                 "sw_quality": "score_weights.quality",
@@ -1018,42 +955,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         elif overfit > 0.2:
             st.info(f"Moderate horizon inconsistency (overfit score: {overfit:.0%}).")
 
-        try:
-            hm = _best_scan.horizon_heatmap_df()
-            disp = hm.copy()
-            for col in ["median excess", "median DD"]:
-                if col in disp.columns:
-                    disp[col] = disp[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
-            for col in ["median Sharpe", "robust score"]:
-                if col in disp.columns:
-                    disp[col] = disp[col].map(lambda v: f"{v:.3f}" if not (v != v) else "—")
-            if "% beating" in disp.columns:
-                disp["% beating"] = disp["% beating"].map(
-                    lambda v: f"{v:.0%}" if not (v != v) else "—"
-                )
-            if "horizon (days)" in disp.columns:
-                disp["horizon (days)"] = disp["horizon (days)"].astype(str) + "d"
-            st.dataframe(disp, width="stretch", hide_index=True)
-        except Exception as exc:
-            st.caption(f"Could not render horizon heatmap: {exc}")
-
-        # Seed stability — only if multiple seeds
-        try:
-            sd = _best_scan.seed_stability_df()
-            if len(sd) >= 2:
-                st.subheader("Best config — stability across seeds")
-                disp_sd = sd.copy()
-                for col in sd.columns:
-                    if col == "seed":
-                        continue
-                    disp_sd[col] = disp_sd[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
-                st.dataframe(disp_sd, width="stretch", hide_index=True)
-                st.caption(
-                    "Each row is a random seed. Similar values across rows → results are seed-stable; "
-                    "large variance → config may be sensitive to luck."
-                )
-        except Exception:
-            pass
+        _render_scan_tables(_best_scan, "Best config")
 
     st.subheader("Top candidates by robust score")
     df = result.to_dataframe()
@@ -1140,8 +1042,6 @@ def _render_scipy_mode(
     scope: str = "overall_strategy", preset: str | None = None, regime_scope: str = "all"
 ):
     from tuning.profiles import (
-        HORIZON_PROFILES,
-        ROBUSTNESS_PROFILES,
         expand_run_matrix,
     )
 
@@ -1175,33 +1075,7 @@ def _render_scipy_mode(
 
     # ── Profile selectors (primary inputs) ────────────────────────────────
     if use_random_windows:
-        pcol1, pcol2 = st.columns(2)
-        with pcol1:
-            robustness = st.selectbox(
-                "Robustness",
-                list(ROBUSTNESS_PROFILES),
-                index=1,
-                format_func=lambda k: {
-                    "quick": "Quick — fast sanity check",
-                    "standard": "Standard — normal research",
-                    "deep": "Deep — stronger robustness",
-                    "exhaustive": "Exhaustive — overnight",
-                }[k],
-                key="sp_robustness",
-            )
-        with pcol2:
-            horizon = st.selectbox(
-                "Horizon profile",
-                list(HORIZON_PROFILES),
-                index=3,
-                format_func=lambda k: {
-                    "short": "Short-term (30–90d)",
-                    "medium": "Medium-term (90–180d)",
-                    "long": "Long-term (180–365d)",
-                    "mixed": "Mixed (30–365d)",
-                }[k],
-                key="sp_horizon",
-            )
+        robustness, horizon = profile_selectors(*st.columns(2), "sp")
 
     # ── Advanced expander (manual overrides) ──────────────────────────────
     adv_n_windows = None
@@ -1217,34 +1091,15 @@ def _render_scipy_mode(
         if use_random_windows:
             adv_c1, adv_c2, adv_c3 = st.columns(3)
             with adv_c1:
-                _nw = st.number_input(
-                    "Windows/cell override (0=profile)",
-                    min_value=0,
-                    max_value=100,
-                    value=0,
-                    step=5,
-                    key="sp_adv_n_windows",
+                adv_n_windows = _override_input(
+                    "Windows/cell override (0=profile)", 100, "sp_adv_n_windows", step=5
                 )
-                adv_n_windows = int(_nw) if _nw > 0 else None
             with adv_c2:
-                _wd = st.number_input(
-                    "Window length override (days, 0=profile)",
-                    min_value=0,
-                    max_value=365,
-                    value=0,
-                    step=10,
-                    key="sp_adv_window_days",
+                adv_window_days = _override_input(
+                    "Window length override (days, 0=profile)", 365, "sp_adv_window_days", step=10
                 )
-                adv_window_days = int(_wd) if _wd > 0 else None
             with adv_c3:
-                _sd = st.number_input(
-                    "Seed override (0=profile)",
-                    min_value=0,
-                    max_value=9999,
-                    value=0,
-                    key="sp_adv_seed",
-                )
-                adv_seed = int(_sd) if _sd > 0 else None
+                adv_seed = _override_input("Seed override (0=profile)", 9999, "sp_adv_seed")
 
         adv_c4, adv_c5 = st.columns(2)
         with adv_c4:
@@ -1279,8 +1134,6 @@ def _render_scipy_mode(
                     )
                 )
         else:
-            from ui.utils import ui_config
-
             ui_cfg = ui_config()
             allow_write = ui_cfg.get("allow_config_writes", False)
             allow_force = ui_cfg.get("allow_force_apply", False)
@@ -1484,45 +1337,7 @@ def _render_scipy_mode(
             elif overfit > 0.2:
                 st.info(f"Moderate horizon inconsistency (overfit score: {overfit:.0%}).")
 
-            try:
-                hm = scan.horizon_heatmap_df()
-                disp_h = hm.copy()
-                for col in ["median excess", "median DD"]:
-                    if col in disp_h.columns:
-                        disp_h[col] = disp_h[col].map(
-                            lambda v: f"{v:+.1%}" if not (v != v) else "—"
-                        )
-                for col in ["median Sharpe", "robust score"]:
-                    if col in disp_h.columns:
-                        disp_h[col] = disp_h[col].map(lambda v: f"{v:.3f}" if not (v != v) else "—")
-                if "% beating" in disp_h.columns:
-                    disp_h["% beating"] = disp_h["% beating"].map(
-                        lambda v: f"{v:.0%}" if not (v != v) else "—"
-                    )
-                if "horizon (days)" in disp_h.columns:
-                    disp_h["horizon (days)"] = disp_h["horizon (days)"].astype(str) + "d"
-                st.dataframe(disp_h, width="stretch", hide_index=True)
-            except Exception as exc:
-                st.caption(f"Could not render horizon heatmap: {exc}")
-
-            try:
-                sd = scan.seed_stability_df()
-                if len(sd) >= 2:
-                    st.subheader("Optimized config — stability across seeds")
-                    disp_sd = sd.copy()
-                    for col in sd.columns:
-                        if col == "seed":
-                            continue
-                        disp_sd[col] = disp_sd[col].map(
-                            lambda v: f"{v:+.1%}" if not (v != v) else "—"
-                        )
-                    st.dataframe(disp_sd, width="stretch", hide_index=True)
-                    st.caption(
-                        "Each row is a random seed. Similar values across rows → results are seed-stable; "
-                        "large variance → config may be sensitive to luck."
-                    )
-            except Exception:
-                pass
+            _render_scan_tables(scan, "Optimized config")
 
     else:
         result = st.session_state.get("sp_tuner_result")
@@ -1796,8 +1611,6 @@ def _render_auto_tune_all() -> None:
     st.dataframe(pdf, width="stretch", hide_index=True)
 
     # Apply — gated by config-write permission AND a confirmed result.
-    from ui.utils import ui_config
-
     _allow = ui_config().get("allow_config_writes", False)
     with st.expander("Apply tuned params to config.yaml (requires confirmation)"):
         if not validation.get("confirmed"):

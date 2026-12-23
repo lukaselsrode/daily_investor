@@ -477,13 +477,6 @@ _LEGACY_SUFFIXED_COLUMNS = (
     "scoring_v3_source_snapshot",
 )
 
-_SCORING_META_COLUMNS = (
-    "scoring_model_version",
-    "scoring_config_hash",
-    "rescore_timestamp",
-    "rescore_source_snapshot",
-)
-
 
 @dataclass
 class MigrationReport:

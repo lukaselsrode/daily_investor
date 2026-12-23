@@ -45,22 +45,7 @@ class _PaginationFilter:
 
 
 class RobinhoodBroker(BrokerAdapter):
-    """
-    Live broker backed by robin_stocks.
-
-    Migrated from main.py:
-      _place_fractional_buy      → buy_fractional
-      _place_whole_share_buy     → buy_whole
-      _place_sell                → sell  (without AUTO_APPROVE gate — caller's responsibility)
-      get_available_cash         → get_cash  (subtracts pending committed orders)
-      get_portfolio_value        → get_portfolio_value
-      get_current_positions      → get_holdings
-      rb.get_all_open_stock_orders → get_open_orders  (cached per-run)
-      login()                    → login
-      add_funds_to_account()     → add_funds
-      _fetch_and_save_dividends() → get_dividends
-      _enrich_holdings_with_created_at → enrich_holdings_created_at
-    """
+    """Live broker backed by robin_stocks."""
 
     def __init__(self) -> None:
         try:

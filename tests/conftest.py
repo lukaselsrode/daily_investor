@@ -55,11 +55,13 @@ def isolate_portfolio_state(tmp_path, monkeypatch):
     for mod_name, attr, value in (
         ("portfolio.progress_tracker", "_LAST_PROGRESS_CSV", str(state / "last_progress.csv")),
         ("portfolio.thesis_confirm_tracker", "_WEAK_STREAK_CSV", str(state / "weak_streak.csv")),
-        ("portfolio.position_journal", "DATA_DIR", state),
-        ("portfolio.buy_context", "DATA_DIR", state),
-        ("portfolio.sleeve_tracker", "DATA_DIR", state),
-        ("portfolio.outcome_tracker", "DATA_DIR", state),
-        ("portfolio.decision_adjustment_engine", "DATA_DIR", state),
+        # These modules resolve their files through a path FUNCTION (they import
+        # DATA_DIR lazily, so there is no module attribute to repoint). The earlier
+        # version of this fixture patched a `DATA_DIR` attribute none of them has,
+        # which silently shielded nothing.
+        ("portfolio.buy_context", "_context_path", lambda: state / "buy_context.csv"),
+        ("portfolio.buy_context", "_buy_history_path", lambda: state / "buy_history.csv"),
+        ("portfolio.sleeve_tracker", "_data_dir", lambda: state),
     ):
         try:
             mod = importlib.import_module(mod_name)

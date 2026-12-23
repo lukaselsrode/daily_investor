@@ -43,12 +43,8 @@ dependencies = [
 
     # LLM stack
     "anthropic>=0.50",
-    "langchain-anthropic>=1.0",
-    "langchain-core>=1.0",
-    "langgraph>=1.0",
 
     # Typing backport
-    "typing_extensions>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -161,8 +157,8 @@ exclude = [
 [[tool.mypy.overrides]]
 module = [
     "robin_stocks.*", "yfinance.*", "scipy.*",
-    "sklearn.*", "umap.*", "langchain.*",
-    "langgraph.*", "anthropic.*", "plotly.*",
+    "sklearn.*", "umap.*",
+    "anthropic.*", "plotly.*",
     "streamlit.*",
 ]
 ignore_missing_imports = true
@@ -217,7 +213,6 @@ forbidden_modules = [
 # tracked as a future refactor (move score computation out of the data layer).
 ignore_imports = [
     "data.fundamentals -> strategy.scoring.composite",
-    "data.fundamentals -> strategy.snapshots",
     "data.market -> strategy.snapshots",
 ]
 

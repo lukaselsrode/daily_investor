@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from ui.utils import data_date, fmt_bin_index, load_latest_csv, no_data_msg
+from ui.utils import data_date, load_latest_csv, no_data_msg
 
 _SCORE_COLS = ["value_score", "quality_score", "income_score", "momentum_score", "value_metric"]
 _RETURN_COLS = ["return_1m", "return_3m", "return_6m"]
@@ -42,102 +42,60 @@ _FRIENDLY = {
 # ---------------------------------------------------------------------------
 
 
-@st.cache_data(ttl=600)
-def _get_analyzer(_df_hash, df_json: str):
+def _analyzer(df_json: str):
     import io
 
     from research.distribution_regime_analysis import DistributionAnalyzer
 
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df)
+    return DistributionAnalyzer(pd.read_json(io.StringIO(df_json)))
 
 
 @st.cache_data(ttl=600)
 def _cached_bimodality(df_json: str, score_col: str):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).test_bimodality(score_col)
+    return _analyzer(df_json).test_bimodality(score_col)
 
 
 @st.cache_data(ttl=600)
 def _cached_tail_buckets(df_json: str, score_col: str, return_col: str):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    ana = DistributionAnalyzer(df)
+    ana = _analyzer(df_json)
     buckets = ana.compute_tail_buckets(score_col, return_col)
     return ana.buckets_to_df(buckets)
 
 
 @st.cache_data(ttl=600)
 def _cached_monotonicity(df_json: str, score_col: str, return_col: str, n_deciles: int):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).compute_monotonicity(score_col, return_col, n_deciles)
+    return _analyzer(df_json).compute_monotonicity(score_col, return_col, n_deciles)
 
 
 @st.cache_data(ttl=600)
 def _cached_local_ic(
     df_json: str, score_col: str, return_col: str, window_pct: float, step_pct: float
 ):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).compute_local_ic(score_col, return_col, window_pct, step_pct)
+    return _analyzer(df_json).compute_local_ic(score_col, return_col, window_pct, step_pct)
 
 
 @st.cache_data(ttl=600)
 def _cached_clusters(
     df_json: str, features_key: str, features: list, n_clusters: int, method: str, return_col: str
 ):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).compute_clusters(features, n_clusters, method, return_col)
+    return _analyzer(df_json).compute_clusters(features, n_clusters, method, return_col)
 
 
 @st.cache_data(ttl=600)
 def _cached_conditional_ic(df_json: str, primary: str, cond: str, return_col: str, n_q: int):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).compute_conditional_ic(primary, cond, return_col, n_q)
+    return _analyzer(df_json).compute_conditional_ic(primary, cond, return_col, n_q)
 
 
 @st.cache_data(ttl=600)
 def _cached_interaction_matrix(
     df_json: str, score_cols_key: str, score_cols: list, return_col: str
 ):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).compute_interaction_matrix(score_cols, return_col)
+    return _analyzer(df_json).compute_interaction_matrix(score_cols, return_col)
 
 
 @st.cache_data(ttl=600)
 def _cached_threshold_sim(df_json: str, score_col: str, return_col: str):
-    import io
-
-    from research.distribution_regime_analysis import DistributionAnalyzer
-
-    df = pd.read_json(io.StringIO(df_json))
-    return DistributionAnalyzer(df).simulate_threshold_modes(score_col, return_col)
+    return _analyzer(df_json).simulate_threshold_modes(score_col, return_col)
 
 
 @st.cache_data(ttl=3600)
@@ -168,69 +126,38 @@ def _try_plotly_bar(
     color: str | None = None,
     color_scale: str = "RdYlGn",
 ) -> None:
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        kwargs = dict(x=x, y=y, title=title, labels={x: x, y: y})
-        if color:
-            kwargs["color"] = color
-            kwargs["color_continuous_scale"] = color_scale
-        fig = px.bar(df, **kwargs)
-        fig.add_hline(y=0, line_dash="dot", line_color="gray")
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.bar_chart(df.set_index(x)[y])
+    kwargs = dict(x=x, y=y, title=title, labels={x: x, y: y})
+    if color:
+        kwargs["color"] = color
+        kwargs["color_continuous_scale"] = color_scale
+    fig = px.bar(df, **kwargs)
+    fig.add_hline(y=0, line_dash="dot", line_color="gray")
+    st.plotly_chart(fig, width="stretch")
 
 
 def _try_plotly_line(df: pd.DataFrame, x: str, y: str | list, title: str) -> None:
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        if isinstance(y, list):
-            fig = px.line(df, x=x, y=y, title=title)
-        else:
-            fig = px.line(df, x=x, y=y, title=title)
-        fig.add_hline(y=0, line_dash="dot", line_color="gray")
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        cols = y if isinstance(y, list) else [y]
-        st.line_chart(df.set_index(x)[cols])
-
-
-def _try_plotly_scatter(
-    df: pd.DataFrame, x: str, y: str, title: str, color: str | None = None
-) -> None:
-    try:
-        import plotly.express as px
-
-        kwargs = dict(x=x, y=y, title=title)
-        if color:
-            kwargs["color"] = color
-        fig = px.scatter(df, **kwargs)
-        fig.add_hline(y=0, line_dash="dot", line_color="gray")
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.line_chart(df.set_index(x)[[y]])
+    fig = px.line(df, x=x, y=y, title=title)
+    fig.add_hline(y=0, line_dash="dot", line_color="gray")
+    st.plotly_chart(fig, width="stretch")
 
 
 def _try_plotly_heatmap(matrix_df: pd.DataFrame, title: str) -> None:
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        fig = px.imshow(
-            matrix_df.astype(float),
-            text_auto=".3f",
-            color_continuous_scale="RdBu_r",
-            zmin=-0.15,
-            zmax=0.15,
-            title=title,
-            aspect="auto",
-        )
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.dataframe(
-            matrix_df.style.background_gradient(cmap="RdBu", vmin=-0.15, vmax=0.15), width="stretch"
-        )
+    fig = px.imshow(
+        matrix_df.astype(float),
+        text_auto=".3f",
+        color_continuous_scale="RdBu_r",
+        zmin=-0.15,
+        zmax=0.15,
+        title=title,
+        aspect="auto",
+    )
+    st.plotly_chart(fig, width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -265,19 +192,16 @@ def _tab_distribution(df: pd.DataFrame, df_json: str, score_col: str, return_col
 
     # ── Histogram ───────────────────────────────────────────────────────────
     st.caption(f"{score_col} histogram (30 bins)")
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        fig = px.histogram(
-            s,
-            nbins=40,
-            title=f"{score_col} distribution",
-            labels={"value": score_col, "count": "count"},
-        )
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.bar_chart(fmt_bin_index(s.value_counts(bins=30, sort=False).sort_index()))
+    fig = px.histogram(
+        s,
+        nbins=40,
+        title=f"{score_col} distribution",
+        labels={"value": score_col, "count": "count"},
+    )
+    fig.update_layout(showlegend=False)
+    st.plotly_chart(fig, width="stretch")
 
     st.divider()
 
@@ -450,43 +374,38 @@ def _tab_local_ic(df: pd.DataFrame, df_json: str, score_col: str, return_col: st
         return
 
     # Main chart: local IC by center percentile
-    try:
-        import plotly.graph_objects as go
+    import plotly.graph_objects as go
 
-        fig = go.Figure()
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=local_ic_df["center_pct"],
+            y=local_ic_df["local_ic"],
+            mode="lines+markers",
+            name="Local IC",
+            line=dict(color="#4A9EDB", width=2),
+            marker=dict(size=5),
+        )
+    )
+    fig.add_hline(y=0, line_dash="dash", line_color="gray")
+    # Highlight significant windows
+    sig_df = local_ic_df[local_ic_df["p_value"] < 0.05]
+    if not sig_df.empty:
         fig.add_trace(
             go.Scatter(
-                x=local_ic_df["center_pct"],
-                y=local_ic_df["local_ic"],
-                mode="lines+markers",
-                name="Local IC",
-                line=dict(color="#4A9EDB", width=2),
-                marker=dict(size=5),
+                x=sig_df["center_pct"],
+                y=sig_df["local_ic"],
+                mode="markers",
+                name="Significant (p<0.05)",
+                marker=dict(size=9, color="#F5A623", symbol="star"),
             )
         )
-        fig.add_hline(y=0, line_dash="dash", line_color="gray")
-        # Highlight significant windows
-        sig_df = local_ic_df[local_ic_df["p_value"] < 0.05]
-        if not sig_df.empty:
-            fig.add_trace(
-                go.Scatter(
-                    x=sig_df["center_pct"],
-                    y=sig_df["local_ic"],
-                    mode="markers",
-                    name="Significant (p<0.05)",
-                    marker=dict(size=9, color="#F5A623", symbol="star"),
-                )
-            )
-        fig.update_layout(
-            title=f"Local Spearman IC: {score_col} → {return_col}",
-            xaxis_title="Score percentile (0=bottom, 1=top)",
-            yaxis_title="Local IC",
-        )
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        _try_plotly_line(
-            local_ic_df, x="center_pct", y="local_ic", title="Local IC by score percentile"
-        )
+    fig.update_layout(
+        title=f"Local Spearman IC: {score_col} → {return_col}",
+        xaxis_title="Score percentile (0=bottom, 1=top)",
+        yaxis_title="Local IC",
+    )
+    st.plotly_chart(fig, width="stretch")
 
     # Interpretation
     tail_ic = (

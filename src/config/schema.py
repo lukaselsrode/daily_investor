@@ -7,7 +7,35 @@ immutability — config is loaded once and never mutated at runtime.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from typing import Any
+
+_SCALARS = {"float": float, "int": int, "bool": bool, "str": str}
+
+
+def from_mapping(cls: Any, data: dict, **nested: Any) -> Any:
+    """Build schema dataclass ``cls`` from a YAML mapping.
+
+    Each key present in ``data`` is coerced to its field's annotated type; absent
+    keys keep the field default. Nested dataclass fields are never read from
+    ``data`` — pass them pre-built via ``nested``.
+    """
+    kwargs = dict(nested)
+    for f in fields(cls):
+        if f.name in nested or f.name not in data:
+            continue
+        value, kind = data[f.name], str(f.type)
+        if kind in _SCALARS:
+            kwargs[f.name] = _SCALARS[kind](value)
+        elif kind.startswith("tuple"):
+            kwargs[f.name] = tuple(value)
+        elif kind.startswith("dict"):
+            kwargs[f.name] = dict(value)
+        elif kind.endswith("| None"):
+            kwargs[f.name] = (
+                None if value in (None, "None", "") else _SCALARS[kind.split()[0]](value)
+            )
+    return cls(**kwargs)
 
 
 @dataclass(frozen=True)
@@ -16,7 +44,7 @@ class RiskConfig:
     max_sector_pct: float = 0.25
     max_order_pct_of_cash: float = 0.10
     min_order_amount: float = 5.0
-    min_liquidity_volume: float = 500_000
+    min_liquidity_volume: float = 500_000.0
     min_dollar_volume: float = 0.0
     max_buys_per_rebalance: int = 7
     max_sentiment_candidates: int = 20
@@ -76,8 +104,8 @@ class QualityChecklistConfig:
     income_score_cap: float = 1.5
     yield_trap_threshold: float = 0.10
     distress_pe_max: float = 5.0
-    quality_volume_high: float = 1_000_000
-    quality_volume_low: float = 100_000
+    quality_volume_high: float = 1_000_000.0
+    quality_volume_low: float = 100_000.0
     quality_dividend_min: float = 0.02
     quality_dividend_max: float = 0.06
     quality_weight_has_positive_pe: float = 0.5
@@ -283,23 +311,6 @@ class EtfRiskConfig:
 
 
 @dataclass(frozen=True)
-class EtfAllocationConstraintsConfig:
-    min_weight: float = 0.0
-    max_single_etf_weight: float = 0.60
-    min_core_market_weight: float = 0.40
-    max_growth_weight: float = 0.35
-    max_semis_weight: float = 0.25
-    max_thematic_combined: float = 0.25
-    max_real_estate_weight: float = 0.10
-    max_small_cap_weight: float = 0.15
-    max_international_weight: float = 0.20
-    max_bond_or_cashlike_weight: float = 0.60
-    max_gold_commodity_weight: float = 0.15
-    max_turnover_per_rebalance: float = 0.35
-    rebalance_band: float = 0.03
-
-
-@dataclass(frozen=True)
 class SocialNewsConfig:
     """Reddit/X enrichment for the news-sentiment substrate."""
 
@@ -317,44 +328,7 @@ class SocialNewsConfig:
     @classmethod
     def from_config(cls, raw: dict) -> SocialNewsConfig:
         # Preserve shared enrichment settings in existing custom configs. The new section wins.
-        data = raw.get("social_news", raw.get("options_social")) or {}
-        return cls(
-            sources=tuple(data.get("sources", cls.sources)),
-            subreddit=str(data.get("subreddit", cls.subreddit)),
-            reddit_limit=int(data.get("reddit_limit", cls.reddit_limit)),
-            x_query=str(data.get("x_query", cls.x_query)),
-            x_limit=int(data.get("x_limit", cls.x_limit)),
-            core_universe=tuple(data.get("core_universe", cls.core_universe)),
-            disable_social_news_enrichment=bool(data.get("disable_social_news_enrichment", False)),
-            reddit_comments_enrich=bool(data.get("reddit_comments_enrich", False)),
-            reddit_comments_top_posts=int(
-                data.get("reddit_comments_top_posts", cls.reddit_comments_top_posts)
-            ),
-            reddit_comments_per_post=int(
-                data.get("reddit_comments_per_post", cls.reddit_comments_per_post)
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class EtfAllocationConfig:
-    """ETF/core sleeve allocation. enabled:false AND mode:equal_weight both reproduce
-    the historical equal-weight behavior exactly. Weights are bucket-parameterized
-    (equal-weight within a bucket) and tuned only via the gated tune-etf-allocation flow."""
-
-    enabled: bool = False
-    mode: str = "equal_weight"  # equal_weight | static_weights | regime_weights
-    universe_mode: str = (
-        "configured_only"  # configured_only | approved_allowlist | curated_exploration
-    )
-    configured_universe: tuple[str, ...] = field(default_factory=tuple)
-    approved_allowlist: tuple[str, ...] = field(default_factory=tuple)
-    default_weights: dict[str, float | None] = field(default_factory=dict)
-    regime_weights: dict[str, dict[str, float]] = field(default_factory=dict)
-    constraints: EtfAllocationConstraintsConfig = field(
-        default_factory=EtfAllocationConstraintsConfig
-    )
-    buckets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+        return from_mapping(cls, raw.get("social_news", raw.get("options_social")) or {})
 
 
 @dataclass(frozen=True)
@@ -362,7 +336,7 @@ class BacktestConfig:
     default_mode: str = "liquid_universe_full"
     universe_selection: str = "liquid_sample"
     max_symbols: int = 0  # 0 = full universe (breadth is the edge); >0 caps for smoke-tests only
-    min_volume: float = 500_000
+    min_volume: float = 500_000.0
     survivorship_free: bool = False
     # Point-in-time fundamentals for survivorship-free backtests/tuning (no static-snapshot
     # look-ahead). Live scoring unchanged. Hard-raises if PIT can't build unless fallback true.
@@ -476,33 +450,6 @@ class ArchetypeManagementConfig:
     defensive_income: ArchetypeEntryConfig = field(default_factory=ArchetypeEntryConfig)
     core_default: ArchetypeEntryConfig = field(default_factory=ArchetypeEntryConfig)
 
-    def as_legacy_dict(self) -> dict:
-        """Emit the raw dict format that classify_archetype_from_scores() expects."""
-        result: dict = {"enabled": self.enabled}
-        for name in (
-            "quality_compounder",
-            "legacy_turnaround",
-            "speculative_momentum",
-            "value_recovery",
-            "defensive_income",
-            "core_default",
-        ):
-            entry: ArchetypeEntryConfig = getattr(self, name)
-            result[name] = {
-                "trim_profit_threshold": entry.trim_profit_threshold,
-                "harvest_profit_threshold": entry.harvest_profit_threshold,
-                "trailing_stop_pct": entry.trailing_stop_pct,
-                "minimum_hold_days": entry.minimum_hold_days,
-                "thesis_exit_requires_confirmation": entry.thesis_exit_requires_confirmation,
-                "allow_deeper_drawdown": entry.allow_deeper_drawdown,
-                "enabled": entry.enabled,
-                "score_multiplier": entry.score_multiplier,
-                "max_position_multiplier": entry.max_position_multiplier,
-                "max_active_weight": entry.max_active_weight,
-                "min_score_to_buy": entry.min_score_to_buy,
-            }
-        return result
-
 
 @dataclass(frozen=True)
 class ConcentrationApplyToConfig:
@@ -539,130 +486,4 @@ class ConcentrationLimitsConfig:
     apply_to: ConcentrationApplyToConfig = field(default_factory=ConcentrationApplyToConfig)
     enforcement: ConcentrationEnforcementConfig = field(
         default_factory=ConcentrationEnforcementConfig
-    )
-
-
-# ── Archetype classifier v2 — config-driven thresholds + strict defensive_income gate ──
-
-
-@dataclass(frozen=True)
-class ConfidenceBucketsConfig:
-    """Thresholds for high/medium/low confidence buckets on classifier results."""
-
-    high_min: float = 0.65
-    medium_min: float = 0.45
-
-
-@dataclass(frozen=True)
-class DefensiveIncomeGateConfig:
-    """Strict eligibility gate for defensive_income. require_yield=false (default)
-    keeps current scoring behavior."""
-
-    require_yield: bool = False
-    min_income_score: float = 0.30
-    min_quality_score: float = 0.40
-    min_momentum_score: float = -0.10
-    max_volatility_percentile: float = 0.75
-    reject_falling_knife: bool = True
-    yield_high: float = 0.80
-    yield_moderate: float = 0.50
-    yield_minimal: float = 0.05
-    sector_defensive: tuple[str, ...] = (
-        "Utilities",
-        "Real Estate",
-        "Consumer Non-Durables",
-        "Consumer Staples",
-        "Finance",
-    )
-    industry_defensive: tuple[str, ...] = (
-        "Electric Utilities",
-        "Gas Utilities",
-        "Multi-Utilities",
-        "Water Utilities",
-        "Real Estate Investment Trusts",
-        "Real Estate (Operations & Services)",
-    )
-    quality_min_label: float = 0.25
-    momentum_disqualify_above: float = 0.50
-
-
-@dataclass(frozen=True)
-class QualityCompounderThresholdsConfig:
-    market_cap_mega: float = 100_000_000_000
-    market_cap_large: float = 10_000_000_000
-    market_cap_small: float = 500_000_000
-    maintenance_low: float = 0.25
-    maintenance_high: float = 0.27
-    maintenance_speculative: float = 1.0
-    day_trade_normal_max: float = 0.25
-    analyst_buy_strong: float = 0.80
-    analyst_buy_moderate: float = 0.65
-    analyst_buy_weak: float = 0.40
-    quality_high: float = 0.60
-    quality_moderate: float = 0.35
-    quality_low: float = 0.10
-    employees_scaled: float = 50_000
-    employees_small: float = 2_000
-
-
-@dataclass(frozen=True)
-class LegacyTurnaroundThresholdsConfig:
-    maintenance_speculative: float = 1.0
-    maintenance_elevated: float = 0.40
-    maintenance_above_standard: float = 0.27
-    day_trade_elevated: float = 0.25
-    market_cap_mid: float = 2_000_000_000
-    market_cap_large: float = 10_000_000_000
-    market_cap_mega: float = 100_000_000_000
-    analyst_buy_weak: float = 0.35
-    analyst_buy_moderate: float = 0.55
-    analyst_buy_strong: float = 0.80
-    momentum_strong: float = 0.30
-
-
-@dataclass(frozen=True)
-class SpeculativeMomentumThresholdsConfig:
-    momentum_very_strong: float = 0.60
-    momentum_strong: float = 0.35
-    quality_very_low: float = 0.10
-    quality_low: float = 0.25
-    quality_too_high: float = 0.60
-    maintenance_high: float = 1.0
-    maintenance_elevated: float = 0.40
-    day_trade_high: float = 0.40
-    market_cap_small: float = 500_000_000
-    market_cap_mega: float = 100_000_000_000
-    income_minimal: float = 0.05
-
-
-@dataclass(frozen=True)
-class ValueRecoveryThresholdsConfig:
-    value_undervalued: float = 0.60
-    value_moderate: float = 0.30
-    momentum_improving_max: float = 0.40
-    momentum_falling_min: float = -0.20
-    quality_min: float = 0.15
-    quality_max: float = 0.55
-    maintenance_distress: float = 1.0
-
-
-@dataclass(frozen=True)
-class ArchetypeClassifierConfig:
-    """Config-driven thresholds for each archetype scorer + the defensive_income gate.
-    `enabled: false` (default) keeps the v1 hardcoded-threshold scorers' behavior."""
-
-    enabled: bool = False
-    confidence_buckets: ConfidenceBucketsConfig = field(default_factory=ConfidenceBucketsConfig)
-    defensive_income: DefensiveIncomeGateConfig = field(default_factory=DefensiveIncomeGateConfig)
-    quality_compounder: QualityCompounderThresholdsConfig = field(
-        default_factory=QualityCompounderThresholdsConfig
-    )
-    legacy_turnaround: LegacyTurnaroundThresholdsConfig = field(
-        default_factory=LegacyTurnaroundThresholdsConfig
-    )
-    speculative_momentum: SpeculativeMomentumThresholdsConfig = field(
-        default_factory=SpeculativeMomentumThresholdsConfig
-    )
-    value_recovery: ValueRecoveryThresholdsConfig = field(
-        default_factory=ValueRecoveryThresholdsConfig
     )

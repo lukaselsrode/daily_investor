@@ -1,15 +1,12 @@
 """
-backtesting/results.py — BacktestResult and ValidationResult.
-
-BacktestResult: rich report wrapping backtest.BacktestReport for the new layer.
-ValidationResult: output of WalkForwardValidator.split_and_validate().
+backtesting/results.py — BacktestResult: rich report wrapping BacktestReport.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .types import BacktestReport, SimResult
+from .types import BacktestReport
 
 
 @dataclass
@@ -35,10 +32,6 @@ class BacktestResult:
     @property
     def max_drawdown(self) -> float:
         return self.report.train_result.max_drawdown
-
-    @property
-    def passes_basic_validation(self) -> bool:
-        return self.sharpe >= 0.25 and self.max_drawdown >= -0.20
 
     @property
     def universe_size(self) -> int:
@@ -70,29 +63,3 @@ class BacktestResult:
             f"sharpe={d['sharpe']} calmar={d['calmar']} dd={d['max_drawdown']} "
             f"trades={d['trades']}"
         )
-
-
-@dataclass
-class ValidationResult:
-    """Output of WalkForwardValidator.split_and_validate()."""
-
-    passed: bool
-    reasons: list[str]
-    report: BacktestReport
-    train_slice: slice
-    val_slice: slice | None
-
-    @property
-    def val_result(self) -> SimResult | None:
-        return self.report.validation_result
-
-    @property
-    def val_excess_return(self) -> float:
-        if self.report.validation_result is None:
-            return 0.0
-        return self.report.validation_result.total_return - self.report.validation_benchmark_return
-
-    def summary(self) -> str:
-        if self.passed:
-            return f"PASSED (val excess={self.val_excess_return:+.2%})"
-        return f"FAILED: {'; '.join(self.reasons)}"

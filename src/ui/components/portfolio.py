@@ -36,16 +36,6 @@ _FLOAT_COLS = [
     "pe_ratio",
 ]
 
-_STATE_COLOR: dict[str, str] = {
-    "BUY": "#2ecc71",
-    "HOLD": "#3498db",
-    "WATCH": "#f39c12",
-    "REVIEW": "#9b59b6",
-    "TRIM": "#e67e22",
-    "HARVEST": "#1abc9c",
-    "EXIT": "#e74c3c",
-}
-
 _STATE_ICON: dict[str, str] = {
     "BUY": "🟢",
     "HOLD": "🔵",
@@ -55,6 +45,13 @@ _STATE_ICON: dict[str, str] = {
     "HARVEST": "💰",
     "EXIT": "🔴",
 }
+
+# Columns _enrich_holdings adds, in output order.
+_ENRICHED_COLS = (
+    "archetype arch_confidence arch_drivers arch_policy state state_reason rationale "
+    "top_positive top_negative risk_flags next_action score_at_buy score_delta rank_pct_now "
+    "rank_pct_at_buy holding_days etf_role thesis_intact exit_analysis decision_output"
+).split()
 
 
 # ---------------------------------------------------------------------------
@@ -113,12 +110,6 @@ def _load_peak_prices() -> dict[str, float]:
         return {}
 
 
-def _load_journal() -> pd.DataFrame:
-    from portfolio.position_journal import load_journal
-
-    return load_journal()
-
-
 # ---------------------------------------------------------------------------
 # Universe rank computation
 # ---------------------------------------------------------------------------
@@ -157,8 +148,6 @@ def _enrich_holdings(
     Merge holdings with agg_data, buy_context, and position rationale.
     Returns enriched DataFrame with state, rationale, factor scores, etc.
     """
-    import datetime as _dt
-
     from portfolio.position_rationale import build_position_rationale, etf_role
     from portfolio.progress_tracker import load_last_progress, stall_days_for
 
@@ -166,7 +155,7 @@ def _enrich_holdings(
     # here so the rationale view reflects the same cull logic; empty when the
     # feature is off / never run.
     _last_progress = load_last_progress()
-    _today_oc = _dt.date.today()
+    _today_oc = datetime.date.today()
 
     df = holdings.copy()
     df["sleeve"] = df["symbol"].apply(lambda s: "ETF/core" if s in etfs else "active")
@@ -212,9 +201,8 @@ def _enrich_holdings(
 
     # Archetype classification per active position
     from portfolio.position_archetypes import classify_archetype
-    from ui.utils import load_config_raw as _lcr
 
-    _arch_cfg = _lcr().get("archetype_management", {})
+    _arch_cfg = load_config_raw().get("archetype_management", {})
 
     # Pre-load market structure signals (maintenance_ratio, etc.) for active positions
     _mkt_structure: dict[str, dict] = {}
@@ -227,11 +215,6 @@ def _enrich_holdings(
     except Exception:
         pass
 
-    archetype_col = []
-    arch_confidence_col = []
-    arch_drivers_col = []
-    arch_policy_col = []
-
     # Resolve the regime ONCE per render — factor attribution must use the same
     # effective (regime-tilted) weights the composite used, and detection may
     # hit the network.
@@ -239,23 +222,12 @@ def _enrich_holdings(
 
     _regime = detect_regime_for_attribution()
 
-    # Build rationale for each row
-    state_col = []
-    state_reason_col = []
-    rationale_col = []
-    top_pos_col = []
-    top_neg_col = []
-    risk_flags_col = []
-    next_action_col = []
-    score_at_buy_col = []
-    score_delta_col = []
-    rank_pct_now_col = []
-    rank_pct_buy_col = []
-    holding_days_col = []
-    etf_role_col = []
-    thesis_intact_col = []
-    exit_analysis_col = []
-    decision_output_col = []
+    # Build rationale for each row — one list per new column, appended row by row
+    new_cols: dict[str, list] = {c: [] for c in _ENRICHED_COLS}
+
+    def _add(**vals) -> None:
+        for k, v in vals.items():
+            new_cols[k].append(v)
 
     for _, row in df.iterrows():
         sym = str(row.get("symbol", ""))
@@ -266,26 +238,28 @@ def _enrich_holdings(
         rank = ranks.get(sym)
 
         if sleeve == "ETF/core":
-            etf_role_col.append(etf_role(sym))
-            state_col.append("HOLD")
-            state_reason_col.append("ETF core position")
-            rationale_col.append(etf_role(sym))
-            top_pos_col.append("—")
-            top_neg_col.append("—")
-            risk_flags_col.append([])
-            next_action_col.append("Hold")
-            score_at_buy_col.append(None)
-            score_delta_col.append(None)
-            rank_pct_now_col.append(None)
-            rank_pct_buy_col.append(None)
-            holding_days_col.append(_holding_days(sym))
-            thesis_intact_col.append(True)
-            exit_analysis_col.append(None)
-            decision_output_col.append(None)
-            archetype_col.append("etf_core")
-            arch_confidence_col.append(None)
-            arch_drivers_col.append([])
-            arch_policy_col.append(None)
+            _add(
+                archetype="etf_core",
+                arch_confidence=None,
+                arch_drivers=[],
+                arch_policy=None,
+                state="HOLD",
+                state_reason="ETF core position",
+                rationale=etf_role(sym),
+                top_positive="—",
+                top_negative="—",
+                risk_flags=[],
+                next_action="Hold",
+                score_at_buy=None,
+                score_delta=None,
+                rank_pct_now=None,
+                rank_pct_at_buy=None,
+                holding_days=_holding_days(sym),
+                etf_role=etf_role(sym),
+                thesis_intact=True,
+                exit_analysis=None,
+                decision_output=None,
+            )
         else:
             metrics = None
             if agg is not None and "symbol" in agg.columns:
@@ -335,53 +309,40 @@ def _enrich_holdings(
                     if _mv is not None:
                         _arch_signals[_mk] = _mv
                 _arch_res = classify_archetype(_arch_signals, _arch_cfg)
-                archetype_col.append(_arch_res.archetype)
-                arch_confidence_col.append(_arch_res.confidence)
-                arch_drivers_col.append(_arch_res.drivers)
-                arch_policy_col.append(_arch_res.policy)
+                _arch = (
+                    _arch_res.archetype,
+                    _arch_res.confidence,
+                    _arch_res.drivers,
+                    _arch_res.policy,
+                )
             except Exception:
-                archetype_col.append("core_default")
-                arch_confidence_col.append(None)
-                arch_drivers_col.append([])
-                arch_policy_col.append(None)
+                _arch = ("core_default", None, [], None)
 
-            etf_role_col.append("")
-            state_col.append(pr.state)
-            state_reason_col.append(pr.state_reason)
-            rationale_col.append(pr.rationale)
-            top_pos_col.append(pr.top_positive_factor)
-            top_neg_col.append(pr.top_negative_factor)
-            risk_flags_col.append(pr.risk_flags)
-            next_action_col.append(pr.next_action)
-            score_at_buy_col.append(pr.score_at_buy)
-            score_delta_col.append(pr.score_delta)
-            rank_pct_now_col.append(pr.rank_pct_now)
-            rank_pct_buy_col.append(pr.rank_pct_at_buy)
-            holding_days_col.append(_holding_days(sym))
-            thesis_intact_col.append(pr.thesis_intact)
-            exit_analysis_col.append(pr.exit_analysis)
-            decision_output_col.append(pr.decision_output)
+            _add(
+                archetype=_arch[0],
+                arch_confidence=_arch[1],
+                arch_drivers=_arch[2],
+                arch_policy=_arch[3],
+                state=pr.state,
+                state_reason=pr.state_reason,
+                rationale=pr.rationale,
+                top_positive=pr.top_positive_factor,
+                top_negative=pr.top_negative_factor,
+                risk_flags=pr.risk_flags,
+                next_action=pr.next_action,
+                score_at_buy=pr.score_at_buy,
+                score_delta=pr.score_delta,
+                rank_pct_now=pr.rank_pct_now,
+                rank_pct_at_buy=pr.rank_pct_at_buy,
+                holding_days=_holding_days(sym),
+                etf_role="",
+                thesis_intact=pr.thesis_intact,
+                exit_analysis=pr.exit_analysis,
+                decision_output=pr.decision_output,
+            )
 
-    df["archetype"] = archetype_col
-    df["arch_confidence"] = arch_confidence_col
-    df["arch_drivers"] = arch_drivers_col
-    df["arch_policy"] = arch_policy_col
-    df["state"] = state_col
-    df["state_reason"] = state_reason_col
-    df["rationale"] = rationale_col
-    df["top_positive"] = top_pos_col
-    df["top_negative"] = top_neg_col
-    df["risk_flags"] = risk_flags_col
-    df["next_action"] = next_action_col
-    df["score_at_buy"] = score_at_buy_col
-    df["score_delta"] = score_delta_col
-    df["rank_pct_now"] = rank_pct_now_col
-    df["rank_pct_at_buy"] = rank_pct_buy_col
-    df["holding_days"] = holding_days_col
-    df["etf_role"] = etf_role_col
-    df["thesis_intact"] = thesis_intact_col
-    df["exit_analysis"] = exit_analysis_col
-    df["decision_output"] = decision_output_col
+    for col, vals in new_cols.items():
+        df[col] = vals
 
     return df
 
@@ -391,7 +352,7 @@ def _enrich_holdings(
 # ---------------------------------------------------------------------------
 
 
-def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
+def _tab_overview(df: pd.DataFrame) -> None:
     active = df[df["sleeve"] == "active"]
     etf_df = df[df["sleeve"] == "ETF/core"]
 
@@ -449,11 +410,9 @@ def _tab_overview(df: pd.DataFrame, etfs: list[str]) -> None:
 
     # ── Status counts ────────────────────────────────────────────────────────
     st.markdown("**Active position status**")
-    all_states = ["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"]
-    all_icons = ["🟢", "🔵", "🟡", "🟣", "🔶", "💰", "🔴"]
     active_states = [
         (s, ic)
-        for s, ic in zip(all_states, all_icons)
+        for s, ic in _STATE_ICON.items()
         if state_counts.get(s, 0) > 0 or s in ("HOLD", "EXIT")
     ]
     sc = st.columns(len(active_states))
@@ -541,8 +500,8 @@ def _tab_holdings_intel(df: pd.DataFrame) -> None:
     with fc2:
         state_filter = st.multiselect(
             "Status",
-            ["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"],
-            default=["BUY", "HOLD", "WATCH", "REVIEW", "TRIM", "HARVEST", "EXIT"],
+            list(_STATE_ICON),
+            default=list(_STATE_ICON),
             key="pi_state",
         )
     with fc3:
@@ -822,18 +781,17 @@ def _render_exit_analysis(ea, key_prefix: str = "") -> None:
     if non_zero:
         labels = list(non_zero.keys())
         values = list(non_zero.values())
-        bar_colors = []
-        for k, v in zip(ordered_weights, ordered_weights.values()):
-            if k in ("stop_loss", "trailing_stop"):
-                bar_colors.append("#e74c3c")
-            elif k in ("take_profit", "harvest"):
-                bar_colors.append("#2ecc71")
-            elif k in ("momentum_deterioration", "score_decay", "rank_deterioration"):
-                bar_colors.append("#f39c12")
-            else:
-                bar_colors.append("#3498db")
+        _driver_color = {
+            "stop_loss": "#e74c3c",
+            "trailing_stop": "#e74c3c",
+            "take_profit": "#2ecc71",
+            "harvest": "#2ecc71",
+            "momentum_deterioration": "#f39c12",
+            "score_decay": "#f39c12",
+            "rank_deterioration": "#f39c12",
+        }
         bar_colors = [
-            bar_colors[i] for i, (k, v) in enumerate(ordered_weights.items()) if v > 0.005
+            _driver_color.get(k, "#3498db") for k, v in ordered_weights.items() if v > 0.005
         ]
 
         fig = go.Figure(
@@ -900,6 +858,7 @@ def _factor_decomp_chart(contribs: dict[str, float], key_prefix: str = "") -> No
 
 
 def _tab_active_sleeve(df: pd.DataFrame) -> None:
+    from portfolio.position_journal import load_journal
     from portfolio.position_rationale import (
         detect_regime_for_attribution,
         factor_contributions,
@@ -1081,7 +1040,7 @@ def _tab_active_sleeve(df: pd.DataFrame) -> None:
             _position_score_chart(history, key_prefix=sym)
 
             # Journal entries for this symbol
-            journal = _load_journal()
+            journal = load_journal()
             if not journal.empty and "symbol" in journal.columns:
                 sym_journal = journal[journal["symbol"] == sym].tail(5)
                 if not sym_journal.empty:
@@ -1277,8 +1236,6 @@ def _tab_attribution(df: pd.DataFrame, agg: pd.DataFrame | None) -> None:
 
 
 def _tab_journal(df: pd.DataFrame) -> None:
-    import datetime
-
     from portfolio.position_journal import load_journal, log_portfolio_review
 
     journal = load_journal()
@@ -1356,7 +1313,7 @@ def _dividend_section() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _live_section(etfs: list[str]) -> None:
+def _live_section() -> None:
     st.divider()
     st.subheader("Live broker data")
     live = st.session_state.get("live_enabled", False)
@@ -1406,7 +1363,7 @@ def render() -> None:
             no_data_msg("holdings")
             + "  \nHoldings are saved automatically when the bot runs (`daily-investor run`)."
         )
-        _live_section(etfs)
+        _live_section()
         return
 
     agg = _load_agg()
@@ -1429,7 +1386,7 @@ def render() -> None:
     )
 
     with tabs[0]:
-        _tab_overview(df, etfs)
+        _tab_overview(df)
         _dividend_section()
 
     with tabs[1]:
@@ -1452,4 +1409,4 @@ def render() -> None:
 
         render_portfolio_lens()
 
-    _live_section(etfs)
+    _live_section()

@@ -165,7 +165,7 @@ snapshot-backfill:           ## Backfill parquet snapshots from existing agg_dat
 
 .PHONY: ic
 ic:                          ## Print IC summary across default horizons  (needs ≥ 2 snapshots)
-	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from strategy.research import FactorResearchEngine; engine = FactorResearchEngine(); ic = engine.compute_multi_horizon_ic(); summ = engine.compute_ic_summary(ic); print(summ.sort_values(['factor','horizon_days']).to_string(index=False) if not summ.empty else 'Not enough snapshots — need ≥ 2')"
+	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from research.ic_engine import FactorResearchEngine; engine = FactorResearchEngine(); ic = engine.compute_multi_horizon_ic(); summ = engine.compute_ic_summary(ic); print(summ.sort_values(['factor','horizon_days']).to_string(index=False) if not summ.empty else 'Not enough snapshots — need ≥ 2')"
 
 # ── Development ───────────────────────────────────────────────────────────────
 ##@ Development

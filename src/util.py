@@ -2,10 +2,10 @@
 util.py — Configuration constants and backward-compat re-exports.
 
 Canonical implementations now live in:
-  - core/paths.py     — ROOT_DIR, CFG_DIRECTORY, DATA_DIRECTORY, CONFIG_FILE, RATIOS_FILE
-  - core/utils.py     — safe_float, run_async
+  - core/paths.py     — DATA_DIRECTORY, CONFIG_FILE
+  - core/utils.py     — safe_float
   - data/cache.py     — store_data_as_csv, read_data_as_pd
-  - data/valuation.py — get_investment_ratios, update_industry_valuations
+  - data/valuation.py — update_industry_valuations
 
 This file re-exports all of the above for backward compat while keeping the
 YAML-driven config constants as the canonical single source of truth.
@@ -17,16 +17,10 @@ from dataclasses import asdict
 import yaml
 
 from config.schema import SocialNewsConfig
-from core.paths import (
-    CFG_DIRECTORY,
-    CONFIG_FILE,
-    DATA_DIRECTORY,
-    RATIOS_FILE,
-    ROOT_DIR,
-)
-from core.utils import run_async, safe_float
+from core.paths import CONFIG_FILE, DATA_DIRECTORY
+from core.utils import safe_float
 from data.cache import read_data_as_pd, store_data_as_csv
-from data.valuation import get_investment_ratios, update_industry_valuations
+from data.valuation import update_industry_valuations
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +42,6 @@ _app = _load_config()
 
 IGNORE_NEGATIVE_PE: bool = _app.get("ignore_negative_pe", False)
 IGNORE_NEGATIVE_PB: bool = _app.get("ignore_negative_pb", False)
-DIVIDEND_THRESHOLD: float = float(_app.get("dividend_threshold", 0.03))
 METRIC_THRESHOLD: float = float(_app.get("metric_threshold", 0.8))
 WEEKLY_INVESTMENT: float = float(_app.get("weekly_investment", 400))
 INDEX_PCT: float = float(_app.get("index_pct", 0.85))
@@ -167,8 +160,6 @@ RISK_LIMITS: dict = {
 }
 
 # ---------------------------------------------------------------------------
-# Harvest parameters
-# ---------------------------------------------------------------------------
 # Candidate rotation
 # ---------------------------------------------------------------------------
 
@@ -189,7 +180,7 @@ CANDIDATE_ROTATION_PARAMS: dict = {
 # ---------------------------------------------------------------------------
 # Unified scoring engine parameters (consolidated from old `scoring`, `momentum`,
 # `momentum_v2`, `value_v2`, `scoring_v3` blocks). Hard-cutover: legacy top-level
-# keys are rejected with a clear error pointing at the migrate-scoring CLI.
+# keys are rejected with a clear error.
 # ---------------------------------------------------------------------------
 
 
@@ -221,8 +212,8 @@ def _check_legacy_scoring_shape(app: dict) -> None:
         raise ConfigError(
             "Config uses the pre-consolidation scoring shape. Found legacy keys: "
             f"{', '.join(sorted(set(legacy_present)))}. "
-            "Run: `daily-investor config migrate-scoring --in-place` to convert to the unified "
-            "`scoring:` block."
+            "Rename them to the unified `scoring.*` layout (the old migrator is in git history: "
+            "`src/cli/migrate_scoring.py`)."
         )
 
 
@@ -269,7 +260,6 @@ def _factor(name: str, defaults: dict) -> dict:
         ),
         "safety_aware": bool(raw.get("safety_aware", defaults.get("safety_aware", True))),
         # anchor_blend: weight on the cross-sectional anchor (vs pure peer-relative).
-        # The legacy `v2_blend` key is migrated to `anchor_blend` by `migrate-scoring`.
         "anchor_blend": float(raw.get("anchor_blend", defaults.get("anchor_blend", 0.0))),
         # benchmark_blend (value, peer-2): weight on the cfg/ratios.yaml
         # sector-benchmark anchor (rank of pe_comp/pb_comp). 0.0 = off.
@@ -435,6 +425,8 @@ EARNINGS_PARAMS: dict = {
     "negative_surprise_penalty": float(_ea.get("negative_surprise_penalty", 0.05)),
 }
 
+# ---------------------------------------------------------------------------
+# Harvest parameters
 # ---------------------------------------------------------------------------
 
 _hv = _app.get("harvest", {})
@@ -633,10 +625,6 @@ SELL_RULES: dict = {
     "min_days_held_before_value_exit": int(_sr.get("min_days_held_before_value_exit", 7)),
     "minimum_days_before_take_profit": int(_sr.get("minimum_days_before_take_profit", 0)),
 }
-
-# ---------------------------------------------------------------------------
-# Bear market regime
-# ---------------------------------------------------------------------------
 
 MAX_ITERATIONS: int = int(_app.get("max_iterations", 10))
 
@@ -1072,10 +1060,6 @@ METRIC_KEYS: list[str] = [
 AGG_DATA_COLUMNS: list[str] = ["symbol"] + METRIC_KEYS
 
 # ---------------------------------------------------------------------------
-# Exit-decision / TRIM parameters
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
 # Rebalance / contribution-routing parameters
 # ---------------------------------------------------------------------------
 
@@ -1092,7 +1076,6 @@ REBALANCE_PARAMS: dict = {
 
 _ed = _app.get("exit_decision", {})
 _mt = float(_app.get("metric_threshold", 0.75))
-_sw = float(_app.get("sell_rules", {}).get("sell_weak_value_below", 0.45))
 
 
 def _resolve_trim_score_below(ed: dict, metric_threshold: float) -> float:

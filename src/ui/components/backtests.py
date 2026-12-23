@@ -17,34 +17,10 @@ from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, load_config_raw
 # ---------------------------------------------------------------------------
 
 
-def _run_backtest(
-    n_days: int,
-    mode: str,
-    save_artifacts: bool = False,
-    cluster_tracking: bool = False,
-    scope: str = "overall_strategy",
-    regime_scope: str = "all",
-):
-    from ui.services.backtest_service import run_single_backtest
-
-    return run_single_backtest(
-        n_days=n_days,
-        mode=mode,
-        save_artifacts=save_artifacts,
-        cluster_tracking=cluster_tracking,
-        scope=scope,
-        regime_scope=regime_scope,
-    )
-
-
 def _equity_chart(train_result, val_result=None, equity_override=None, bench_override=None):
     """Render Plotly equity-vs-benchmark chart + drawdown panel."""
-    try:
-        import plotly.graph_objects as go
-        from plotly.subplots import make_subplots
-    except ImportError:
-        st.warning("plotly not installed — install with `pip install plotly`.")
-        return
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
 
     is_active_view = equity_override is not None
     eq = equity_override if is_active_view else train_result.equity_curve
@@ -443,9 +419,11 @@ def render() -> None:
     if st.button("▶ Run backtest", type="primary", key="bt_run"):
         with st.spinner(f"Running {n_days}-day backtest…"):
             try:
-                result = _run_backtest(
-                    n_days,
-                    mode,
+                from ui.services.backtest_service import run_single_backtest
+
+                result = run_single_backtest(
+                    n_days=n_days,
+                    mode=mode,
                     save_artifacts=save_artifacts,
                     cluster_tracking=cluster_tracking,
                     scope=scope,

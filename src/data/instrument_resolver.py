@@ -72,10 +72,10 @@ def _normalize_id(instrument_ref: str) -> str:
     return ref
 
 
-def resolve_symbols(instrument_refs: list[str], auto_fetch: bool = True) -> dict[str, str]:
+def resolve_symbols(instrument_refs: list[str]) -> dict[str, str]:
     """Resolve a list of instrument IDs / URLs to {instrument_id: symbol}.
 
-    Unknown IDs are fetched from Robinhood (when auto_fetch and logged in) and
+    Unknown IDs are fetched from Robinhood (when logged in) and
     persisted. IDs that resolve to nothing are cached as None so we don't refetch.
     Returns only the entries that resolved to a non-empty symbol.
     """
@@ -83,7 +83,7 @@ def resolve_symbols(instrument_refs: list[str], auto_fetch: bool = True) -> dict
     ids = [_normalize_id(r) for r in instrument_refs if r]
     unknown = [i for i in ids if i not in _MEMO]
 
-    if unknown and auto_fetch:
+    if unknown:
         try:
             import robin_stocks.robinhood as rb
 

@@ -259,8 +259,6 @@ def _maybe_fill_outcomes() -> None:
         return
 
     try:
-        import datetime
-
         import yfinance as yf
 
         from portfolio.outcome_tracker import (
@@ -384,82 +382,6 @@ def run_daily_strat() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tuner CLI
-# ---------------------------------------------------------------------------
-
-
-def _run_tuner_cli(n_days: int, objective: str) -> None:
-    from tuning.reports import print_config_diff
-    from tuning.tuner import run_tuner
-
-    try:
-        best_params, best_result = run_tuner(
-            n_days=n_days,
-            objective=objective,
-            starting_capital=10_000.0,
-        )
-        print_config_diff(best_params, best_result)
-    except RuntimeError as e:
-        logger.error(str(e))
-        sys.exit(1)
-
-
-def _run_stability_scan_cli(
-    windows: "list[int] | None" = None,
-    mode: "str | None" = None,
-    output_dir: "str | None" = None,
-) -> None:
-    """CLI entry point for --stability-scan. RESEARCH / DIAGNOSTIC ONLY — never writes config.yaml."""
-    from tuning.stability import run_stability_scan
-
-    try:
-        run_stability_scan(windows=windows, mode=mode, output_dir=output_dir)
-    except RuntimeError as e:
-        logger.error(str(e))
-        sys.exit(1)
-
-
-def _run_auto_tune_cli(
-    n_days: int,
-    mode: "str | None" = None,
-    apply: bool = False,
-    force_apply: bool = False,
-    llm_review: bool = False,
-) -> None:
-    from tuning.reports import _diff_table
-    from tuning.tuner import run_auto_tune
-
-    try:
-        avg_params, sharpe_result, calmar_result, avg_result, sharpe_params, calmar_params = (
-            run_auto_tune(
-                n_days=n_days,
-                starting_capital=10_000.0,
-                mode=mode,
-                apply=apply,
-                force_apply=force_apply,
-                llm_review=llm_review,
-            )
-        )
-        _diff_table(
-            avg_params,
-            label=f"mean of Sharpe + Calmar over {n_days}d",
-            sharpe_ref=sharpe_result,
-            calmar_ref=calmar_result,
-            sharpe_params=sharpe_params,
-            calmar_params=calmar_params,
-        )
-        print(
-            f"\nAveraged result:  ret={avg_result.total_return:+.1%}  "
-            f"sharpe={avg_result.sharpe:+.3f}  "
-            f"calmar={avg_result.calmar:+.3f}  "
-            f"trades={avg_result.trades_made}"
-        )
-    except RuntimeError as e:
-        logger.error(str(e))
-        sys.exit(1)
-
-
-# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -492,51 +414,11 @@ USAGE
 
 DATA OPTIONS
   --skip-data          Reuse existing agg_data.csv instead of fetching fresh fundamentals.
-                       Useful for repeated tuning runs without re-downloading data.
   --skip-fetch-news    Refresh all other data but reuse the latest cached news scrape
                        (skips the slowest stage, any age). NEWS_FORCE_REFETCH=1 overrides
                        the default 8h reuse.
 
-BACKTEST / TUNING OPTIONS
-  --tune DAYS          Single-objective back-simulation over DAYS trading days.
-                       Prints a suggested config diff — does NOT write config.yaml.
-                       Requires --objective (default: sharpe).
-                       Example: python main.py --tune 120 --objective calmar
-
-  --auto-tune [DAYS]   Dual-objective run (Sharpe + Calmar averaged), with a 70/30
-                       train/validation split and out-of-sample validation gates.
-                       Writes config.yaml only if --apply or --force-apply is passed
-                       AND validation gates pass.
-                       Default: 90 trading days.
-                       Example: python main.py --auto-tune 180 --apply
-
-  --objective METRIC   Optimization target for --tune: sharpe (default) or calmar.
-
-  --mode MODE          Backtest universe selection. Controls lookahead-bias level.
-                       All modes span the FULL liquid universe (max_symbols=0) — breadth is the edge:
-                         liquid_universe_full   — full liquid universe, deterministic   [MEDIUM bias, default]
-                         current_universe_stress_test  — full universe ranked by current score [HIGH bias, not predictive]
-                         walk_forward_price_only_test  — full universe, volume filter only      [LOW bias]
-
-  --stability-scan     Run the optimizer across all configured windows and objectives, then
-                       generate stability heatmaps, CSV summaries, and a human-readable
-                       robustness report. RESEARCH/DIAGNOSTIC ONLY — never writes config.yaml.
-                       Output: reports/stability/ (configurable via stability.output_dir in config)
-                       Optional: --mode MODE, --output-dir PATH
-                       Requires matplotlib for heatmaps: pip install matplotlib
-                       Relevant config keys: stability.windows, stability.objectives,
-                         stability.unstable_cv_threshold, stability.unstable_spread_threshold
-
-CONFIG WRITE OPTIONS (auto-tune only)
-  --apply              Write config.yaml if out-of-sample validation gates pass.
-  --force-apply        Write config.yaml unconditionally (bypasses validation — use with care).
-  --llm-review         After optimization, send all three candidates (sharpe-opt, calmar-opt,
-                       averaged) to Claude for a second-opinion review. The model, whether its
-                       adjustments are applied, and the top-N reviewed are set in config.yaml:
-                         backtest.llm_review_model   (default: claude-sonnet-4-6)
-                         backtest.llm_review_apply   (default: false — review is advisory only)
-                         backtest.llm_review_enabled (default: false — set true to always review)
-                       Requires ANTHROPIC_API_KEY env var.
+Backtests, tuning and stability scans: use the `daily-investor` CLI (cli/main.py).
 
 LIVE TRADING OPTIONS
   --op-mode MODE       Override auto_approve and use_sentiment_analysis for this run only.
@@ -549,64 +431,7 @@ LIVE TRADING OPTIONS
 OTHER
   -h, --help           Show this message and exit.
 
-VALIDATION GATES (auto-tune)
-  Tuned params are only written if the validation window (held-out 30%) satisfies:
-    • excess return  ≥ min_validation_excess_return   (cfg: backtest.min_validation_excess_return)
-    • max drawdown   ≥ max_validation_drawdown         (cfg: backtest.max_validation_drawdown)
-    • Sharpe ratio   ≥ min_validation_sharpe           (cfg: backtest.min_validation_sharpe)
 """)
-        return
-
-    if "--auto-tune" in args:
-        idx = args.index("--auto-tune")
-        n_days = 90
-        if idx + 1 < len(args) and args[idx + 1].isdigit():
-            n_days = int(args[idx + 1])
-        mode = None
-        if "--mode" in args:
-            mi = args.index("--mode")
-            if mi + 1 < len(args):
-                mode = args[mi + 1]
-        apply = "--apply" in args
-        force_apply = "--force-apply" in args
-        llm_review = "--llm-review" in args
-        _run_auto_tune_cli(
-            n_days, mode=mode, apply=apply, force_apply=force_apply, llm_review=llm_review
-        )
-        return
-
-    if "--tune" in args:
-        idx = args.index("--tune")
-        try:
-            n_days = int(args[idx + 1])
-        except (IndexError, ValueError):
-            print("--tune requires an integer argument, e.g. --tune 90")
-            sys.exit(1)
-        objective = "sharpe"
-        if "--objective" in args:
-            oi = args.index("--objective")
-            try:
-                objective = args[oi + 1].lower()
-                if objective not in ("sharpe", "calmar"):
-                    raise ValueError
-            except (IndexError, ValueError):
-                print("--objective must be 'sharpe' or 'calmar'")
-                sys.exit(1)
-        _run_tuner_cli(n_days, objective)
-        return
-
-    if "--stability-scan" in args:
-        mode = None
-        if "--mode" in args:
-            mi = args.index("--mode")
-            if mi + 1 < len(args):
-                mode = args[mi + 1]
-        out_dir = None
-        if "--output-dir" in args:
-            oi = args.index("--output-dir")
-            if oi + 1 < len(args):
-                out_dir = args[oi + 1]
-        _run_stability_scan_cli(mode=mode, output_dir=out_dir)
         return
 
     if "--op-mode" in args:

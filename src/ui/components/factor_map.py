@@ -779,15 +779,6 @@ def _render_component_report(diags: dict) -> None:
 _MIN_EMBED_ROWS = 5
 
 
-# Stable archetype colours (mirrors ui/components/archetype_diagnostics.py).
-_ARCHETYPE_COLORS = {
-    "quality_compounder": "#4c8ef5",
-    "value_recovery": "#f5a623",
-    "defensive_income": "#7ed321",
-    "speculative_momentum": "#d0021b",
-    "legacy_turnaround": "#9b59b6",
-    "core_default": "#aaaaaa",
-}
 _GROUP_SHELL_COLORS = {"owned": "#3498db", "candidate": "#2ecc71", "universe": "#8895a7"}
 
 
@@ -1069,6 +1060,8 @@ def _render_3d_map(df: pd.DataFrame, metric_threshold: float, config: dict | Non
         with st.spinner("Classifying archetypes…"):
             df_scope = df_scope.copy()
             df_scope["archetype"] = _compute_archetypes(df_scope)
+        from ui.components.archetype_diagnostics import _ARCHETYPE_COLORS
+
         color_map = _ARCHETYPE_COLORS
 
     with st.spinner(f"Building {method.upper()} ({len(df_scope)} pts)…"):

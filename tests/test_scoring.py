@@ -1,8 +1,7 @@
 """
 tests/test_scoring.py — Unified scoring engine tests.
 
-Covers position_52w geometry, the warm-up momentum scorer (used by the simulator
-during the first ~63 days), sell-rule config invariants, and the new SCORING_PARAMS
+Covers position_52w geometry, sell-rule config invariants, and the SCORING_PARAMS
 nested shape.
 """
 
@@ -14,7 +13,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pytest
 
 from data.fundamentals import _position_52w
-from strategy.momentum import compute_warmup_momentum_score
 from util import RISK_LIMITS, SCORING_PARAMS, SELL_RULES
 
 
@@ -42,25 +40,6 @@ class TestPosition52w:
         assert _position_52w(None, 100.0, 200.0) is None
         assert _position_52w(100.0, None, 200.0) is None
         assert _position_52w(100.0, 100.0, None) is None
-
-
-class TestWarmupMomentumScore:
-
-    def test_none_position_returns_zero(self):
-        assert compute_warmup_momentum_score(None) == 0.0
-
-    def test_low_position_gets_negative_score(self):
-        assert compute_warmup_momentum_score(0.10) < 0
-
-    def test_high_position_gets_positive_score(self):
-        assert compute_warmup_momentum_score(0.85) > 0
-
-    def test_uses_config_constants(self):
-        mw = SCORING_PARAMS["momentum_warmup"]
-        bins = mw["position_bin_boundaries"]
-        scores = mw["position_bin_scores"]
-        score = compute_warmup_momentum_score(bins[0] - 0.01)
-        assert score == pytest.approx(scores[0])
 
 
 class TestSellRulesFromConfig:

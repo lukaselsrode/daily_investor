@@ -8,14 +8,11 @@ to cli.commands and the existing pipeline.
 
 from __future__ import annotations
 
-import subprocess
 import sys
-import threading
-import time
 
 import streamlit as st
 
-from ui.utils import _SRC_DIR, BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, ui_config
+from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, stream_subprocess, ui_config
 
 
 def _build_command(
@@ -28,7 +25,6 @@ def _build_command(
     apply: bool,
     force_apply: bool,
     llm_review: bool,
-    windows: list[int] | None,
 ) -> list[str]:
     base = [sys.executable, "-m", "cli"]
 
@@ -73,36 +69,6 @@ def _cmd_str(cmd: list[str]) -> str:
     if parts[:3] == [sys.executable, "-m", "cli"]:
         parts = ["daily-investor"] + parts[3:]
     return " ".join(parts)
-
-
-def _stream_subprocess(cmd: list[str], out_container) -> int:
-    """Run command, stream stdout+stderr to out_container. Returns exit code."""
-    lines: list[str] = []
-
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(_SRC_DIR),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-
-    def _reader():
-        for line in proc.stdout:
-            lines.append(line.rstrip())
-
-    t = threading.Thread(target=_reader, daemon=True)
-    t.start()
-
-    placeholder = out_container.empty()
-    while proc.poll() is None or t.is_alive():
-        placeholder.code("\n".join(lines[-80:]) or "(waiting…)", language="text")
-        time.sleep(0.4)
-
-    t.join()
-    placeholder.code("\n".join(lines) or "(no output)", language="text")
-    return proc.returncode
 
 
 def render() -> None:
@@ -160,15 +126,8 @@ def render() -> None:
         skip_data = False
 
     # ---- Backtest / tune settings -----------------------------------------
-    n_days, bt_mode, objective, apply_cfg, force_apply, llm_review, windows = (
-        90,
-        BACKTEST_MODES[0],
-        "sharpe",
-        False,
-        False,
-        False,
-        None,
-    )
+    n_days, bt_mode, objective = 90, BACKTEST_MODES[0], "sharpe"
+    apply_cfg = force_apply = llm_review = False
 
     if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
         st.subheader("C. Simulation settings")
@@ -218,7 +177,6 @@ def render() -> None:
         apply_cfg,
         force_apply,
         llm_review,
-        windows,
     )
     st.code(_cmd_str(cmd), language="bash")
 
@@ -241,7 +199,7 @@ def render() -> None:
             if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
                 st.markdown(f"- **Days:** {n_days}  |  **Mode:** {bt_mode}")
 
-    if run_type == "current_universe_stress_test" or bt_mode == "current_universe_stress_test":
+    if bt_mode == "current_universe_stress_test":
         st.warning(
             "⚠️ `current_universe_stress_test` uses current fundamental scores throughout history — this is a stress test with HIGH lookahead bias. Results are not predictive."
         )
@@ -262,7 +220,7 @@ def render() -> None:
             st.session_state["last_cmd"] = _cmd_str(cmd)
             out = st.empty()
             with st.spinner(f"Running: {_cmd_str(cmd)}"):
-                rc = _stream_subprocess(cmd, out)
+                rc = stream_subprocess(cmd, out)
             if rc == 0:
                 st.success("✅ Command completed successfully.")
             else:

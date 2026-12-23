@@ -24,8 +24,8 @@ from scipy.stats import spearmanr
 
 sys.path.insert(0, "src")
 
-from strategy.scoring.composite import SCORING_MODEL_VERSION  # noqa: E402
-from strategy.snapshots import list_snapshots  # noqa: E402
+from strategy.scoring.composite import SCORING_MODEL_VERSION
+from strategy.snapshots import list_snapshots
 
 FAILURES: list[str] = []
 

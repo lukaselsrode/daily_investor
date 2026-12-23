@@ -34,7 +34,6 @@ class PaperBroker(BrokerAdapter):
     ) -> None:
         self._cash = starting_cash
         self._holdings: dict[str, dict] = {}
-        self._orders: list[dict] = []
         self._price_lookup = price_lookup or (lambda sym: 0.0)
 
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
@@ -93,12 +92,6 @@ class PaperBroker(BrokerAdapter):
 
     def deposit(self, amount: float) -> None:
         self._cash += amount
-
-    def clear_orders_cache(self) -> None:
-        pass
-
-    def enrich_holdings_created_at(self, holdings: dict) -> None:
-        pass
 
     def add_funds(self, amount: float) -> None:
         self._cash += amount

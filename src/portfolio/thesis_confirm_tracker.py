@@ -27,8 +27,6 @@ def load_weak_streak() -> dict[str, int]:
     out: dict[str, int] = {}
     try:
         df = pd.read_csv(_WEAK_STREAK_CSV)
-    except FileNotFoundError:
-        return out
     except Exception:
         return out
     if "symbol" not in df.columns or "weak_streak" not in df.columns:

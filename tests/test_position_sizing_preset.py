@@ -6,7 +6,6 @@ Covers:
      exactly the 3 sizing slots and nothing else.
   2. Audit fix: active_factor_internals now also tunes return_5d (slot 15), matching
      its "all 6 momentum weights" description.
-  3. position_sizing_cfg_from_params extraction (ints rounded; empty for short vectors).
   4. _current_params() grew by 3 and seeds from live config.
   5. apply_config_params persists the sizing slots into the risk / candidate_selection
      config blocks (written to a temp file, never live config).
@@ -29,7 +28,6 @@ from tuning import constants, presets
 
 def test_active_position_sizing_no_longer_phase2():
     presets.validate_preset("active_position_sizing")  # must not raise
-    assert presets._PRESETS["active_position_sizing"]["phase2"] is False
 
 
 def test_active_position_sizing_active_indices():
@@ -55,18 +53,6 @@ def test_factor_internals_includes_return_5d():
     active = set(constants._get_active_indices(preset="active_factor_internals"))
     r5d = constants._CONFIG_PATH_TO_PARAM_IDX["scoring.momentum_inputs.weights.return_5d"]
     assert r5d in active  # slot 15 — previously omitted despite the description
-
-
-# ── 3. cfg extraction ────────────────────────────────────────────────────────
-
-def test_position_sizing_cfg_from_params():
-    cp = constants._current_params()
-    cfg = constants.position_sizing_cfg_from_params(cp)
-    assert set(cfg) == {"max_single_position_pct", "max_buys_per_rebalance", "max_candidates"}
-    assert isinstance(cfg["max_buys_per_rebalance"], int)
-    assert isinstance(cfg["max_candidates"], int)
-    assert constants.position_sizing_cfg_from_params(cp[:15]) == {}
-    assert constants.position_sizing_cfg_from_params(None) == {}
 
 
 # ── 4. _current_params length + seeding ──────────────────────────────────────

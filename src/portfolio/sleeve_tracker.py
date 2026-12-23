@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from portfolio.outcome_tracker import _data_dir
+
 if TYPE_CHECKING:
     from execution.base import BrokerAdapter
 
@@ -57,15 +59,6 @@ _SCHEMA: list[str] = [
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
-
-
-def _data_dir() -> Path:
-    try:
-        from core.paths import DATA_DIR
-
-        return DATA_DIR
-    except Exception:
-        return Path(__file__).parent.parent.parent / "data"
 
 
 def _events_path() -> Path:
@@ -197,17 +190,6 @@ def get_allocation_state(broker: BrokerAdapter) -> dict:
 # ---------------------------------------------------------------------------
 # Convenience wrappers — call these from manager.py / harvest.py
 # ---------------------------------------------------------------------------
-
-
-def log_contribution(amount: float, notes: str | None = None) -> None:
-    record_event(
-        "weekly_contribution",
-        amount,
-        destination="mixed",
-        etf_pct_routed=None,
-        active_pct_routed=None,
-        notes=notes,
-    )
 
 
 def log_exit_proceeds(

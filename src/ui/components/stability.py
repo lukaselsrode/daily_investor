@@ -12,25 +12,23 @@ import streamlit as st
 from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, ROOT
 
 
-def _load_stability_csv(output_dir: str) -> pd.DataFrame | None:
+def _latest(output_dir: str, pattern: str) -> str | None:
     import glob
 
-    files = sorted(glob.glob(f"{output_dir}/stability_summary_*.csv"))
-    if not files:
-        return None
+    files = sorted(glob.glob(f"{output_dir}/{pattern}"))
+    return files[-1] if files else None
+
+
+def _load_stability_csv(output_dir: str) -> pd.DataFrame | None:
     try:
-        return pd.read_csv(files[-1])
+        return pd.read_csv(_latest(output_dir, "stability_summary_*.csv"))
     except Exception:
         return None
 
 
 def _load_robustness_txt(output_dir: str) -> str | None:
-    import glob
-
-    files = sorted(glob.glob(f"{output_dir}/robustness_report_*.txt"))
-    if not files:
-        return None
-    return Path(files[-1]).read_text(errors="replace")
+    path = _latest(output_dir, "robustness_report_*.txt")
+    return Path(path).read_text(errors="replace") if path else None
 
 
 def render() -> None:

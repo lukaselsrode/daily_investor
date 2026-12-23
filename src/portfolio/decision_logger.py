@@ -16,19 +16,12 @@ from __future__ import annotations
 
 import datetime
 import logging
-import math
 
 import pandas as pd
 
+from portfolio.exit_analysis import _safe_float as _sf
+
 logger = logging.getLogger(__name__)
-
-
-def _sf(v) -> float | None:
-    try:
-        f = float(v)
-        return None if math.isnan(f) else f
-    except (TypeError, ValueError):
-        return None
 
 
 def _get_dae_action(

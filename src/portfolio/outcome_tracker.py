@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from portfolio.exit_analysis import _safe_float as _sf
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -242,16 +244,6 @@ def _save_outcomes(df: pd.DataFrame) -> None:
         df.to_parquet(path, index=False, engine="pyarrow", compression="snappy")
     except Exception as exc:
         logger.warning("Could not write decision_outcomes.parquet: %s", exc)
-
-
-def _sf(v) -> float | None:
-    import math
-
-    try:
-        f = float(v)
-        return None if math.isnan(f) else f
-    except (TypeError, ValueError):
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -494,10 +486,6 @@ def _append_journal_row(row: dict) -> None:
     except Exception as exc:
         logger.debug("Journal append failed: %s", exc)
 
-
-# ---------------------------------------------------------------------------
-# Backward-compat alias (old signature)
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Fill future returns (backfill job)

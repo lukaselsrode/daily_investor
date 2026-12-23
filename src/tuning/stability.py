@@ -226,9 +226,6 @@ class StabilityAnalyzer:
       - Instability flags: STABLE / MODERATELY_STABLE / UNSTABLE
     """
 
-    def __init__(self, config=None) -> None:
-        self._cfg = config
-
     def scan(
         self,
         windows: list[int] | None = None,
@@ -245,6 +242,3 @@ class StabilityAnalyzer:
             stability_df=raw.get("stability_df"),
             output_paths=raw.get("output_paths", {}),
         )
-
-    def param_names(self) -> list[str]:
-        return list(PARAM_NAMES)

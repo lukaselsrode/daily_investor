@@ -41,23 +41,6 @@ STALE_DAYS = 7
 # no cache row at all are always fetched and do not count against the cap.
 MAX_STALE_REFRESH_PER_RUN = 1000
 
-_INSTRUMENT_FIELDS = [
-    "maintenance_ratio",
-    "day_trade_ratio",
-    "country",
-    "type",  # stored as instrument_type
-    "margin_initial_ratio",
-]
-
-_FUNDAMENTAL_FIELDS = [
-    "market_cap",
-    "description",
-    "num_employees",
-    "year_founded",
-    "pe_ratio",
-    "pb_ratio",
-]
-
 _SCHEMA_COLS = [
     "symbol",
     "fetched_date",

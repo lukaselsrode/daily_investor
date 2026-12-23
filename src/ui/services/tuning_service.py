@@ -38,10 +38,3 @@ def run_weight_tune(
         run_matrix=run_matrix,
         regime_scope=regime_scope,
     )
-
-
-def run_stability_scan(mode: str | None = None, output_dir: str | None = None):
-    """Run parameter stability scan across multiple time windows."""
-    from tuning.stability import StabilityAnalyzer
-
-    return StabilityAnalyzer().scan(mode=mode, output_dir=output_dir)

@@ -170,24 +170,19 @@ def render() -> None:
     except ImportError:
         has_scipy = False
 
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        fig = px.imshow(
-            corr_df,
-            text_auto=".2f",
-            color_continuous_scale="RdBu_r",
-            zmin=-1,
-            zmax=1,
-            title=f"Factor correlation matrix ({corr_method})",
-            aspect="equal",
-        )
-        fig.update_layout(height=400)
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.dataframe(
-            corr_df.style.background_gradient(cmap="RdBu", vmin=-1, vmax=1), width="stretch"
-        )
+    fig = px.imshow(
+        corr_df,
+        text_auto=".2f",
+        color_continuous_scale="RdBu_r",
+        zmin=-1,
+        zmax=1,
+        title=f"Factor correlation matrix ({corr_method})",
+        aspect="equal",
+    )
+    fig.update_layout(height=400)
+    st.plotly_chart(fig, width="stretch")
 
     # Highlight the most important pair
     off_diag = corr_df.where(np.triu(np.ones(corr_df.shape), k=1).astype(bool))
@@ -247,7 +242,7 @@ def render() -> None:
                 ],
             )
             st.plotly_chart(fig, width="stretch")
-        except ImportError:
+        except ImportError:  # trendline='ols' needs statsmodels (not a declared dependency)
             st.scatter_chart(scatter_df[[fa, fb]], x=fa, y=fb)
 
         r_val = corr_df.loc[fa, fb]
@@ -304,7 +299,7 @@ def render() -> None:
             format_func=lambda c: _FACTOR_LABELS.get(c, c),
         )
 
-    resid_series, r2_show, slope_show = _ols_residualize(df[resid_y], df[resid_x])
+    resid_series, r2_show, _ = _ols_residualize(df[resid_y], df[resid_x])
 
     if resid_series.dropna().empty:
         st.warning("Not enough data to residualize.")
@@ -346,23 +341,20 @@ def render() -> None:
         )
     )
 
-    try:
-        import plotly.express as px
+    import plotly.express as px
 
-        fig = px.bar(
-            vif_df.reset_index(),
-            x="factor",
-            y="VIF",
-            color="VIF",
-            color_continuous_scale=["green", "yellow", "red"],
-            range_color=[1, 5],
-            title="Variance Inflation Factor by factor",
-        )
-        fig.add_hline(y=2, line_dash="dot", annotation_text="VIF=2 (mild)", line_color="orange")
-        fig.add_hline(y=5, line_dash="dot", annotation_text="VIF=5 (high)", line_color="red")
-        st.plotly_chart(fig, width="stretch")
-    except ImportError:
-        st.bar_chart(vif_df["VIF"])
+    fig = px.bar(
+        vif_df.reset_index(),
+        x="factor",
+        y="VIF",
+        color="VIF",
+        color_continuous_scale=["green", "yellow", "red"],
+        range_color=[1, 5],
+        title="Variance Inflation Factor by factor",
+    )
+    fig.add_hline(y=2, line_dash="dot", annotation_text="VIF=2 (mild)", line_color="orange")
+    fig.add_hline(y=5, line_dash="dot", annotation_text="VIF=5 (high)", line_color="red")
+    st.plotly_chart(fig, width="stretch")
 
     st.dataframe(vif_df, width="stretch")
 

@@ -1012,14 +1012,10 @@ def merge_social_into_news(news_df, social_by_symbol: dict[str, list[dict]]):
     return pd.DataFrame([{"symbol": s, "news": json.dumps(a)} for s, a in rows.items()])
 
 
-def enrich_news_with_social(
-    news_df=None, allow_fetch: bool = True, params: dict | None = None, persist: bool = False
-):
+def enrich_news_with_social(news_df=None, allow_fetch: bool = True, params: dict | None = None):
     """Fetch social (reddit/x per config) → normalize → merge into the "news" substrate.
-    Returns the merged frame. persist=False by default (does NOT mutate the production news
-    cache unless explicitly asked). This is the seam PortfolioManager sentiment can use later;
-    run-auto is NOT changed."""
-    from data.cache import read_data_as_pd, store_data_as_csv
+    Returns the merged frame; never writes the production news cache (the caller persists)."""
+    from data.cache import read_data_as_pd
     from util import SOCIAL_NEWS_PARAMS
 
     p = params if params is not None else SOCIAL_NEWS_PARAMS
@@ -1074,7 +1070,4 @@ def enrich_news_with_social(
     # and near-duplicates so the sentiment LLM never reads Telegram/VIP/100X/crypto/legal blasts —
     # and preserve each surviving item's source/provenance.
     items = _quality_filter(items, lambda it: f"{it.get('title', '')} {it.get('summary', '')}")
-    merged = merge_social_into_news(news_df, social_items_by_symbol(items))
-    if persist:
-        store_data_as_csv("news", ["symbol", "news"], merged)
-    return merged
+    return merge_social_into_news(news_df, social_items_by_symbol(items))

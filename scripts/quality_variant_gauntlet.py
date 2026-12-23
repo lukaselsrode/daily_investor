@@ -26,8 +26,6 @@ from __future__ import annotations
 import sys
 import time
 
-import numpy as np
-
 sys.path.insert(0, "src")
 
 N_DAYS = int(sys.argv[1]) if len(sys.argv) > 1 else 730

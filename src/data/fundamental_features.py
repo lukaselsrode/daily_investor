@@ -23,7 +23,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .fmp_client import _price_path, statement
+from .fmp_client import _asof_iso, _price_path, statement
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,6 @@ FUND_FEATURE_COLS = (
     "div_streak_quarters",
 )
 _STATEMENT_FEATURES = FUND_FEATURE_COLS[:8]
-_DIVIDEND_FEATURES = FUND_FEATURE_COLS[8:]
 
 VALUATION_COLS = ("pe_ratio", "pb_ratio", "dividend_yield", "market_cap")
 
@@ -57,12 +56,6 @@ _DIV_STREAK_CAP = 20
 _DIV_COVERAGE_CLIP = 5.0
 
 COVERAGE_WARN_THRESHOLD = 0.60
-
-
-def _asof_iso(asof: _dt.date | str) -> str:
-    if isinstance(asof, str):
-        return asof[:10]
-    return asof.isoformat()
 
 
 def _dedup_statement(symbol: str, kind: str) -> pd.DataFrame | None:

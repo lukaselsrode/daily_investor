@@ -160,7 +160,6 @@ def test_unknown_preset_raises_value_error():
 
 
 def test_validate_preset_mechanism():
-    from tuning import presets as P
     from tuning.presets import validate_preset
     # Revived presets must NOT raise (no longer stubs).
     validate_preset("active_rebalance_cooldown")
@@ -168,13 +167,6 @@ def test_validate_preset_mechanism():
     # Unknown preset raises ValueError.
     with pytest.raises(ValueError, match="Unknown preset"):
         validate_preset("does_not_exist")
-    # The Phase-2-stub mechanism still works for any future stub.
-    P._PRESETS["__tmp_stub__"] = {"description": "tmp", "phase2": True}
-    try:
-        with pytest.raises(NotImplementedError):
-            validate_preset("__tmp_stub__")
-    finally:
-        del P._PRESETS["__tmp_stub__"]
 
 
 def test_no_preset_has_dead_freeze_extra():

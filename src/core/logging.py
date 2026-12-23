@@ -40,12 +40,10 @@ _DATE_FMT = "%Y-%m-%d %H:%M:%S"
 def configure_logging(
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO",
     log_file: str | None = _LOG_FILE,
-    json_mode: bool = False,
 ) -> None:
     """
     Configure root logger once at startup.
 
-    json_mode: emit JSON lines instead of human-readable text.
     Set DAILY_INVESTOR_LOG_LEVEL env var to override level at runtime.
     """
     # DAILY_INVESTOR_LOG_FILE redirects the file handler (the test suite points it
@@ -56,18 +54,13 @@ def configure_logging(
 
     # On an interactive terminal the console gets compact coloured records that
     # share one rich console with the progress bars (core.progress), so log lines
-    # scroll above a live bar instead of tearing it. Pipes, cron, JSON mode and
+    # scroll above a live bar instead of tearing it. Pipes, cron and
     # DAILY_INVESTOR_PLAIN=1 keep the plain stream handler. The FILE handler always
     # keeps the full timestamped format — the log on disk is unchanged.
-    console_handler: logging.Handler | None = None
-    if not json_mode:
-        from core.progress import make_console_log_handler
+    from core.progress import make_console_log_handler
 
-        console_handler = make_console_log_handler()
-
-    file_formatter: logging.Formatter = (
-        _JsonFormatter() if json_mode else logging.Formatter(_FMT, datefmt=_DATE_FMT)
-    )
+    console_handler = make_console_log_handler()
+    file_formatter = logging.Formatter(_FMT, datefmt=_DATE_FMT)
     handlers: list[logging.Handler] = []
     if console_handler is not None:
         handlers.append(console_handler)
@@ -86,20 +79,3 @@ def configure_logging(
 def get_logger(name: str) -> logging.Logger:
     """Return a module-level logger. Use as: logger = get_logger(__name__)"""
     return logging.getLogger(name)
-
-
-class _JsonFormatter(logging.Formatter):
-    """Minimal JSON-lines formatter for structured log ingestion."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        import json
-
-        payload: dict = {
-            "ts": self.formatTime(record, self.datefmt or _DATE_FMT),
-            "level": record.levelname,
-            "logger": record.name,
-            "msg": record.getMessage(),
-        }
-        if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
-        return json.dumps(payload)

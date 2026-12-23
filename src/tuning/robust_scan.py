@@ -128,13 +128,6 @@ class RobustScanResult:
                 n_positive += 1
         return 1.0 - (n_positive / len(horizons))
 
-    def all_window_results(self):
-        """Flat list of WindowResult across all cells (for fan chart aggregation)."""
-        out: list = []
-        for cell in self.cells:
-            out.extend(getattr(cell.summary, "window_results", []))
-        return out
-
     def aggregate_summary(self):
         """
         Return a RandomWindowSummary-like object (the cell with the highest n_windows

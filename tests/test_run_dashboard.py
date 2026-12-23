@@ -175,7 +175,8 @@ def test_quick_command_never_opens_the_screen_and_output_is_replayed(monkeypatch
     rd.run_with_dashboard(quick, title="t", grace_s=5.0, replay_output=True)
     out = capsys.readouterr().out
     assert out.index("preset-a") < out.index("careful") < out.index("preset-b")
-    assert logging.getLogger().handlers == handlers_before  # logging restored
+    # same handlers back on the root logger (their order is not significant)
+    assert set(logging.getLogger().handlers) == set(handlers_before)
     assert progress._sink is None
 
 

@@ -7,14 +7,14 @@ and turnover penalty settings for each config. Highlights differences from curre
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 import yaml
 
-ROOT = Path(__file__).resolve().parents[3]
+from ui.utils import ROOT
+
 CFG_DIR = ROOT / "cfg"
 
 # Named configs to compare (file must exist; missing ones are skipped with a note)
@@ -36,14 +36,6 @@ def _load(filename: str) -> dict | None:
             return yaml.safe_load(f) or {}
     except Exception:
         return None
-
-
-def _nested_get(d: dict, *keys, default=None) -> Any:
-    for k in keys:
-        if not isinstance(d, dict):
-            return default
-        d = d.get(k, default)
-    return d
 
 
 def _fmt(v: Any, as_pct: bool = False) -> str:
@@ -307,7 +299,7 @@ def render() -> None:
     st.divider()
     st.subheader("Key Differences from Current Config")
 
-    current_label, current_cfg = visible[0]
+    current_cfg = visible[0][1]
     for label, cfg in visible[1:]:
         diffs = []
 

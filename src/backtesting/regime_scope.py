@@ -8,7 +8,7 @@ validated separately on bullish, neutral, defensive/bearish, or all data.
 from __future__ import annotations
 
 import logging
-from typing import Literal, TypedDict
+from typing import TypedDict
 
 import numpy as np
 
@@ -17,8 +17,6 @@ from .types import PrecomputedData
 
 logger = logging.getLogger(__name__)
 
-RegimeScope = Literal["all", "bullish", "neutral", "defensive", "bearish"]
-_EFFECTIVE_SCOPES = {"all", "bullish", "neutral", "defensive"}
 _ALIASES = {
     "bearish": "defensive",
     "defensive": "defensive",

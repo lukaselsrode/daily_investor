@@ -5,13 +5,13 @@ These are the single source of truth for shared data shapes. No business logic l
 
 NOTE: The backtest-specific SimResult and BacktestReport are defined in
 backtesting/types.py (canonical, extended schema). Import them from there.
-core/types.py owns TradeRecord, SellDecision, and the UI/portfolio snapshot types.
+core/types.py owns TradeRecord and SellDecision.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from dataclasses import dataclass
+from typing import Literal
 
 # ---------------------------------------------------------------------------
 # Trade records
@@ -85,60 +85,3 @@ class SellDecision:
     # `thesis_exit_requires_confirmation` switch. None → the position is not in a weak
     # streak (caller resets to 0); an int → the new streak count to store.
     weak_streak_next: int | None = None
-
-
-# ---------------------------------------------------------------------------
-# Sentiment
-# ---------------------------------------------------------------------------
-
-
-class SentimentResult(TypedDict):
-    """Output of a single-stock or batch sentiment call."""
-
-    action: Literal["BUY", "SELL", "HOLD"]
-    sentiment: Literal["bullish", "bearish", "neutral"]
-    confidence: float
-    reasoning: str
-
-
-# ---------------------------------------------------------------------------
-# Portfolio snapshot (for UI / reporting)
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class PositionSnapshot:
-    symbol: str
-    quantity: float
-    current_price: float
-    avg_buy_price: float
-    equity: float
-    pct_change: float
-    sector: str = "Unknown"
-    is_etf: bool = False
-
-
-@dataclass
-class PortfolioSnapshot:
-    """Point-in-time view of the portfolio, suitable for display and reporting."""
-
-    timestamp: str
-    total_equity: float
-    available_cash: float
-    positions: list[PositionSnapshot] = field(default_factory=list)
-
-    @property
-    def invested_value(self) -> float:
-        return sum(p.equity for p in self.positions)
-
-    @property
-    def etf_value(self) -> float:
-        return sum(p.equity for p in self.positions if p.is_etf)
-
-    @property
-    def stock_value(self) -> float:
-        return sum(p.equity for p in self.positions if not p.is_etf)
-
-    @property
-    def etf_pct(self) -> float:
-        return self.etf_value / max(self.total_equity, 1e-9)

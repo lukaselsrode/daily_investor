@@ -319,7 +319,7 @@ def run_etf_allocation_tune(
         print(f"\n  ✓ {selected['candidate_id']} PASSED ALL GATES")
         print(
             format_etf_sleeve_diagnostics(
-                selected["report"].validation_result or selected["report"].train_result,
+                _sim_for_score(selected["report"]),
                 label=selected["candidate_id"],
                 current_weights=(inc_report.train_result.etf_final_weights or {}),
             )
@@ -359,19 +359,8 @@ def _print_candidate_table(rows: list[dict], inc_report) -> None:
         f"{'maxDD':>8}{'ETF_to':>8}{'split':>7}{'score':>9}"
     )
     print("-" * 96)
-    inc_sim = inc_report.validation_result or inc_report.train_result
-    inc_exc = (
-        (
-            inc_sim.total_return
-            - (
-                inc_report.validation_benchmark_return
-                if inc_report.validation_result
-                else inc_report.benchmark_return
-            )
-        )
-        if inc_sim
-        else 0.0
-    )
+    inc_sim = _sim_for_score(inc_report)
+    inc_exc = (inc_sim.total_return - _bench_for_score(inc_report)) if inc_sim else 0.0
     print(
         f"{'INCUMBENT(equal-wt)':<22}{'incumbent':<10}{inc_exc:>+9.2%}"
         f"{(inc_sim.sharpe if inc_sim else 0):>8.2f}{(inc_sim.calmar if inc_sim else 0):>8.2f}"

@@ -194,6 +194,18 @@ def _run_single(
     eff_bounds = _effective_bounds(scope, preset=preset)
     active_bounds = [eff_bounds[i] for i in active]
 
+    def _simulate(full_params: np.ndarray) -> SimResult:
+        return run_simulation(
+            precomp,
+            full_params,
+            starting_capital,
+            slippage_bps=bp["slippage_bps"],
+            commission_per_trade=bp["commission_per_trade"],
+            weekly_contribution=bp["weekly_contribution"],
+            rebalance_frequency_days=bp["rebalance_frequency_days"],
+            scope=scope,
+        )
+
     # Incumbent turnover anchor for the incumbent-relative churn penalty —
     # computed ONCE per optimization (one extra sim), not per evaluation.
     incumbent_turnover: float | None = None
@@ -201,17 +213,7 @@ def _run_single(
         "de_turnover_penalty_vs_incumbent", True
     ):
         try:
-            _inc_res = run_simulation(
-                precomp,
-                frozen_vals,
-                starting_capital,
-                slippage_bps=bp["slippage_bps"],
-                commission_per_trade=bp["commission_per_trade"],
-                weekly_contribution=bp["weekly_contribution"],
-                rebalance_frequency_days=bp["rebalance_frequency_days"],
-                scope=scope,
-            )
-            incumbent_turnover = float(_inc_res.turnover_estimate) or None
+            incumbent_turnover = float(_simulate(frozen_vals).turnover_estimate) or None
             if incumbent_turnover:
                 print(
                     f"  churn penalty anchor: incumbent turnover {incumbent_turnover:.2f} "
@@ -238,17 +240,7 @@ def _run_single(
 
     n_active = len(active)
     if n_active == 0:
-        best_result = run_simulation(
-            precomp,
-            frozen_vals,
-            starting_capital,
-            slippage_bps=bp["slippage_bps"],
-            commission_per_trade=bp["commission_per_trade"],
-            weekly_contribution=bp["weekly_contribution"],
-            rebalance_frequency_days=bp["rebalance_frequency_days"],
-            scope=scope,
-        )
-        return frozen_vals, best_result
+        return frozen_vals, _simulate(frozen_vals)
 
     # DOF advisory: more active params on the same window = higher overfit risk.
     # Rule of thumb: aim for >= ~10 days of history per tuned parameter. The robust
@@ -292,14 +284,4 @@ def _run_single(
     finally:
         _gen_bar.close()
     best_full = _expand_params(result.x, active, frozen_vals)
-    best_result = run_simulation(
-        precomp,
-        best_full,
-        starting_capital,
-        slippage_bps=bp["slippage_bps"],
-        commission_per_trade=bp["commission_per_trade"],
-        weekly_contribution=bp["weekly_contribution"],
-        rebalance_frequency_days=bp["rebalance_frequency_days"],
-        scope=scope,
-    )
-    return best_full, best_result
+    return best_full, _simulate(best_full)

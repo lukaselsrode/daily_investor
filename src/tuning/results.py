@@ -63,11 +63,6 @@ class AutoTuneResult:
             for i in range(n)
         }
 
-    @property
-    def unstable_params(self, threshold: float = 0.05) -> list[str]:
-        """Parameter names whose Sharpe/Calmar spread exceeds threshold."""
-        return [name for name, spread in self.param_spread.items() if spread > threshold]
-
     def summary(self) -> str:
         status = (
             "WRITTEN" if self.config_written else ("PASSED" if self.validation_passed else "FAILED")
@@ -96,17 +91,11 @@ class StabilityReport:
     @property
     def unstable_params(self) -> list[str]:
         """Return params flagged as unstable across windows (if stability_df available)."""
-        if self.stability_df is None:
+        # Columns as written by reporting.attribution.compute_parameter_stability.
+        df = self.stability_df
+        if df is None or "stability" not in getattr(df, "columns", ()):
             return []
-        try:
-            import pandas as pd
-
-            df = self.stability_df
-            if isinstance(df, pd.DataFrame) and "stability_label" in df.columns:
-                return list(df[df["stability_label"] == "UNSTABLE"].index)
-        except Exception:
-            pass
-        return []
+        return df.loc[df["stability"] == "UNSTABLE", "param"].tolist()
 
     def summary(self) -> str:
         unstable = self.unstable_params

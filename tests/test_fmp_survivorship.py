@@ -47,7 +47,7 @@ def test_fmp_client_negative_cache_no_fetch():
 @needs_cache
 def test_pit_fundamentals_aapl_sane():
     from data import fmp_client as fmp
-    from research.pit_fundamentals import fundamentals_asof
+    from data.pit_fundamentals import fundamentals_asof
     px = fmp.eod_prices("AAPL", "2023-01-01", "2023-01-15", allow_fetch=False)
     price = float(px["close"].iloc[0])
     f = fundamentals_asof("AAPL", "2023-01-04", price)
@@ -60,7 +60,7 @@ def test_pit_fundamentals_aapl_sane():
 @needs_cache
 def test_pit_fundamentals_is_causal():
     # Fundamentals as-of an early date must NOT use statements filed later (no look-ahead).
-    from research.pit_fundamentals import fundamentals_asof
+    from data.pit_fundamentals import fundamentals_asof
     early = fundamentals_asof("AAPL", "2022-01-04", 175.0)
     late = fundamentals_asof("AAPL", "2025-06-04", 200.0)
     assert early is not None and late is not None

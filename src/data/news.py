@@ -218,7 +218,7 @@ def _enrich_news_with_social(news_df: pd.DataFrame) -> pd.DataFrame:
             return news_df
         from data.social_sentiment import enrich_news_with_social
 
-        merged = enrich_news_with_social(news_df=news_df, persist=False)
+        merged = enrich_news_with_social(news_df=news_df)
         logger.info("News enriched with social items (Reddit/X provenance).")
         return merged
     except Exception as exc:

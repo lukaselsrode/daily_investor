@@ -18,7 +18,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .fmp_client import _price_path
+from .fmp_client import _asof_iso, _price_path
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +64,6 @@ class DollarVolumeCache:
         dates = df.index.to_numpy(dtype=str)
         dollar = df["close"].to_numpy(dtype=float) * df["volume"].to_numpy(dtype=float)
         return dates, dollar
-
-
-def _asof_iso(asof: _dt.date | str) -> str:
-    if isinstance(asof, str):
-        return asof[:10]
-    return asof.isoformat()
 
 
 def compute_features_asof(

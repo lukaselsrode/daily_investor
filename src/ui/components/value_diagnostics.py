@@ -330,15 +330,9 @@ def render() -> None:
 
         with peer_tab_fb:
             fb_rows = []
-            for fb_col in (
-                "value_fallback_reason",
-                "quality_fallback_reason",
-                "momentum_fallback_reason",
-                "income_fallback_reason",
-            ):
-                if fb_col in df.columns:
-                    for reason, n in df[fb_col].value_counts(dropna=False).items():
-                        fb_rows.append({"factor": fb_col, "fallback": str(reason), "n": int(n)})
+            for fb_col in _peer_cols:
+                for reason, n in df[fb_col].value_counts(dropna=False).items():
+                    fb_rows.append({"factor": fb_col, "fallback": str(reason), "n": int(n)})
             if fb_rows:
                 st.dataframe(pd.DataFrame(fb_rows), width="stretch", hide_index=True)
                 st.caption(

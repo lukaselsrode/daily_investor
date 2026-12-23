@@ -1,37 +1,24 @@
 """
-data/sentiment.py — Batch async + single-stock Claude sentiment analysis.
-
-Two paths:
-  - Batch async (buy candidates): get_batch_sentiment_recommendations()
-  - Single-stock LangGraph (sell hold-check, backward compat): get_sentiment_recommendation()
+data/sentiment.py — Batch async Claude sentiment analysis (buy candidates and
+soft-sell hold-checks): get_batch_sentiment_recommendations().
 """
 
 from __future__ import annotations
 
 import asyncio
-import datetime
-import json
 import logging
 import os
 import random
 import re
-from typing import Literal
 
 import anthropic
-import robin_stocks.robinhood as rb
 from dotenv import load_dotenv
-from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import HumanMessage, SystemMessage
-from langgraph.graph import END, StateGraph
-from typing_extensions import TypedDict
 
 load_dotenv()
 
 # These imports follow load_dotenv() intentionally so env vars (ANTHROPIC_API_KEY,
 # etc.) are loaded before the imported modules read them at import time.
 from core.utils import run_async  # noqa: E402
-from data.cache import read_data_as_pd  # noqa: E402
-from util import CONFIDENCE_THRESHOLD, METRIC_KEYS  # noqa: E402
 
 logger = logging.getLogger("investment_bot")
 
@@ -101,51 +88,17 @@ def _regime_prefix(regime: str | None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# LangGraph state
-# ---------------------------------------------------------------------------
-
-
-class SentimentAnalysisState(TypedDict):
-    symbol: str
-    action: Literal["buy", "sell"]
-    news_sentiment: dict
-    reddit_sentiment: dict
-    position_info: dict
-    fundamental_metrics: dict
-    analysis: str
-    sentiment_action: Literal["BUY", "HOLD", "SELL"]
-    sentiment: Literal["bullish", "neutral", "bearish"]
-    confidence: float
-    reasoning: str
-    skip_analysis: bool
-
-
-# ---------------------------------------------------------------------------
 # Client initialisation
 # ---------------------------------------------------------------------------
 
 
-def _make_langchain_model() -> ChatAnthropic | None:
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        logger.warning("ANTHROPIC_API_KEY not set — sentiment analysis disabled")
-        return None
-    # Opus 4.8: temperature is rejected (400); adaptive thinking aids the guard's
-    # judgment. max_tokens must be set explicitly (langchain default 1024 is too
-    # tight once thinking is on) — give the short answer headroom past thinking.
-    return ChatAnthropic(
-        model=_CLAUDE_MODEL,
-        max_tokens=4096,
-        thinking={"type": "adaptive"},
-    )
-
-
 def _make_async_client() -> anthropic.AsyncAnthropic | None:
     if not os.getenv("ANTHROPIC_API_KEY"):
+        logger.warning("ANTHROPIC_API_KEY not set — sentiment analysis disabled")
         return None
     return anthropic.AsyncAnthropic()
 
 
-_lc_model = _make_langchain_model()
 _async_client = _make_async_client()
 
 # ---------------------------------------------------------------------------
@@ -478,214 +431,17 @@ def get_batch_sentiment_recommendations(
     and permissive in confirmed-bull tapes. None = regime-neutral (legacy behavior).
     """
     if not _async_client:
-        logger.warning("Async client unavailable — falling back to per-stock analysis")
+        # A real (non-sentinel) zero-confidence HOLD: buys are declined per symbol,
+        # soft sells proceed.
+        logger.warning("Async client unavailable — returning neutral HOLD for all symbols")
         return {
-            item["symbol"]: get_sentiment_recommendation(item["symbol"], action)
+            item["symbol"]: {
+                "action": "HOLD",
+                "sentiment": "neutral",
+                "confidence": 0.0,
+                "reasoning": "Sentiment analysis unavailable — no API key configured",
+            }
             for item in stocks_data
         }
 
     return run_async(_run_all_batches(stocks_data, action, regime))
-
-
-# ---------------------------------------------------------------------------
-# Single-stock LangGraph path
-# ---------------------------------------------------------------------------
-
-
-def _load_fundamentals(symbol: str) -> tuple[dict, bool]:
-    try:
-        agg_df = read_data_as_pd("agg_data")
-        if agg_df is not None and not agg_df.empty:
-            row = agg_df[agg_df["symbol"] == symbol]
-            if not row.empty:
-                r = row.iloc[0]
-                return {k: r.get(k) for k in METRIC_KEYS}, True
-    except Exception as e:
-        logger.error(f"Error loading fundamentals for {symbol}: {e}")
-    return {k: None for k in METRIC_KEYS}, False
-
-
-def _load_news(symbol: str) -> tuple[dict, bool]:
-    try:
-        news_df = read_data_as_pd("news")
-        if news_df is not None and not news_df.empty:
-            rows = news_df[news_df["symbol"] == symbol]["news"]
-            if not rows.empty:
-                raw = rows.iloc[0] if len(rows) == 1 else rows.tolist()
-                if isinstance(raw, str):
-                    raw = json.loads(raw)
-                return {symbol: raw}, True
-    except Exception as e:
-        logger.error(f"Error loading news for {symbol}: {e}")
-    return {}, False
-
-
-def _process_position(positions: list, symbol: str) -> dict:
-    pos = next((p for p in positions if p.get("symbol") == symbol), None)
-    if not pos:
-        return {"has_position": False}
-    try:
-        try:
-            price = float(rb.stocks.get_latest_price(symbol)[0])
-        except Exception:
-            price = 0.0
-        qty = float(pos.get("quantity", 0))
-        avg = float(pos.get("average_buy_price", 0))
-        return {
-            "has_position": qty > 0,
-            "quantity": qty,
-            "average_buy_price": avg,
-            "current_price": price,
-            "current_value": qty * price,
-            "cost_basis": qty * avg,
-            "unrealized_pl": (price - avg) * qty,
-            "unrealized_pl_pct": ((price / avg) - 1) * 100 if avg else 0,
-            "days_held": (
-                datetime.datetime.now(datetime.timezone.utc)
-                - datetime.datetime.fromisoformat(pos.get("created_at", "").replace("Z", "+00:00"))
-            ).days,
-        }
-    except Exception as e:
-        return {"has_position": False, "error": str(e)}
-
-
-def gather_sentiments(state: SentimentAnalysisState) -> dict:
-    symbol = state["symbol"]
-    logger.info(f"Gathering sentiments for {symbol}...")
-
-    try:
-        positions = rb.get_all_positions()
-    except Exception:
-        positions = []
-
-    fundamentals, has_fundamentals = _load_fundamentals(symbol)
-    news_data, has_news = _load_news(symbol)
-
-    has_meaningful = (
-        has_fundamentals
-        and fundamentals.get("pe_ratio") is not None
-        and fundamentals.get("pb_ratio") is not None
-    )
-
-    if not has_news and not has_meaningful:
-        logger.warning(f"No valid data for {symbol} — skipping Claude call")
-        return {
-            "sentiment_action": "HOLD",
-            "sentiment": "neutral",
-            "confidence": 0.0,
-            "reasoning": "No valid news or fundamental data available",
-            "skip_analysis": True,
-        }
-
-    return {
-        "news_sentiment": news_data,
-        "reddit_sentiment": {},
-        "position_info": _process_position(positions, symbol),
-        "fundamental_metrics": fundamentals,
-        "skip_analysis": False,
-    }
-
-
-def analyze_sentiment(state: SentimentAnalysisState) -> dict:
-    symbol = state["symbol"]
-    action = state["action"]
-
-    if not _lc_model:
-        return {
-            "recommendation": "NEUTRAL",
-            "confidence": 0.0,
-            "reasoning": "Model not initialised",
-        }
-
-    news_text = _format_news(state["news_sentiment"], symbol)
-    block = _valuation_block(symbol, state["fundamental_metrics"], news_text)
-
-    system = (_BUY_SYSTEM if action == "buy" else _SELL_SYSTEM) + _SCORING_GUIDE
-    context = "buy candidate" if action == "buy" else "soft sell candidate"
-    user = (
-        f"Analyze the following {context} — {symbol}:\n\n{block}\n\n"
-        "Respond EXACTLY:\n"
-        "ACTION: [BUY|HOLD|SELL]\n"
-        "SENTIMENT: [bullish|neutral|bearish]\n"
-        "CONFIDENCE: [0-100]%\n"
-        "REASONING: [2-3 sentences with specific metric values]"
-    )
-
-    try:
-        response = _lc_model.invoke([SystemMessage(content=system), HumanMessage(content=user)])
-        # With adaptive thinking, .content is a list of blocks; .text concatenates
-        # only the text blocks (skips thinking) → keep _parse_response on a string.
-        text = response.text
-        result = _parse_response(text)
-        result["analysis"] = text
-        if result["confidence"] < CONFIDENCE_THRESHOLD:
-            return {
-                "sentiment_action": "HOLD",
-                "sentiment": "neutral",
-                "confidence": result["confidence"],
-                "reasoning": f"Confidence {result['confidence']}% below threshold {CONFIDENCE_THRESHOLD}%",
-            }
-        return {"sentiment_action": result["action"], **result}
-    except Exception as e:
-        logger.error(f"Sentiment analysis failed for {symbol}: {e}")
-        return {
-            "sentiment_action": "HOLD",
-            "sentiment": "neutral",
-            "confidence": 0.0,
-            "reasoning": f"Analysis error: {e}",
-        }
-
-
-def _route_after_gather(state: SentimentAnalysisState) -> str:
-    return END if state.get("skip_analysis", False) else "analyze_sentiment"
-
-
-def _build_workflow() -> object:
-    wf = StateGraph(SentimentAnalysisState)
-    wf.add_node("gather_sentiments", gather_sentiments)
-    wf.add_node("analyze_sentiment", analyze_sentiment)
-    wf.add_conditional_edges(
-        "gather_sentiments",
-        _route_after_gather,
-        {"analyze_sentiment": "analyze_sentiment", END: END},
-    )
-    wf.add_edge("analyze_sentiment", END)
-    wf.set_entry_point("gather_sentiments")
-    return wf.compile()
-
-
-_workflow = _build_workflow()
-
-
-def get_sentiment_recommendation(symbol: str, action: str) -> dict:
-    """Single-stock path — used for sell hold-checks and backward compatibility."""
-    initial: SentimentAnalysisState = {
-        "symbol": symbol,
-        "action": action,
-        "news_sentiment": {},
-        "reddit_sentiment": {},
-        "position_info": {},
-        "fundamental_metrics": {},
-        "analysis": "",
-        "sentiment_action": "HOLD",
-        "sentiment": "neutral",
-        "confidence": 0.0,
-        "reasoning": "",
-        "skip_analysis": False,
-    }
-    try:
-        final = _workflow.invoke(initial)
-        return {
-            "action": final.get("sentiment_action", "HOLD"),
-            "sentiment": final.get("sentiment", "neutral"),
-            "confidence": final["confidence"],
-            "reasoning": final["reasoning"],
-        }
-    except Exception as e:
-        logger.error(f"Workflow error for {symbol}: {e}")
-        return {
-            "action": "HOLD",
-            "sentiment": "neutral",
-            "confidence": 0.0,
-            "reasoning": f"Workflow error: {e}",
-        }

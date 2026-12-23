@@ -49,8 +49,6 @@ _TL_FEATURES = (
     "share_count_shrink_yoy",
     "div_fcf_coverage_ttm",
 )
-# Valuation reconstruction columns (no staleness guard — pre-peer-3 behavior kept).
-_TL_VALUATION = ("ttm_eps", "shares", "book")
 
 
 def _value_components(

@@ -31,22 +31,15 @@ Calibration feedback loop (safe):
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, field
-from pathlib import Path
+
+from portfolio.exit_analysis import _holding_pct_change
+from portfolio.exit_analysis import _safe_float as _sf
+from portfolio.outcome_tracker import _data_dir
 
 # ---------------------------------------------------------------------------
 # IO helpers
 # ---------------------------------------------------------------------------
-
-
-def _data_dir() -> Path:
-    try:
-        from core.paths import DATA_DIR
-
-        return DATA_DIR
-    except Exception:
-        return Path(__file__).parent.parent.parent / "data"
 
 
 def _load_calibration_state() -> dict:
@@ -651,20 +644,7 @@ def build_decision_input(
     One-way adapter — reads factor outputs, never writes back.
     """
 
-    def _sf(v) -> float | None:
-        try:
-            f = float(v)
-            return None if math.isnan(f) else f
-        except (TypeError, ValueError):
-            return None
-
-    pct_raw = _sf(holding.get("percent_change"))
-    pct_change = pct_raw / 100.0 if pct_raw is not None else None
-    if pct_change is None:
-        avg = _sf(holding.get("average_buy_price"))
-        cur = _sf(holding.get("current_price"))
-        if avg and avg > 0 and cur:
-            pct_change = (cur / avg) - 1.0
+    pct_change = _holding_pct_change(holding)
 
     import datetime
 

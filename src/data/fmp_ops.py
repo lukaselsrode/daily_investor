@@ -88,10 +88,6 @@ def _safe(symbol: str) -> str:
     return symbol.replace("/", "_").replace("\\", "_").replace(":", "_")
 
 
-def _price_path(symbol: str) -> Path:
-    return _cache_dir() / "prices" / f"{_safe(symbol)}.parquet"
-
-
 def _statement_path(symbol: str, kind: str) -> Path:
     return _cache_dir() / "statements" / kind / f"{_safe(symbol)}.json"
 

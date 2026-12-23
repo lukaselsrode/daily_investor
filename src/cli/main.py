@@ -118,9 +118,7 @@ def _cmd_fetch_data(rest: list[str]) -> None:
 def _cmd_run(rest: list[str]) -> None:
     from cli.commands import cmd_run
 
-    skip_data = "--skip-data" in rest
-    op_mode = _flag_value(rest, "--op-mode")
-    cmd_run(skip_data=skip_data, op_mode=op_mode)
+    cmd_run(skip_data="--skip-data" in rest, op_mode=_flag_value(rest, "--op-mode"))
 
 
 def _cmd_backtest(rest: list[str]) -> None:
@@ -128,24 +126,15 @@ def _cmd_backtest(rest: list[str]) -> None:
 
     n_days = int(rest[0]) if rest and rest[0].isdigit() else 365
     mode = _flag_value(rest, "--mode")
-    compare = "--compare" in rest
-    archetype_compare = "--archetype-compare" in rest
-    scope = _flag_value(rest, "--scope") or "overall_strategy"
-    regime_scope = _flag_value(rest, "--regime-scope") or "all"
     if "--compare-etf-allocation" in rest:
         # ETF sleeve before/after: forced equal-weight vs the current config allocation.
-        from backtesting.data_loader import load_and_precompute
         from backtesting.reports import format_etf_sleeve_diagnostics
-        from backtesting.simulator import run_backtest_report, split_price_window
         from tuning.constants import _ETF_ENABLED_SLOT, _current_params
 
-        _pc = load_and_precompute(n_days, mode=mode)
-        _tr, _vl = split_price_window(_pc.prices.shape[0], 0.70)
         _eq = _current_params().copy()
         _eq[_ETF_ENABLED_SLOT] = 0.0
         _cfg = _current_params().copy()  # reflects config etf_allocation.enabled
-        _r_eq = run_backtest_report(_pc, _eq, _tr, _vl, scope="etf_allocation")
-        _r_cfg = run_backtest_report(_pc, _cfg, _tr, _vl, scope="etf_allocation")
+        _r_eq, _r_cfg = _etf_sleeve_reports(n_days, mode, _eq, _cfg)
         print(
             format_etf_sleeve_diagnostics(
                 _r_eq.validation_result or _r_eq.train_result, label="BEFORE: equal-weight"
@@ -162,11 +151,21 @@ def _cmd_backtest(rest: list[str]) -> None:
     cmd_backtest(
         n_days=n_days,
         mode=mode,
-        compare=compare,
-        archetype_compare=archetype_compare,
-        scope=scope,
-        regime_scope=regime_scope,
+        compare="--compare" in rest,
+        archetype_compare="--archetype-compare" in rest,
+        scope=_flag_value(rest, "--scope") or "overall_strategy",
+        regime_scope=_flag_value(rest, "--regime-scope") or "all",
     )
+
+
+def _etf_sleeve_reports(n_days: int, mode: str | None, *param_sets):
+    """One etf_allocation-scope backtest report per param vector, on a shared 70/30 split."""
+    from backtesting.data_loader import load_and_precompute
+    from backtesting.simulator import run_backtest_report, split_price_window
+
+    _pc = load_and_precompute(n_days, mode=mode)
+    _tr, _vl = split_price_window(_pc.prices.shape[0], 0.70)
+    return [run_backtest_report(_pc, p, _tr, _vl, scope="etf_allocation") for p in param_sets]
 
 
 def _cmd_tune(rest: list[str]) -> None:
@@ -177,92 +176,63 @@ def _cmd_tune(rest: list[str]) -> None:
             "Usage: tune DAYS [--objective sharpe|calmar|info_ratio] [--scope ...] [--preset ...] [--regime-scope all|bullish|neutral|defensive]"
         )
         sys.exit(1)
-    n_days = int(rest[0])
-    objective = _flag_value(rest, "--objective") or "sharpe"
-    mode = _flag_value(rest, "--mode")
-    scope = _flag_value(rest, "--scope") or "overall_strategy"
-    preset = _flag_value(rest, "--preset")
-    regime_scope = _flag_value(rest, "--regime-scope") or "all"
     cmd_tune(
-        n_days=n_days,
-        objective=objective,
-        mode=mode,
-        scope=scope,
-        preset=preset,
-        regime_scope=regime_scope,
+        n_days=int(rest[0]),
+        objective=_flag_value(rest, "--objective") or "sharpe",
+        mode=_flag_value(rest, "--mode"),
+        scope=_flag_value(rest, "--scope") or "overall_strategy",
+        preset=_flag_value(rest, "--preset"),
+        regime_scope=_flag_value(rest, "--regime-scope") or "all",
     )
 
 
 def _cmd_auto_tune(rest: list[str]) -> None:
     from cli.commands import cmd_auto_tune
 
-    n_days = int(rest[0]) if rest and rest[0].isdigit() else 90
-    mode = _flag_value(rest, "--mode")
-    apply = "--apply" in rest
-    force_apply = "--force-apply" in rest
-    llm_review = "--llm-review" in rest
-    scope = _flag_value(rest, "--scope") or "overall_strategy"
-    preset = _flag_value(rest, "--preset")
-    regime_scope = _flag_value(rest, "--regime-scope") or "all"
-    random_topk = int(_flag_value(rest, "--random-topk") or 0)
-    _leads_raw = _flag_value(rest, "--leads")
-    lead_vector_paths = [p for p in (_leads_raw or "").split(",") if p] or None
     cmd_auto_tune(
-        n_days=n_days,
-        mode=mode,
-        apply=apply,
-        force_apply=force_apply,
-        llm_review=llm_review,
-        scope=scope,
-        preset=preset,
-        regime_scope=regime_scope,
-        random_topk=random_topk,
-        lead_vector_paths=lead_vector_paths,
+        n_days=int(rest[0]) if rest and rest[0].isdigit() else 90,
+        mode=_flag_value(rest, "--mode"),
+        apply="--apply" in rest,
+        force_apply="--force-apply" in rest,
+        llm_review="--llm-review" in rest,
+        scope=_flag_value(rest, "--scope") or "overall_strategy",
+        preset=_flag_value(rest, "--preset"),
+        regime_scope=_flag_value(rest, "--regime-scope") or "all",
+        random_topk=int(_flag_value(rest, "--random-topk") or 0),
+        lead_vector_paths=[p for p in (_flag_value(rest, "--leads") or "").split(",") if p] or None,
     )
 
 
 def _cmd_tune_etf_allocation(rest: list[str]) -> None:
-    _nd = _flag_value(rest, "--days")
-    n_days = int(_nd) if _nd else 1250
-    universe = _flag_value(rest, "--universe") or "configured_only"
+    n_days = int(_flag_value(rest, "--days") or 1250)
     _mode = _flag_value(rest, "--mode") or "regime"
-    if universe == "curated_exploration":
+    if _flag_value(rest, "--universe") == "curated_exploration":
         print(
             "curated_exploration is Milestone B — not yet available. "
             "Use --universe configured_only."
         )
         return
-    preset = "etf_defensive_only" if _mode == "defensive" else "etf_allocation"
-    random_topk = int(_flag_value(rest, "--random-topk") or 10)
-    apply = "--apply" in rest
-    force_apply = "--force-apply" in rest
     # --seed changes the random candidate pool. The winner of a 29-candidate tournament
     # is a maximum over noisy draws, so re-running with a different seed is the cheapest
     # test of whether a winning allocation is structural or one seed's luck.
-    seed = int(_flag_value(rest, "--seed") or 42)
     from tuning.etf_tune import run_etf_allocation_tune
 
     run_etf_allocation_tune(
         n_days=n_days,
-        preset=preset,
-        random_topk=random_topk,
-        apply=apply,
-        force_apply=force_apply,
-        seed=seed,
+        preset="etf_defensive_only" if _mode == "defensive" else "etf_allocation",
+        random_topk=int(_flag_value(rest, "--random-topk") or 10),
+        apply="--apply" in rest,
+        force_apply="--force-apply" in rest,
+        seed=int(_flag_value(rest, "--seed") or 42),
     )
 
 
 def _cmd_report_etf_allocation(rest: list[str]) -> None:
-    _nd = _flag_value(rest, "--days")
-    n_days = int(_nd) if _nd else 1250
-    from backtesting.data_loader import load_and_precompute
+    n_days = int(_flag_value(rest, "--days") or 1250)
     from backtesting.reports import format_etf_sleeve_diagnostics
-    from backtesting.simulator import run_backtest_report, split_price_window
     from tuning.constants import _current_params
 
-    _pc = load_and_precompute(n_days, mode=None)
-    _tr, _vl = split_price_window(_pc.prices.shape[0], 0.70)
-    _rep = run_backtest_report(_pc, _current_params(), _tr, _vl, scope="etf_allocation")
+    (_rep,) = _etf_sleeve_reports(n_days, None, _current_params())
     print(
         format_etf_sleeve_diagnostics(
             _rep.validation_result or _rep.train_result, label=f"current config ({n_days}d)"
@@ -273,44 +243,35 @@ def _cmd_report_etf_allocation(rest: list[str]) -> None:
 def _cmd_stability_scan(rest: list[str]) -> None:
     from cli.commands import cmd_stability_scan
 
-    mode = _flag_value(rest, "--mode")
-    out_dir = _flag_value(rest, "--output-dir")
-    cmd_stability_scan(mode=mode, output_dir=out_dir)
+    cmd_stability_scan(
+        mode=_flag_value(rest, "--mode"), output_dir=_flag_value(rest, "--output-dir")
+    )
 
 
 def _cmd_interaction_screen(rest: list[str]) -> None:
     from cli.commands import cmd_interaction_screen
 
-    mode = _flag_value(rest, "--mode")
-    out_dir = _flag_value(rest, "--output-dir")
-    profile = _flag_value(rest, "--profile") or "standard"
-    _nd = _flag_value(rest, "--days")
-    n_days = int(_nd) if _nd else 730
-    regime_scope = _flag_value(rest, "--regime-scope") or "all"
     cmd_interaction_screen(
-        profile=profile, n_days=n_days, mode=mode, output_dir=out_dir, regime_scope=regime_scope
+        profile=_flag_value(rest, "--profile") or "standard",
+        n_days=int(_flag_value(rest, "--days") or 730),
+        mode=_flag_value(rest, "--mode"),
+        output_dir=_flag_value(rest, "--output-dir"),
+        regime_scope=_flag_value(rest, "--regime-scope") or "all",
     )
 
 
 def _cmd_auto_tune_all(rest: list[str]) -> None:
     from cli.commands import cmd_auto_tune_all
 
-    mode = _flag_value(rest, "--mode")
-    profile = _flag_value(rest, "--profile") or "standard"
-    _nd = _flag_value(rest, "--days")
-    n_days = int(_nd) if _nd else 730
     _cl = _flag_value(rest, "--clusters")
-    clusters = [c.strip() for c in _cl.split(",") if c.strip()] if _cl else None
-    regime_scope = _flag_value(rest, "--regime-scope") or "all"
-    checkpoint = _flag_value(rest, "--checkpoint")
     _ms = _flag_value(rest, "--max-seconds")
     cmd_auto_tune_all(
-        profile=profile,
-        n_days=n_days,
-        mode=mode,
-        clusters=clusters,
-        regime_scope=regime_scope,
-        checkpoint=checkpoint,
+        profile=_flag_value(rest, "--profile") or "standard",
+        n_days=int(_flag_value(rest, "--days") or 730),
+        mode=_flag_value(rest, "--mode"),
+        clusters=[c.strip() for c in _cl.split(",") if c.strip()] if _cl else None,
+        regime_scope=_flag_value(rest, "--regime-scope") or "all",
+        checkpoint=_flag_value(rest, "--checkpoint"),
         resume="--resume" in rest,
         max_seconds=float(_ms) if _ms else None,
     )
@@ -319,8 +280,7 @@ def _cmd_auto_tune_all(rest: list[str]) -> None:
 def _cmd_report(rest: list[str]) -> None:
     from cli.commands import cmd_report
 
-    out_dir = _flag_value(rest, "--output-dir") or "reports"
-    cmd_report(output_dir=out_dir)
+    cmd_report(output_dir=_flag_value(rest, "--output-dir") or "reports")
 
 
 def _cmd_update_outcomes(rest: list[str]) -> None:
@@ -332,55 +292,32 @@ def _cmd_update_outcomes(rest: list[str]) -> None:
 def _cmd_experiment(rest: list[str]) -> None:
     from cli.commands import cmd_experiment
 
-    days = _flag_value(rest, "--days") or "90,180,365"
-    scope = _flag_value(rest, "--scope") or "active_sleeve_compounding"
-    variants = _flag_value(rest, "--variants")
-    ex_mode = _flag_value(rest, "--mode")
-    cmd_experiment(days=days, scope=scope, variants=variants, mode=ex_mode)
-
-
-def _cmd_config(rest: list[str]) -> None:
-    from cli.commands import cmd_config
-
-    sub = rest[0] if rest else ""
-    sub_rest = rest[1:] if len(rest) > 1 else []
-    if sub == "migrate-scoring":
-        dry_run = "--dry-run" in sub_rest
-        no_backup = "--no-backup" in sub_rest
-        cmd_config(action="migrate-scoring", dry_run=dry_run, no_backup=no_backup)
-    else:
-        print(f"Unknown config action: {sub!r}")
-        sys.exit(1)
+    cmd_experiment(
+        days=_flag_value(rest, "--days") or "90,180,365",
+        scope=_flag_value(rest, "--scope") or "active_sleeve_compounding",
+        variants=_flag_value(rest, "--variants"),
+        mode=_flag_value(rest, "--mode"),
+    )
 
 
 def _cmd_snapshots(rest: list[str]) -> None:
     from cli.commands import cmd_snapshots
 
     sub = rest[0] if rest else ""
-    sub_rest = rest[1:] if len(rest) > 1 else []
+    sub_rest = rest[1:]
     if sub == "rescore":
-        input_dir = _flag_value(sub_rest, "--input")
-        output_dir = _flag_value(sub_rest, "--output")
-        dry_run = "--dry-run" in sub_rest
-        in_place = "--in-place-with-backup" in sub_rest
-        overwrite = "--overwrite-existing" in sub_rest
         cmd_snapshots(
             action="rescore",
-            input_dir=input_dir,
-            output_dir=output_dir,
-            dry_run=dry_run,
-            in_place_with_backup=in_place,
-            overwrite_existing=overwrite,
+            input_dir=_flag_value(sub_rest, "--input"),
+            output_dir=_flag_value(sub_rest, "--output"),
+            dry_run="--dry-run" in sub_rest,
+            in_place_with_backup="--in-place-with-backup" in sub_rest,
+            overwrite_existing="--overwrite-existing" in sub_rest,
         )
-    elif sub == "migrate-outcomes":
-        from cli.migrate_outcomes import cmd_migrate_outcomes
-
-        cmd_migrate_outcomes(dry_run="--dry-run" in sub_rest)
     else:
         print(
             "Usage: snapshots rescore "
-            "[--dry-run] [--input PATH] [--output PATH] [--in-place-with-backup] [--overwrite-existing]\n"
-            "       snapshots migrate-outcomes [--dry-run]"
+            "[--dry-run] [--input PATH] [--output PATH] [--in-place-with-backup] [--overwrite-existing]"
         )
         sys.exit(2)
 
@@ -389,36 +326,26 @@ def _cmd_fmp(rest: list[str]) -> None:
     from cli.commands import cmd_fmp
 
     sub = rest[0] if rest else "status"
-    sub_rest = rest[1:] if len(rest) > 1 else []
-    if sub == "status":
-        cmd_fmp(action="status")
-    elif sub == "validate-cache":
-        cmd_fmp(action="validate-cache")
+    sub_rest = rest[1:]
+    if sub in ("status", "validate-cache"):
+        cmd_fmp(action=sub)
     elif sub == "backfill-prices":
-        source = _flag_value(sub_rest, "--symbols") or "current"
-        start = _flag_value(sub_rest, "--start") or "2015-01-01"
-        end = _flag_value(sub_rest, "--end") or "2030-01-01"
-        max_symbols = _int_flag(sub_rest, "--max-symbols")
         cmd_fmp(
             action="backfill-prices",
-            symbols_source=source,
-            start=start,
-            end=end,
-            max_symbols=max_symbols,
+            symbols_source=_flag_value(sub_rest, "--symbols") or "current",
+            start=_flag_value(sub_rest, "--start") or "2015-01-01",
+            end=_flag_value(sub_rest, "--end") or "2030-01-01",
+            max_symbols=_int_flag(sub_rest, "--max-symbols"),
             force="--force" in sub_rest,
         )
     elif sub == "backfill-statements":
-        source = _flag_value(sub_rest, "--symbols") or "current"
         kinds_s = _flag_value(sub_rest, "--kinds")
-        kinds = [k.strip() for k in kinds_s.split(",") if k.strip()] if kinds_s else None
-        max_symbols = _int_flag(sub_rest, "--max-symbols")
-        limit = _int_flag(sub_rest, "--limit") or 44
         cmd_fmp(
             action="backfill-statements",
-            symbols_source=source,
-            kinds=kinds,
-            max_symbols=max_symbols,
-            limit=limit,
+            symbols_source=_flag_value(sub_rest, "--symbols") or "current",
+            kinds=[k.strip() for k in kinds_s.split(",") if k.strip()] if kinds_s else None,
+            max_symbols=_int_flag(sub_rest, "--max-symbols"),
+            limit=_int_flag(sub_rest, "--limit") or 44,
             force="--force" in sub_rest,
         )
     elif sub == "backfill-delisted":
@@ -443,20 +370,14 @@ def _cmd_fmp(rest: list[str]) -> None:
 def _cmd_factor_map(rest: list[str]) -> None:
     from cli.commands import cmd_factor_map
 
-    method = _flag_value(rest, "--method") or "pca"
-    color = _flag_value(rest, "--color")
     clusters_str = _flag_value(rest, "--clusters")
-    clusters = int(clusters_str) if clusters_str and clusters_str.isdigit() else None
-    out = _flag_value(rest, "--output")
-    owned = "--owned-only" in rest
-    show = "--show" in rest
     cmd_factor_map(
-        method=method,
-        color_by=color,
-        kmeans_clusters=clusters,
-        output=out,
-        owned_only=owned,
-        show=show,
+        method=_flag_value(rest, "--method") or "pca",
+        color_by=_flag_value(rest, "--color"),
+        kmeans_clusters=int(clusters_str) if clusters_str and clusters_str.isdigit() else None,
+        output=_flag_value(rest, "--output"),
+        owned_only="--owned-only" in rest,
+        show="--show" in rest,
     )
 
 
@@ -476,7 +397,6 @@ _COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "report": _cmd_report,
     "update-outcomes": _cmd_update_outcomes,
     "experiment": _cmd_experiment,
-    "config": _cmd_config,
     "snapshots": _cmd_snapshots,
     "fmp": _cmd_fmp,
     "factor-map": _cmd_factor_map,
@@ -520,15 +440,17 @@ COMMANDS
                            (--profile quick|standard|deep; research only)
   list-presets             Print available tuning presets and exit (presets compose with '+')
   stability-scan           Parameter stability scan (research only, no writes)
-  report                   Generate diagnostics report
+  report                   Quick 90-day backtest, printed (no files written)
   update-outcomes          Backfill future returns for past decisions (calibration only)
   factor-map               3-D PCA/UMAP factor-space scatter of the scored universe
+  experiment               Side-by-side backtest of control variants A-G across windows
+                           (--days 90,180,365, --variants A_baseline,..., --scope; no writes)
   fmp <SUB>                FMP cache operations (status, backfill, validate)
-  config <SUB>             config maintenance (sub: migrate-scoring)
   snapshots <SUB>          snapshot maintenance (sub: rescore)
   tune-etf-allocation      Gated ETF/core sleeve allocation tournament (--days, --mode regime|defensive,
                            --universe configured_only, --random-topk N, --apply)
   report-etf-allocation    Print ETF/core sleeve diagnostics for the current config (--days)
+
 OPTIONS (run)
   --skip-data              Reuse existing CSV data
   --op-mode safe|automated|no-sentiment
@@ -573,7 +495,8 @@ OPTIONS (fmp)
   fmp backfill-statements --symbols current|AAPL,MSFT|path.csv [--kinds income-statement,...]
                           [--limit N] [--max-symbols N] [--force]
   fmp backfill-delisted [--max-pages N]
-  fmp build-dead-universe [--min-adv N] [--fetch-prices] [--max-symbols N]
+  fmp build-dead-universe [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--min-adv N]
+                          [--fetch-prices] [--max-symbols N]
 
 OPTIONS (any command)
   --config PATH            Use a different YAML config (default: cfg/config.yaml).

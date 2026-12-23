@@ -37,35 +37,10 @@ Public API
 ----------
 apply_preset_to_frozen(base_frozen, preset_name) -> set[int]
 list_presets()                                   -> list[tuple[str, str]]
-validate_preset(preset_name)                     -> None  (raises on unknown/phase2 stub)
+validate_preset(preset_name)                     -> None  (raises on unknown name)
 """
 
 from __future__ import annotations
-
-# All non-archetype base params (slots 0-15). apply_preset_to_frozen() seeds these
-# frozen before applying a preset's `unfreeze`, so a preset opens ONLY what it lists —
-# the four score weights / sell rules / momentum sub-weights can never silently drift.
-_NON_ARCHETYPE_PATHS: tuple[str, ...] = (
-    "score_weights.value",
-    "score_weights.quality",
-    "score_weights.income",
-    "score_weights.momentum",
-    "index_pct",
-    "metric_threshold",
-    "sell_rules.take_profit_pct",
-    "sell_rules.sell_weak_value_below",
-    "sell_rules.trailing_stop_pct",
-    "scoring.factors.value.pe_weight",
-    "scoring.momentum_inputs.weights.rs_3m",
-    "scoring.momentum_inputs.weights.rs_6m",
-    "scoring.momentum_inputs.weights.risk_adj_3m",
-    "scoring.momentum_inputs.weights.trend_structure",
-    "scoring.momentum_inputs.weights.return_1m",
-    "scoring.momentum_inputs.weights.return_5d",
-    # peer-2 add-on slots (appended at the end of the vector)
-    "scoring.momentum_inputs.weights.rel_volume",
-    "scoring.factors.value.benchmark_blend",
-)
 
 # Reused building blocks (keeps composite presets in sync with their parts).
 _CORE_WEIGHTS = (
@@ -90,6 +65,18 @@ _MOMENTUM_INPUTS = (
     # peer-2: volume confirmation (5d/63d dollar-volume ratio)
     "scoring.momentum_inputs.weights.rel_volume",
 )
+# All non-archetype base params (slots 0-15) plus the peer-2 add-on slots.
+# apply_preset_to_frozen() seeds these frozen before applying a preset's `unfreeze`, so
+# a preset opens ONLY what it lists — the four score weights / sell rules / momentum
+# sub-weights can never silently drift.
+_NON_ARCHETYPE_PATHS: tuple[str, ...] = (
+    *_CORE_WEIGHTS,
+    "index_pct",
+    *_CORE_EXITS,
+    "scoring.factors.value.pe_weight",
+    *_MOMENTUM_INPUTS,  # incl. the peer-2 rel_volume add-on slot
+    "scoring.factors.value.benchmark_blend",  # peer-2 add-on slot
+)
 _ARCH_FIELDS = (
     "harvest_profit_threshold",
     "trim_profit_threshold",
@@ -107,25 +94,21 @@ _PRESETS: dict[str, dict] = {
     "active_core_weights": {
         "description": "All 4 score weights (value, quality, income, momentum).",
         "unfreeze": list(_CORE_WEIGHTS),
-        "phase2": False,
     },
     "active_exits": {
         "description": "Exit / stop / threshold rules (metric_threshold, take_profit, "
         "sell_weak_value_below, trailing_stop). Score weights stay at defaults.",
         "unfreeze": list(_CORE_EXITS),
-        "phase2": False,
     },
     "active_factor_internals": {
         "description": "Value PE weight + all 6 momentum-input weights. "
         "Score weights stay at defaults.",
         "unfreeze": ["scoring.factors.value.pe_weight", *_MOMENTUM_INPUTS],
-        "phase2": False,
     },
     "active_full_safe": {
         "description": "Score weights + core exit rules combined (core_weights ∪ exits). "
         "Leaves momentum-input internals frozen. Conservative but broad.",
         "unfreeze": [*_CORE_WEIGHTS, *_CORE_EXITS],
-        "phase2": False,
     },
     "active_alpha_engine": {
         "description": "Full high-risk alpha engine: momentum-led selection in bull "
@@ -141,7 +124,6 @@ _PRESETS: dict[str, dict] = {
             "regime.bullish.momentum_tilt",
             "regime.defensive.mean_reversion_blend",
         ],
-        "phase2": False,
     },
     "active_scoring_blends": {
         "description": "Price-derived factor blends: scoring.quality_low_vol_blend (48) + "
@@ -153,7 +135,6 @@ _PRESETS: dict[str, dict] = {
             "scoring.quality_low_vol_blend",
             "scoring.momentum_residual_blend",
         ],
-        "phase2": False,
     },
     "active_value_benchmark": {
         "description": "peer-2 value sector-benchmark blend (scoring.factors.value."
@@ -161,7 +142,6 @@ _PRESETS: dict[str, dict] = {
         "sector norms blended into value_score. Frozen OFF in config; "
         "adopt only on forward-IC + OOS evidence.",
         "unfreeze": ["scoring.factors.value.benchmark_blend"],
-        "phase2": False,
     },
     # ── Selection / sizing / cadence ──────────────────────────────────────────
     "active_candidate_filters": {
@@ -172,7 +152,6 @@ _PRESETS: dict[str, dict] = {
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
         ],
-        "phase2": False,
     },
     "active_position_sizing": {
         "description": "Breadth / sizing — does the active sleeve do better concentrated "
@@ -183,7 +162,6 @@ _PRESETS: dict[str, dict] = {
             "risk.max_buys_per_rebalance",
             "candidate_selection.max_candidates",
         ],
-        "phase2": False,
     },
     "active_rebalance_cooldown": {
         "description": "Rebalance cadence + re-buy cooldowns: rebalance_frequency_days "
@@ -195,7 +173,6 @@ _PRESETS: dict[str, dict] = {
             "backtest.cooldown_days_after_sell",
             "backtest.cooldown_days_after_stopout",
         ],
-        "phase2": False,
     },
     "contribution_timing": {
         "description": "Buy-the-dip contribution overlay: multiplier mapping "
@@ -214,7 +191,6 @@ _PRESETS: dict[str, dict] = {
             "contribution_timing.dip_signal.weights.drawdown_20d",
             "contribution_timing.dip_signal.weights.drawdown_60d",
         ],
-        "phase2": False,
     },
     # ── Regime (scoring-only) ─────────────────────────────────────────────────
     "active_regime_tilt": {
@@ -226,7 +202,6 @@ _PRESETS: dict[str, dict] = {
         "unfreeze": [
             "regime.bullish.momentum_tilt",
         ],
-        "phase2": False,
     },
     "active_regime_tilt_plus_weights": {
         "description": "Regime tilt + a full re-tune of the base book (all 4 score weights "
@@ -238,7 +213,6 @@ _PRESETS: dict[str, dict] = {
             *_CORE_WEIGHTS,
             *_CORE_EXITS,
         ],
-        "phase2": False,
     },
     # ── Exit decision ─────────────────────────────────────────────────────────
     "active_exit_floors": {
@@ -252,7 +226,6 @@ _PRESETS: dict[str, dict] = {
             "exit_decision.strong_quality_review_floor",
             "exit_decision.thesis_intact_review_floor",
         ],
-        "phase2": False,
     },
     "active_opportunity_cost": {
         "description": "Opportunity-cost stall exit (max hold WITHOUT progress): "
@@ -265,44 +238,37 @@ _PRESETS: dict[str, dict] = {
             "exit_decision.opportunity_cost.reclaim_band",
             "exit_decision.opportunity_cost.progress_momentum_floor",
         ],
-        "phase2": False,
     },
     # ── Archetype lifecycle (slots 16-39) — one preset per archetype ──────────
     "active_quality_compounders": {
         "description": "Test whether quality_compounder archetype can beat SPY with "
         "longer holds, wider stops, and higher harvest thresholds.",
         "unfreeze": _archetype_unfreeze("quality_compounder"),
-        "phase2": False,
     },
     "active_legacy_turnaround": {
         "description": "Test whether legacy_turnaround names earn their place with tighter "
         "harvests/stops and shorter holds. Tunes legacy_turnaround lifecycle.",
         "unfreeze": _archetype_unfreeze("legacy_turnaround"),
-        "phase2": False,
     },
     "active_speculative_momentum": {
         "description": "Test whether momentum/speculative names can create alpha when "
         "capped and exited quickly. Tunes spec_momentum lifecycle only.",
         "unfreeze": _archetype_unfreeze("speculative_momentum"),
-        "phase2": False,
     },
     "active_value_recovery": {
         "description": "Test whether value/recovery names work when filtered for "
         "quality and improving momentum. Tunes value_recovery lifecycle.",
         "unfreeze": _archetype_unfreeze("value_recovery"),
-        "phase2": False,
     },
     "active_defensive_income": {
         "description": "Test whether income names actually add active alpha or should "
         "just be ETF exposure. Tunes defensive_income lifecycle only.",
         "unfreeze": _archetype_unfreeze("defensive_income"),
-        "phase2": False,
     },
     "active_core_default": {
         "description": "Tune the core_default (fallback) archetype lifecycle — the policy "
         "applied to names that match no specialised archetype.",
         "unfreeze": _archetype_unfreeze("core_default"),
-        "phase2": False,
     },
     "active_archetype_lifecycle": {
         "description": "Tune ALL archetype lifecycle thresholds (trim/harvest/trail/hold "
@@ -319,7 +285,6 @@ _PRESETS: dict[str, dict] = {
             )
             for f in _ARCH_FIELDS
         ],
-        "phase2": False,
     },
     "active_archetype_rotation": {
         "description": "Test whether some archetypes should be capped, favored, or "
@@ -330,7 +295,6 @@ _PRESETS: dict[str, dict] = {
             "archetype_management.value_recovery.harvest_profit_threshold",
             "archetype_management.defensive_income.harvest_profit_threshold",
         ],
-        "phase2": False,
     },
     "active_archetype_alpha": {
         "description": "Safer combined archetype preset — tunes harvest + trailing stop "
@@ -342,7 +306,6 @@ _PRESETS: dict[str, dict] = {
             "archetype_management.speculative_momentum.harvest_profit_threshold",
             "archetype_management.speculative_momentum.trailing_stop_pct",
         ],
-        "phase2": False,
     },
     # ── Interaction-cluster meta-presets ──────────────────────────────────────
     # Curated unions of parameters that CO-DETERMINE one decision surface, so they
@@ -360,7 +323,6 @@ _PRESETS: dict[str, dict] = {
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
         ],
-        "phase2": False,
     },
     "active_momentum_engine": {
         "description": "Momentum-emphasis cluster: momentum score weight + all 6 momentum "
@@ -372,7 +334,6 @@ _PRESETS: dict[str, dict] = {
             "regime.bullish.momentum_tilt",
             "scoring.momentum_residual_blend",
         ],
-        "phase2": False,
     },
     "active_exit_ladder": {
         "description": "Exit-ladder cluster — everything that fires on a held position: "
@@ -390,7 +351,6 @@ _PRESETS: dict[str, dict] = {
             "exit_decision.opportunity_cost.reclaim_band",
             "exit_decision.opportunity_cost.progress_momentum_floor",
         ],
-        "phase2": False,
     },
     "active_breadth_turnover": {
         "description": "Breadth/turnover cluster: position sizing (max_single_position, "
@@ -408,7 +368,6 @@ _PRESETS: dict[str, dict] = {
             "backtest.cooldown_days_after_stopout",
             "sell_rules.trailing_stop_pct",
         ],
-        "phase2": False,
     },
     "active_quality_stack": {
         "description": "Quality cluster — the quality tilt across score/gate/exit: quality "
@@ -420,7 +379,6 @@ _PRESETS: dict[str, dict] = {
             "candidate_selection.min_quality_score",
             "exit_decision.strong_quality_review_floor",
         ],
-        "phase2": False,
     },
     # ── ETF/core sleeve allocation (scope == "etf_allocation" only) ────────────
     # These unfreeze the regime×bucket ETF weight slots. They are inert under any
@@ -443,7 +401,6 @@ _PRESETS: dict[str, dict] = {
                 "small_cap",
             )
         ],
-        "phase2": False,
     },
     "etf_defensive_only": {
         "description": "Tune ONLY the defensive-regime ETF bucket weights; bullish/neutral "
@@ -460,7 +417,6 @@ _PRESETS: dict[str, dict] = {
                 "small_cap",
             )
         ],
-        "phase2": False,
     },
 }
 
@@ -477,7 +433,7 @@ def split_preset_names(preset: str) -> list[str]:
 def validate_preset(preset_name: str) -> None:
     """
     Validate a preset spec (single or composed). Raise ValueError for an unknown
-    name / empty spec, NotImplementedError for a Phase 2 stub.
+    name / empty spec.
     """
     names = split_preset_names(preset_name)
     if not names:
@@ -486,11 +442,6 @@ def validate_preset(preset_name: str) -> None:
         if name not in _PRESETS:
             known = ", ".join(sorted(_PRESETS))
             raise ValueError(f"Unknown preset {name!r}. Available: {known}")
-        if _PRESETS[name].get("phase2"):
-            raise NotImplementedError(
-                f"Preset {name!r} is a Phase 2 stub (its config params are not yet "
-                "wired into the params vector)."
-            )
 
 
 def apply_preset_to_frozen(base_frozen: set[int], preset_name: str) -> set[int]:

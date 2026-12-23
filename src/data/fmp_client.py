@@ -89,6 +89,11 @@ def calls_remaining() -> int | None:
     return max(0, _DAILY_CAP - _load_quota().get("count", 0))
 
 
+def _asof_iso(asof: datetime.date | str) -> str:
+    """ISO date string for a date or an ISO-prefixed string (shared by the feature modules)."""
+    return asof[:10] if isinstance(asof, str) else asof.isoformat()
+
+
 def _safe(symbol: str) -> str:
     """Filename-safe symbol — odd tickers carry '/', '.', ':' (preferreds, foreign, units)."""
     return symbol.replace("/", "_").replace("\\", "_").replace(":", "_")

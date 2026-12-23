@@ -24,7 +24,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .fmp_client import _price_path
+from .fmp_client import _asof_iso, _price_path
 
 logger = logging.getLogger(__name__)
 
@@ -82,12 +82,6 @@ class PriceSeriesCache:
         if df.empty:
             return None
         return df.index.to_numpy(dtype=str), df["close"].to_numpy(dtype=float)
-
-
-def _asof_iso(asof: _dt.date | str) -> str:
-    if isinstance(asof, str):
-        return asof[:10]
-    return asof.isoformat()
 
 
 def _window_asof(cache: PriceSeriesCache, symbol: str, iso: str) -> np.ndarray | None:

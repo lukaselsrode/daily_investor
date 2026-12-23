@@ -17,7 +17,14 @@ from __future__ import annotations
 import numpy as np
 import streamlit as st
 
-from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS
+from ui.utils import (
+    BACKTEST_MODES,
+    LOOKAHEAD_LABELS,
+    fmt_horizon_heatmap,
+    fmt_seed_stability,
+    profile_selectors,
+    render_overlay_banner,
+)
 
 # ---------------------------------------------------------------------------
 # Chart helpers (unchanged from previous implementation)
@@ -259,19 +266,6 @@ def _scatter_chart(df):
     st.plotly_chart(fig, width="stretch")
 
 
-def _summary_cards(summary) -> None:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Median excess return", f"{summary.median_excess_return:+.1%}")
-    c2.metric("Median Sharpe", f"{summary.median_sharpe:.3f}")
-    c3.metric("% Beating benchmark", f"{summary.pct_beating_benchmark:.0%}")
-    c4.metric("Robust score", f"{summary.robust_score:.4f}")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Median strategy return", f"{summary.median_strategy_return:+.1%}")
-    c2.metric("Median benchmark return", f"{summary.median_benchmark_return:+.1%}")
-    c3.metric("Median max drawdown", f"{summary.median_drawdown:.1%}")
-    c4.metric("Worst-decile drawdown", f"{summary.worst_decile_drawdown:.1%}")
-
-
 # ---------------------------------------------------------------------------
 # New: horizon heatmap + seed heatmap
 # ---------------------------------------------------------------------------
@@ -284,19 +278,6 @@ def _horizon_heatmap(scan_result) -> None:
         return
     st.subheader("Horizon heatmap")
 
-    # Format for display
-    disp = df.copy()
-    for col in ["median excess", "median DD"]:
-        if col in disp.columns:
-            disp[col] = disp[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
-    for col in ["median Sharpe", "robust score"]:
-        if col in disp.columns:
-            disp[col] = disp[col].map(lambda v: f"{v:.3f}" if not (v != v) else "—")
-    if "% beating" in disp.columns:
-        disp["% beating"] = disp["% beating"].map(lambda v: f"{v:.0%}" if not (v != v) else "—")
-    if "horizon (days)" in disp.columns:
-        disp["horizon (days)"] = disp["horizon (days)"].astype(str) + "d"
-
     overfit = scan_result.overfit_warning_score()
     if overfit > 0.5:
         st.warning(
@@ -307,7 +288,7 @@ def _horizon_heatmap(scan_result) -> None:
     elif overfit > 0.2:
         st.info(f"Moderate horizon inconsistency (overfit score: {overfit:.0%}).")
 
-    st.dataframe(disp, width="stretch", hide_index=True)
+    st.dataframe(fmt_horizon_heatmap(df), width="stretch", hide_index=True)
 
 
 def _seed_heatmap(scan_result) -> None:
@@ -317,13 +298,7 @@ def _seed_heatmap(scan_result) -> None:
         return  # only interesting when multiple seeds
     st.subheader("Seed stability")
 
-    disp = df.copy()
-    for col in df.columns:
-        if col == "seed":
-            continue
-        disp[col] = disp[col].map(lambda v: f"{v:+.1%}" if not (v != v) else "—")
-
-    st.dataframe(disp, width="stretch", hide_index=True)
+    st.dataframe(fmt_seed_stability(df), width="stretch", hide_index=True)
     st.caption(
         "Each row is a different random seed. Similar values across rows → "
         "results are seed-stable. Large variance → config is sensitive to luck."
@@ -354,17 +329,9 @@ def _scan_kpi_row(scan_result) -> None:
 
 
 def render() -> None:
-    from tuning.profiles import (
-        HORIZON_PROFILES,
-        ROBUSTNESS_PROFILES,
-        effort_caption,
-        expand_run_matrix,
-        total_simulations,
-    )
+    from tuning.profiles import effort_caption, expand_run_matrix, total_simulations
 
     # Surface the regime de-risk overlay state (active when frac>0).
-    from ui.utils import render_overlay_banner
-
     render_overlay_banner()
 
     # ── Scope ──────────────────────────────────────────────────────────────
@@ -389,33 +356,7 @@ def render() -> None:
     # ── Profile selectors ─────────────────────────────────────────────────
     col_r, col_h, col_days = st.columns([1, 1, 1])
 
-    with col_r:
-        robustness = st.selectbox(
-            "Robustness",
-            list(ROBUSTNESS_PROFILES),
-            index=1,  # default: standard
-            format_func=lambda k: {
-                "quick": "Quick — fast sanity check",
-                "standard": "Standard — normal research",
-                "deep": "Deep — stronger robustness",
-                "exhaustive": "Exhaustive — overnight",
-            }[k],
-            key="rw_robustness",
-        )
-
-    with col_h:
-        horizon = st.selectbox(
-            "Horizon profile",
-            list(HORIZON_PROFILES),
-            index=3,  # default: mixed
-            format_func=lambda k: {
-                "short": "Short-term (30–90d)",
-                "medium": "Medium-term (90–180d)",
-                "long": "Long-term (180–365d)",
-                "mixed": "Mixed (30–365d)",
-            }[k],
-            key="rw_horizon",
-        )
+    robustness, horizon = profile_selectors(col_r, col_h, "rw")
 
     with col_days:
         n_days_load = st.slider(
