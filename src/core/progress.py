@@ -47,12 +47,40 @@ _plan_titles: list[str] = []
 #   track_start(tid, label, total, unit) · track_update(tid, completed, note)
 #   track_end(tid, summary, failed) · ask(prompt) -> str
 _sink = None
+_observer = None
+
+
+@contextmanager
+def reporting_to(observer):
+    """Capture run events even with line output, without intercepting input or bars."""
+    global _observer
+    previous = _observer
+    _observer = observer
+    try:
+        yield
+    finally:
+        _observer = previous
 
 
 def set_sink(sink) -> None:
     """Install (or with None, remove) the object that receives all progress events."""
     global _sink
     _sink = sink
+
+
+def observation_scope():
+    """Identity of the current run, or None outside an observed command."""
+    return _observer if _observer is not None else _sink
+
+
+def observe(topic: str, **fields) -> None:
+    """Publish a structured, non-authoritative event. Never affect a decision."""
+    sink = _sink or _observer
+    if sink is not None and hasattr(sink, "observe"):
+        try:
+            sink.observe(topic, **fields)
+        except Exception:
+            pass  # an observer must not break an order or retry a provider request
 
 
 def plan(steps: list[tuple[str, float]]) -> None:
@@ -63,8 +91,9 @@ def plan(steps: list[tuple[str, float]]) -> None:
     weights for the overall bar and its estimate — never a deadline."""
     global _plan_titles
     _plan_titles = [t for t, _ in steps]
-    if _sink is not None:
-        _sink.plan([(t, float(s)) for t, s in steps])
+    sink = _sink or _observer
+    if sink is not None:
+        sink.plan([(t, float(s)) for t, s in steps])
 
 
 def _plan_position(title: str) -> str:
@@ -76,14 +105,16 @@ def _plan_position(title: str) -> str:
 
 def metric(key: str, value: str) -> None:
     """Publish a headline value (cash, regime) to a dashboard. No-op in line mode."""
-    if _sink is not None:
-        _sink.metric(key, str(value))
+    sink = _sink or _observer
+    if sink is not None:
+        sink.metric(key, str(value))
 
 
 def bump(key: str, n: int = 1) -> None:
     """Add to a dashboard counter (buys, sells). No-op in line mode."""
-    if _sink is not None:
-        _sink.bump(key, int(n))
+    sink = _sink or _observer
+    if sink is not None:
+        sink.bump(key, int(n))
 
 
 def read_input(prompt: str) -> str:
@@ -172,6 +203,8 @@ def stage(title: str, detail: str = "") -> None:
             note(f"{title}: {detail}")
         return
     _stage_no += 1
+    if _observer is not None and _sink is None:
+        _observer.stage(_stage_no, title, detail)
     if _sink is not None:
         _sink.stage(_stage_no, title, detail)
         return
@@ -214,6 +247,9 @@ def background_stage(title: str, detail: str = "") -> Iterator[None]:
     """
     t0 = time.monotonic()
     sink = _sink
+    observer = _observer if sink is None else None
+    if observer is not None:
+        observer.stage_begin(title, detail)
     label = f"{title}{' — ' + detail if detail else ''}"
     if sink is not None and hasattr(sink, "stage_begin"):
         sink.stage_begin(title, detail)
@@ -229,6 +265,8 @@ def background_stage(title: str, detail: str = "") -> Iterator[None]:
         raise
     finally:
         _thread.background = outer
+        if observer is not None:
+            observer.stage_end(title, failed)
         took = _fmt_clock(time.monotonic() - t0)
         if sink is not None and hasattr(sink, "stage_end"):
             sink.stage_end(title, failed)
@@ -240,14 +278,14 @@ def background_stage(title: str, detail: str = "") -> Iterator[None]:
 
 def stage_result(title: str, message: str, *, warning: bool = False) -> None:
     """Persist an outcome after its progress bar disappears."""
-    sink = _sink
+    sink = _sink or _observer
     if sink is not None and hasattr(sink, "stage_result"):
         sink.stage_result(title, message, warning)
 
 
 def decision(row: dict) -> None:
     """Mirror a recorded decision; the dashboard never determines the action."""
-    sink = _sink
+    sink = _sink or _observer
     if sink is not None and hasattr(sink, "decision"):
         try:
             sink.decision(row)
@@ -257,7 +295,7 @@ def decision(row: dict) -> None:
 
 def finish_stage(title: str) -> None:
     """Stop the foreground timer before waiting for parallel work, if displayed."""
-    sink = _sink
+    sink = _sink or _observer
     if sink is not None and hasattr(sink, "finish_stage"):
         sink.finish_stage(title)
 

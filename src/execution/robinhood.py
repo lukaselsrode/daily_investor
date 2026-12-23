@@ -15,7 +15,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import pandas as pd
 
+from core import progress
+
 from .base import BrokerAdapter, OrderResult
+from .order_observer import OrderObserver
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +169,7 @@ class RobinhoodBroker(BrokerAdapter):
         except Exception as e:
             if "mfa_required" in str(e).lower() and not mfa_code:
                 from core.progress import read_input
+
                 mfa_code = read_input("Enter MFA code: ").strip()
                 resp = self._rb.login(
                     username=username, password=password, mfa_code=mfa_code, store_session=True
@@ -271,6 +275,26 @@ class RobinhoodBroker(BrokerAdapter):
     # Buy orders
     # ------------------------------------------------------------------
 
+    def _report_order(self, method, *args, **kwargs):
+        # Isolate reporting even when an adapter is reused between commands.
+        try:
+            scope = progress.observation_scope()
+            if scope is None:
+                return
+            observer = getattr(self, "_order_observer", None)
+            if observer is None or observer.scope is not scope:
+                observer = self._order_observer = OrderObserver(scope)
+            getattr(observer, method)(*args, **kwargs)
+        except Exception:
+            progress.observe(
+                "outcome", status="COMPLETED WITH WARNINGS", reason="Order observation unavailable"
+            )
+
+    def reconcile_run_orders(self):
+        poll = getattr(getattr(self._rb, "orders", None), "get_stock_order_info", None)
+        self._report_order("reconcile", poll)
+        self._order_observer = None
+
     def _await_order_state(self, order_id: str, initial_state: str) -> tuple[str, str]:
         """Poll a just-placed order until it reaches a terminal state or the
         settle timeout expires. Returns (state, detail); detail is non-empty only
@@ -288,6 +312,7 @@ class RobinhoodBroker(BrokerAdapter):
             except Exception as exc:  # read-only probe — never fail the order on it
                 logger.debug(f"order {order_id[:8]} state poll failed: {exc}")
                 break
+            self._report_order("update", order_id, info)
             state = str(info.get("state") or state)
             if state == "filled":
                 break
@@ -300,6 +325,7 @@ class RobinhoodBroker(BrokerAdapter):
         return state, detail
 
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
+        res = None
         try:
             res = self._retry(
                 self._rb.orders.order_buy_fractional_by_price,
@@ -311,6 +337,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"{symbol}: fractional buy exception: {e}")
             return OrderResult(symbol, "buy", amount, 0.0, False, None, "error", str(e))
         finally:
+            self._report_order("submitted", symbol, "buy", res, amount=amount)
             time.sleep(1.5)
 
         if res and res.get("id"):
@@ -336,6 +363,7 @@ class RobinhoodBroker(BrokerAdapter):
         return OrderResult(symbol, "buy", amount, 0.0, False, None, "rejected", detail)
 
     def buy_whole(self, symbol: str, quantity: int) -> OrderResult:
+        res = None
         try:
             res = self._retry(
                 self._rb.orders.order_buy_market,
@@ -347,6 +375,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"{symbol}: whole-share market order failed: {e}")
             return OrderResult(symbol, "buy", 0.0, float(quantity), False, None, "error", str(e))
         finally:
+            self._report_order("submitted", symbol, "buy", res, quantity=quantity)
             time.sleep(1.5)
 
         if res and res.get("id"):
@@ -430,6 +459,7 @@ class RobinhoodBroker(BrokerAdapter):
             )
 
         is_fractional = quantity != int(quantity)
+        res = None
         try:
             if is_fractional:
                 res = self._retry(
@@ -450,6 +480,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"Sell order exception for {symbol}: {e}")
             return OrderResult(symbol, "sell", 0.0, quantity, False, None, "error", str(e))
         finally:
+            self._report_order("submitted", symbol, "sell", res, quantity=quantity)
             time.sleep(1.5)
 
         if not res:
@@ -522,8 +553,15 @@ class RobinhoodBroker(BrokerAdapter):
                     committed += float(order.get("quantity", 0)) * float(order.get("price", 0))
 
             available = cash - committed
+            progress.observe(
+                "allocation", phase="update", cash=max(0.0, available), committed=committed
+            )
         except Exception as e:
             logger.warning(f"Could not subtract pending orders from cash: {e}")
+            progress.observe("allocation", phase="update", cash=cash, committed=None)
+            progress.observe(
+                "health", source="Cash", status="degraded", detail="Pending commitments unavailable"
+            )
             available = cash
 
         logger.info(

@@ -23,6 +23,8 @@ import logging
 import numpy as np
 import pandas as pd
 
+from core.progress import observe
+
 from .fmp_client import _asof_iso, _price_path, statement
 
 logger = logging.getLogger(__name__)
@@ -424,6 +426,13 @@ def _guard_stale_dividend_history(
         return False
     # The Nth percentile of last ex-DATES is the (100-N)th percentile of their AGES.
     age_days = int(np.percentile(ages, 100.0 - _DIVIDEND_FRESHNESS_PERCENTILE))
+    observe(
+        "health",
+        source="Dividend history",
+        status="degraded" if age_days > _DIVIDEND_CACHE_STALE_DAYS else "healthy",
+        detail=f"Freshness benchmark {age_days}d · {len(ages):,} symbols"
+        + (" · growth/streak suppressed" if age_days > _DIVIDEND_CACHE_STALE_DAYS else ""),
+    )
     if age_days <= _DIVIDEND_CACHE_STALE_DAYS:
         return False
     newest = a64 - np.timedelta64(age_days, "D")
@@ -479,6 +488,12 @@ def _warn_stale_statements(
     if len(ages) == 0:
         return False
     median_age = float(np.median(ages))
+    observe(
+        "health",
+        source="Statements",
+        status="degraded" if median_age > _STATEMENT_STALE_MEDIAN_AGE_DAYS else "healthy",
+        detail=f"Median filing age {median_age:.0f}d · {len(ages):,} symbols",
+    )
     if median_age <= _STATEMENT_STALE_MEDIAN_AGE_DAYS:
         return False
     logger.error(

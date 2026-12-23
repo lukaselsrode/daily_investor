@@ -744,6 +744,7 @@ def get_news_df(
 
 def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
     from core.progress import note as _note
+    from core.progress import observe
     from core.progress import stage as _stage
 
     _stage("News", f"{len(tickers):,} tickers in the universe")
@@ -770,6 +771,15 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
                 )
                 logger.warning(msg)
                 _note(msg)
+            observe(
+                "health",
+                source="News",
+                mode="cached",
+                status="degraded"
+                if age_h is None or age_h > NEWS_SKIP_FETCH_WARN_HOURS
+                else "cached",
+                detail=f"{age_txt} · {_article_share(cached):.1%} with articles",
+            )
             return cached
         logger.warning(
             "--skip-fetch-news set but no valid cached news exists "
@@ -791,6 +801,13 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
                 "Set NEWS_FORCE_REFETCH=1 to force."
             )
             logger.info("Reusing recent news scrape (%d symbols).", len(cached))
+            observe(
+                "health",
+                source="News",
+                mode="cached",
+                status="cached",
+                detail=f"{len(cached):,} symbols · {_article_share(cached):.1%} with articles",
+            )
             return cached
 
     held = _held_symbols()
@@ -834,12 +851,19 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
     for t in tickers:
         news_by_symbol.setdefault(t, [])
 
-
     news_df = pd.DataFrame(
         [{"symbol": sym, "news": json.dumps(articles)} for sym, articles in news_by_symbol.items()]
     )
     news_df = _enrich_news_with_social(news_df)
-    if not _is_valid_news_scrape(news_df):
+    valid = _is_valid_news_scrape(news_df)
+    observe(
+        "health",
+        source="News",
+        mode="incremental" if reuse else "full",
+        status="healthy" if valid else "degraded",
+        detail=f"{len(to_fetch):,} requested · {len(reuse):,} reused · {_article_share(news_df):.1%} with articles",
+    )
+    if not valid:
         # Nothing better exists to keep (the per-ticker guard above already carried
         # over every article still inside the feed window) — but say so loudly; the
         # reuse paths will refuse this file.

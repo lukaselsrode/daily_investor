@@ -86,6 +86,12 @@ def mask_stale_dividends(df: pd.DataFrame, today: dt.date) -> None:
         ):
             stale.add(symbol)
     if stale:
+        progress.observe(
+            "health",
+            source="Dividend guard",
+            status="degraded",
+            detail=f"{len(stale):,} unverified; growth and streak suppressed",
+        )
         df.loc[df["symbol"].isin(stale), cols] = float("nan")
         logger.warning(
             "dividend cache is STALE or unverified for %d symbols; ignoring growth and streak",
@@ -199,3 +205,18 @@ def maintain(
     warning = any(word in result for word in ("failed", "deferred", "skipped", "no data", "HTTP"))
     logger.log(logging.WARNING if warning else logging.INFO, "FMP cache: %s", result)
     progress.stage_result("FMP cache", result, warning=warning)
+    if result == "disabled" or result.startswith(("skipped:", "deferred:", "failed:")):
+        mode = "not refreshed"
+    elif result.startswith("current:"):
+        mode = "current"
+    elif "updated" in result:
+        mode = "maintenance"
+    else:
+        mode = "deferred"
+    progress.observe(
+        "health",
+        source="FMP cache",
+        mode=mode,
+        status="disabled" if result == "disabled" else "degraded" if warning else "healthy",
+        detail=result,
+    )

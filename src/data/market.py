@@ -46,15 +46,29 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
     refresh=True forces re-fetch from Robinhood + yfinance.
     refresh=False returns cached CSV data.
     """
+    from core.progress import observe
+
     held: set[str] = set()
     if refresh:
         try:
             held = set(rb.build_holdings() or {})
+            observe(
+                "health",
+                source="Holdings universe",
+                status="healthy",
+                detail=f"{len(held)} broker symbols",
+            )
         except Exception as e:
             # A failed broker login must not silently shrink the universe: held
             # ETFs/benchmarks (SPY, ...) are only ever in it BECAUSE they are
             # held, so without this they drop out of the day's snapshot.
             held = _cached_held_symbols()
+            observe(
+                "health",
+                source="Holdings universe",
+                status="degraded",
+                detail=f"Fallback: {len(held)} cached holdings",
+            )
             logger.warning(
                 "Could not fetch portfolio holdings (%s) — using %d symbols from "
                 "the newest cached holdings CSV instead",
@@ -72,14 +86,38 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
         news_df = get_news_df(tickers, refresh)
 
     if metrics is None or metrics.empty:
+        observe("health", source="Fundamentals", status="failed", detail="No usable rows")
         logger.warning("No fundamental data available")
         if ms_task is not None:
             ms_task.wait()
         return pd.DataFrame()
 
+    if not refresh:
+        observe(
+            "health",
+            source="Fundamentals",
+            mode="cached",
+            status="cached",
+            detail=f"{len(metrics):,} rows · not refreshed",
+        )
+        observe("funnel", label="Cached universe", count=len(tickers))
     if news_df is not None and not news_df.empty:
+        if not refresh:
+            observe(
+                "health",
+                source="News",
+                mode="cached",
+                status="cached",
+                detail=f"{len(news_df):,} rows · not refreshed",
+            )
         result = metrics.merge(news_df, on="symbol", how="left")
     else:
+        observe(
+            "health",
+            source="News",
+            status="degraded",
+            detail="No news rows; using fundamentals only",
+        )
         result = metrics.copy()
 
     # Merge the FULL market-structure enrichment (broker risk ratios, analyst
@@ -109,6 +147,9 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
                 result = result.merge(ms_df[["symbol", *add_cols]], on="symbol", how="left")
         except Exception as e:
             logger.warning("market-structure enrichment skipped: %s", e)
+            observe(
+                "health", source="Market structure", status="degraded", detail="Enrichment skipped"
+            )
 
     # Build the news co-mention graph artifact from the freshly-fetched news, then
     # derive per-node structural features and merge them into the enriched block as

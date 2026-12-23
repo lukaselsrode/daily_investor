@@ -327,6 +327,7 @@ def run_daily_strat() -> None:
 
     if not AUTO_APPROVE and not confirm("Generate new picks and run strategy?"):
         logger.info("Cancelled")
+        _progress.observe("outcome", status="CANCELLED", reason="Operator declined the run")
         return
 
     try:
@@ -346,6 +347,9 @@ def run_daily_strat() -> None:
             refresh = False
         df = generate_daily_undervalued_stocks(refresh=refresh)
     except Exception as e:
+        _progress.observe(
+            "outcome", status="FAILED", reason=f"Strategy setup failed ({type(e).__name__})"
+        )
         logger.error(f"Strategy setup failed: {e}")
         if not AUTO_APPROVE:
             _progress.read_input("Press Enter to exit...")
@@ -353,6 +357,7 @@ def run_daily_strat() -> None:
 
     cash = _broker.get_cash()
     if cash <= 0:
+        _progress.observe("outcome", status="BLOCKED", reason="No available cash")
         logger.error("No funds available — aborting strategy")
         if not AUTO_APPROVE:
             _progress.read_input("Press Enter to exit...")
@@ -375,7 +380,16 @@ def run_daily_strat() -> None:
         auto_approve=AUTO_APPROVE,
         use_sentiment=USE_SENTIMENT_ANALYSIS,
     )
-    pm.rebalance(df, regime)
+    try:
+        pm.rebalance(df, regime)
+    finally:
+        # Read back unresolved orders from THIS run only. Never submit or retry.
+        reconcile = getattr(_broker, "reconcile_run_orders", None)
+        if callable(reconcile):
+            try:
+                reconcile()
+            except Exception:
+                logger.warning("Broker readback unavailable; outstanding orders remain unverified")
 
     _progress.stage("Wrap-up", "outcome backfill")
     _maybe_fill_outcomes()

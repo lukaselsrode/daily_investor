@@ -12,6 +12,7 @@ import math
 import os
 import random
 import re
+import time
 from datetime import date, datetime, timezone
 
 import anthropic
@@ -21,6 +22,7 @@ load_dotenv()
 
 # These imports follow load_dotenv() intentionally so env vars (ANTHROPIC_API_KEY,
 # etc.) are loaded before the imported modules read them at import time.
+from core.progress import observe  # noqa: E402
 from core.utils import run_async  # noqa: E402
 
 logger = logging.getLogger("investment_bot")
@@ -754,13 +756,27 @@ async def _call_batch_async(
     for attempt in range(MAX_RETRIES):
         async with semaphore:
             try:
-                response = await _async_client.messages.create(
-                    model=_CLAUDE_MODEL,
-                    max_tokens=4096,
-                    thinking={"type": "adaptive"},
-                    system=system_prompt,
-                    messages=[{"role": "user", "content": user_prompt}],
-                )
+                started = time.monotonic()
+                response = None
+                try:
+                    response = await _async_client.messages.create(
+                        model=_CLAUDE_MODEL,
+                        max_tokens=4096,
+                        thinking={"type": "adaptive"},
+                        system=system_prompt,
+                        messages=[{"role": "user", "content": user_prompt}],
+                    )
+                finally:
+                    usage = getattr(response, "usage", None)
+                    observe(
+                        "sentiment_request",
+                        model=_CLAUDE_MODEL,
+                        seconds=time.monotonic() - started,
+                        input_tokens=getattr(usage, "input_tokens", None),
+                        output_tokens=getattr(usage, "output_tokens", None),
+                        retry=attempt > 0,
+                        failed=response is None,
+                    )
                 # Adaptive thinking emits a thinking block first — scan for the
                 # text block rather than assuming content[0].
                 if response.stop_reason == "max_tokens":
@@ -826,6 +842,7 @@ async def _run_all_batches(
 
         async def _tracked(c: list[dict]) -> dict[str, dict]:
             out = await _call_batch_async(c, action, semaphore, regime)
+            _report_verdicts(c, out, action)
             _bar.advance(len(c), note=", ".join(str(i.get("symbol", "?")) for i in c[:4]))
             return out
 
@@ -834,6 +851,26 @@ async def _run_all_batches(
     for r in chunk_results:
         merged.update(r)
     return merged
+
+
+def _report_verdicts(items, results, action):
+    for item in items:
+        symbol = item["symbol"]
+        verdict = results.get(symbol) or {}
+        try:
+            articles = len(_select_news(item.get("news_sentiment", {}), symbol)[0])
+        except Exception:
+            articles = None
+        observe(
+            "verdict",
+            symbol=symbol,
+            review=action,
+            action=verdict.get("action"),
+            confidence=verdict.get("confidence"),
+            articles=articles,
+            reason=verdict.get("reasoning", ""),
+            unavailable=not _async_client or not verdict or is_api_error_sentinel(verdict),
+        )
 
 
 def get_batch_sentiment_recommendations(
@@ -851,7 +888,7 @@ def get_batch_sentiment_recommendations(
         # A real (non-sentinel) zero-confidence HOLD: buys are declined per symbol,
         # soft sells proceed.
         logger.warning("Async client unavailable — returning neutral HOLD for all symbols")
-        return {
+        results = {
             item["symbol"]: {
                 "action": "HOLD",
                 "sentiment": "neutral",
@@ -860,5 +897,7 @@ def get_batch_sentiment_recommendations(
             }
             for item in stocks_data
         }
+        _report_verdicts(stocks_data, results, action)
+        return results
 
     return run_async(_run_all_batches(stocks_data, action, regime))

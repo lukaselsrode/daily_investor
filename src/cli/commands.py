@@ -78,6 +78,13 @@ def _login_with_timeout(login_fn: Callable[[], Any], timeout_seconds: float | No
 
 
 def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
+    from cli.run_dashboard import capture_run
+
+    with capture_run("fetch-data", "public" if skip_account_data else "account"):
+        _fetch_data(skip_account_data=skip_account_data)
+
+
+def _fetch_data(*, skip_account_data: bool) -> None:
     """
     Fetch all market data and save CSVs + snapshot — no trades placed.
 
@@ -127,6 +134,12 @@ def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
     def _pipeline() -> None:
         _progress.reset_run_clock()
         _progress.plan(_FETCH_PLAN)
+        _progress.observe(
+            "health",
+            source="Account login",
+            status="healthy" if authed else "skipped" if skip_account_data else "degraded",
+            detail="Authenticated" if authed else "Account snapshots preserved",
+        )
         logger.info("=== Fetch-Data run (no trades) ===")
 
         _progress.stage("Account", "valuation benchmarks · dividends · holdings")
@@ -163,6 +176,7 @@ def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
         logger.info("Step 4/5: universe + fundamentals + news + scoring")
         df = generate_daily_undervalued_stocks(refresh=True)
         if df.empty:
+            _progress.observe("outcome", status="FAILED", reason="Data refresh returned no symbols")
             logger.error(
                 "Data fetch returned an empty DataFrame — check credentials and connectivity"
             )
@@ -197,23 +211,25 @@ def cmd_run(
     from cli.run_dashboard import run_with_dashboard
     from core import progress as _progress
 
-    _main.login()
-
     def _pipeline() -> None:
         _progress.reset_run_clock()
         _progress.plan(_RUN_PLAN if not skip_data else _RUN_PLAN_CACHED)
         for _k in ("Cash", "Regime"):
             _progress.metric(_k, "—")
-        for _k in ("Buys", "Sells"):
+        for _k in ("Buy fills", "Sell fills"):
             _progress.bump(_k, 0)
         _main.run_daily_strat()
 
     mode = op_mode or ("automated" if _main.AUTO_APPROVE else "safe")
-    run_with_dashboard(
-        _pipeline,
-        title="Daily Investor",
-        subtitle=f"live run · {mode}" + (" · cached data" if skip_data else ""),
-    )
+    from cli.run_dashboard import capture_run
+
+    with capture_run("run", mode, skip_data):
+        _main.login()
+        run_with_dashboard(
+            _pipeline,
+            title="Daily Investor",
+            subtitle=f"live run · {mode}" + (" · cached data" if skip_data else ""),
+        )
 
 
 def cmd_backtest(

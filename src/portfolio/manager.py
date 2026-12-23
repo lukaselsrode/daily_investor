@@ -23,6 +23,7 @@ import pandas as pd
 from core.instruments import is_fund_instrument_type
 from core.progress import bump as _progress_bump
 from core.progress import metric as _progress_metric
+from core.progress import observe
 from core.progress import read_input as _progress_read_input
 from core.progress import stage as _progress_stage
 from portfolio.position_archetypes import classify_archetype
@@ -1056,6 +1057,7 @@ class PortfolioManager:
                     item for item in stocks_data if ("sell", item["symbol"]) not in _scache
                 ]
                 if sentiment_results:
+                    observe("sentiment_cache", count=len(sentiment_results))
                     logger.info(
                         f"Sentiment cache: reusing {len(sentiment_results)} sell verdict(s) "
                         f"from earlier this run: {sorted(sentiment_results)[:10]}"
@@ -1363,6 +1365,13 @@ class PortfolioManager:
                 f"stocks ${stock_amount:.2f} ({stock_amount / max(total_cash, 1e-9):.0%}) "
                 f"| cash=${total_cash:.2f}"
             )
+            observe(
+                "allocation",
+                phase="update",
+                etf_budget=etf_amount,
+                stock_budget=stock_amount,
+                remaining_budget=stock_amount,
+            )
             if etf_amount > 0 and (
                 self._auto_approve or self._confirm(f"Buy ETFs (${etf_amount:,.2f})?")
             ):
@@ -1417,6 +1426,9 @@ class PortfolioManager:
             )
             return [], [], []
 
+        observe(
+            "allocation", phase="update", stock_budget=stock_amount, remaining_budget=stock_amount
+        )
         if df.empty or stock_amount <= 0:
             logger.warning("No stock picks or no funds for stocks")
             return [], [], []
@@ -1434,11 +1446,23 @@ class PortfolioManager:
         # --- Constant gates (not threshold-dependent) ---
         df_eligible = df.copy()
 
+        def funnel(label, count, total=None):
+            observe(
+                "funnel",
+                label=label,
+                count=count,
+                total=total,
+                pass_no=getattr(self, "_report_pass", None),
+            )
+
+        funnel("Buy universe", len(df))
+
         # Active sleeve is for single-company alpha bets. Pooled vehicles (ETF/CEF/MLP/ETN)
         # belong in the ETF/index/harvest sleeves; letting them through here spends
         # alpha budget on wrappers/bonds/index products and breaks live-vs-backtest fidelity.
         if "instrument_type" in df_eligible.columns:
             df_eligible, _fund_syms = _exclude_pooled_vehicles_from_active_candidates(df_eligible)
+            funnel("Non-funds", len(df_eligible), len(df))
             if _fund_syms:
                 logger.info(
                     "Active-sleeve fund filter: excluded %d pooled vehicles: %s",
@@ -1456,6 +1480,7 @@ class PortfolioManager:
             _min_vol = RISK_LIMITS["min_liquidity_volume"]
             _vols = pd.to_numeric(df_eligible["volume"], errors="coerce").fillna(0.0)
             _illiquid = df_eligible.loc[_vols < _min_vol, "symbol"].tolist()
+            funnel("Share volume", len(df_eligible) - len(_illiquid), len(df_eligible))
             if _illiquid:
                 df_eligible = df_eligible[_vols >= _min_vol].copy()
                 logger.info(
@@ -1476,6 +1501,7 @@ class PortfolioManager:
         if _min_dv > 0 and "dollar_vol_21d" in df_eligible.columns:
             _dvs = pd.to_numeric(df_eligible["dollar_vol_21d"], errors="coerce").fillna(0.0)
             _thin = df_eligible.loc[_dvs < _min_dv, "symbol"].tolist()
+            funnel("Dollar volume", len(df_eligible) - len(_thin), len(df_eligible))
             if _thin:
                 df_eligible = df_eligible[_dvs >= _min_dv].copy()
                 logger.info(
@@ -1508,6 +1534,7 @@ class PortfolioManager:
             )
             low_rel = df_eligible[rel_scores < min_rel]["symbol"].tolist()
             df_eligible = df_eligible[rel_scores >= min_rel].copy()
+            funnel("Reliability", len(df_eligible), len(rel_scores))
             if low_rel:
                 logger.info(
                     f"Reliability gate ({min_rel:.2f}): excluded {len(low_rel)} "
@@ -1542,6 +1569,14 @@ class PortfolioManager:
                 _cash = self._broker.get_cash()
                 _etf_val = _etf_equity(_early_holdings)
                 _active_pct = (_pv - _cash - _etf_val) / max(_pv, 1.0)
+                observe(
+                    "allocation",
+                    phase="update",
+                    equity=_pv,
+                    cash=_cash,
+                    etf=_etf_val,
+                    active=_pv - _cash - _etf_val,
+                )
                 active_is_underweight = _active_pct < (1.0 - effective_index_pct)
                 if active_is_underweight:
                     logger.info(
@@ -1615,6 +1650,7 @@ class PortfolioManager:
         candidates = pd.DataFrame()
         for _fi, _thr in enumerate(_thresholds):
             _tier = df_eligible[df_eligible["value_metric"] >= _thr].copy()
+            funnel(f"Score ≥ {_thr:g}", len(_tier), len(df_eligible))
             if _fi == 0:
                 logger.info(f"Pre-filter: {len(df)} → {len(_tier)} stocks (value_metric ≥ {_thr})")
             else:
@@ -1629,7 +1665,9 @@ class PortfolioManager:
                 logger.warning(f"No stocks pass value_metric ≥ {_thr} (fallbacks exhausted)")
                 return [], df["symbol"].tolist(), []
 
+            before_cooldown = len(_tier)
             _tier, _cooled = _apply_cooldown(_tier)
+            funnel("After cooldown", len(_tier), before_cooldown)
             if _cooled:
                 logger.info(
                     f"Buy cooldown ({cooldown_days}d): excluded {len(_cooled)} "
@@ -1684,6 +1722,7 @@ class PortfolioManager:
             ["buy_to_sell_ratio"] if "buy_to_sell_ratio" in candidates.columns else []
         )
         _capped = len(candidates) > max_sc
+        before_cap = len(candidates)
         candidates = (
             candidates.sort_values(
                 sort_cols, ascending=[False] * len(sort_cols), na_position="last"
@@ -1692,6 +1731,7 @@ class PortfolioManager:
             .drop(columns=["_jittered"])
             .copy()
         )
+        funnel("Ranked shortlist", len(candidates), before_cap)
         if _capped:
             logger.info(
                 f"Candidates capped to {max_sc} (jitter={jitter_pct:.0%}, "
@@ -1748,6 +1788,7 @@ class PortfolioManager:
                     f"(disabled/below-min-score): {_to_drop[:10]}"
                 )
                 candidates = candidates[~candidates["symbol"].isin(_to_drop)].copy()
+                funnel("Archetype filter", len(candidates), len(candidates) + len(_to_drop))
                 if candidates.empty:
                     logger.warning("No candidates remain after archetype buy-filter")
                     return [], df["symbol"].tolist(), []
@@ -1814,6 +1855,7 @@ class PortfolioManager:
             }
             to_query = [item for item in stocks_data if ("buy", item["symbol"]) not in _cache]
             if cached_results:
+                observe("sentiment_cache", count=len(cached_results))
                 logger.info(
                     f"Sentiment cache: reusing {len(cached_results)} verdict(s) from "
                     f"earlier this run: {sorted(cached_results)[:10]}"
@@ -1880,6 +1922,7 @@ class PortfolioManager:
         buys_made = 0
         _cand_rank = 0
         stock_deployed = 0.0
+        sentiment_checked = sentiment_passed = risk_checked = risk_passed = 0
         # Running deployed-to-archetype tally (for max_active_weight sleeve caps)
         _arch_deployed_this_pass: dict[str, float] = {}
 
@@ -1943,6 +1986,7 @@ class PortfolioManager:
             alloc = min(max(_raw_alloc, _min_floor), remaining_stock)
 
             if sentiment_results:
+                sentiment_checked += 1
                 _sent: dict = sentiment_results.get(
                     symbol,
                     {
@@ -1962,6 +2006,7 @@ class PortfolioManager:
                     _log_skip("sentiment_gate")
                     skipped.append(symbol)
                     continue
+                sentiment_passed += 1
 
             cash = max(0.0, stock_amount - stock_deployed)
             if cash < RISK_LIMITS["min_order_amount"]:
@@ -2074,6 +2119,11 @@ class PortfolioManager:
                         # built up concentrated in one cluster (the cold-start gap).
                         is_underweight=False,
                     )
+                    observe(
+                        "allocation",
+                        phase="update",
+                        last_cluster_check=f"{symbol} · {_cluster_id_for_log} · {_cluster_cw:.1%} / {_cluster_limit:.1%} · {_cluster_decision}",
+                    )
                     if _cluster_decision == "blocked":
                         logger.info(
                             "Skipping %s: %s",
@@ -2125,6 +2175,11 @@ class PortfolioManager:
                         min_order_amount=RISK_LIMITS["min_order_amount"],
                         is_underweight=False,
                     )
+                    observe(
+                        "allocation",
+                        phase="update",
+                        last_sector_check=f"{symbol} · {_sec} · {_cur_sec_w:.1%} / {_max_sec_w:.1%} · {_sec_decision}",
+                    )
                     if _sec_decision == "blocked":
                         logger.info(
                             "Skipping %s: sector_cap %r would exceed %.0f%% of active sleeve (%s)",
@@ -2148,6 +2203,7 @@ class PortfolioManager:
                         alloc = _sec_alloc
 
             n_remaining = len(candidates) - (_cand_rank - 1)
+            risk_checked += 1
             _buy_dec = self._risk.can_buy(
                 symbol,
                 alloc,
@@ -2169,6 +2225,7 @@ class PortfolioManager:
                 _log_skip(reason, risk_ok=False, risk_reason=reason)
                 skipped.append(symbol)
                 continue
+            risk_passed += 1
 
             wash_warning = self._check_wash_sale_risk(symbol)
             if wash_warning:
@@ -2190,6 +2247,11 @@ class PortfolioManager:
                         purchased.append(symbol)
                         buys_made += 1
                         stock_deployed += adj_alloc
+                        observe(
+                            "allocation",
+                            phase="update",
+                            remaining_budget=max(0, stock_amount - stock_deployed),
+                        )
                         if _arch_pol is not None:
                             _arch_deployed_this_pass[_arch_pol.archetype] = (
                                 _arch_deployed_this_pass.get(_arch_pol.archetype, 0.0) + adj_alloc
@@ -2245,6 +2307,14 @@ class PortfolioManager:
             for sym in purchased[ws_purchased_before:]:
                 ws_alloc = next((a for s, a in whole_share_queue if s == sym), 0.0)
                 stock_deployed += ws_alloc
+
+        observe(
+            "allocation", phase="update", remaining_budget=max(0, stock_amount - stock_deployed)
+        )
+        if sentiment_checked:
+            funnel("Sentiment gate", sentiment_passed, sentiment_checked)
+        funnel("Risk approved", risk_passed, risk_checked)
+        funnel("Accepted stock buys (not fills)", len(purchased))
 
         logger.info(
             f"Buy summary: {len(purchased)} bought, {len(skipped)} skipped, {len(failed)} failed"
@@ -2318,6 +2388,7 @@ class PortfolioManager:
         it never over-allocates to ETFs.
         """
         effective_index_pct, _ = self._resolve_regime_params(regime)
+        observe("instruments", etfs=tuple(ETFS))
 
         # Reset per-run sentiment-failure flag. When sentiment is enabled but the
         # Claude API fails, the active sleeve is left undeployed; we must NOT sweep
@@ -2336,6 +2407,17 @@ class PortfolioManager:
                 for etf in ETFS
             )
             _start_active = _start_pv - _start_cash - _start_etf
+            observe(
+                "allocation",
+                phase="start",
+                equity=_start_pv,
+                cash=_start_cash,
+                etf=_start_etf,
+                active=_start_active,
+                target_index_pct=effective_index_pct,
+                regime=str(regime),
+                cash_buffer_pct=self._cash_buffer,
+            )
             logger.info(
                 f"\n{'=' * 60}\n"
                 f"PORTFOLIO SNAPSHOT (run start)\n"
@@ -2370,6 +2452,14 @@ class PortfolioManager:
                 )
                 if _conc is not None:
                     self._cluster_report = _conc
+                    observe(
+                        "allocation",
+                        phase="update",
+                        opening_sector_weight=max(_conc.sector_weights.values(), default=None),
+                        opening_cluster_weight=max(_conc.cluster_weights.values(), default=None),
+                        sector_limit=_clp.get("max_sector_weight"),
+                        cluster_limit=_clp.get("max_cluster_weight"),
+                    )
                     if _conc.has_violations:
                         logger.warning(
                             "=== CONCENTRATION WARNINGS ===\n%s",
@@ -2384,6 +2474,7 @@ class PortfolioManager:
         permanently_skipped: set[str] = set()
 
         for iteration in range(1, MAX_ITERATIONS + 1):
+            self._report_pass = iteration
             logger.info(
                 f"\n{'=' * 60}\n"
                 f"ITERATION {iteration}/{MAX_ITERATIONS} | "
@@ -2418,6 +2509,7 @@ class PortfolioManager:
                     _progress_bump("Sells", len(sold) + len(trimmed))
             except Exception as e:
                 logger.error(f"Sell phase error (iter {iteration}): {e}")
+                observe("outcome", status="FAILED", reason=f"Sell phase failed on pass {iteration}")
                 sold, trimmed = [], []
 
             cash = self._broker.get_cash()
@@ -2458,6 +2550,7 @@ class PortfolioManager:
                 permanently_skipped.update(failed)
             except Exception as e:
                 logger.error(f"Buy phase error (iter {iteration}): {e}")
+                observe("outcome", status="FAILED", reason=f"Buy phase failed on pass {iteration}")
 
             if not made_buys and not made_sells:
                 logger.info("No activity this iteration — exiting loop")
@@ -2470,6 +2563,10 @@ class PortfolioManager:
         self._broker.clear_orders_cache()
         remaining = self._broker.get_cash()
         if self._sentiment_failed:
+            observe("outcome", status="BLOCKED", reason="Sentiment unavailable; ETF sweep skipped")
+            observe(
+                "allocation", phase="update", retained=remaining, retained_reason="Sentiment outage"
+            )
             # Sentiment was enabled but the Claude API failed, so the active sleeve
             # was never deployed. Hold the leftover cash for the next run instead of
             # sweeping it into ETFs — otherwise an API outage silently routes the
@@ -2489,6 +2586,12 @@ class PortfolioManager:
                     )
                     sweep_amount = _spendable
             if sweep_amount < RISK_LIMITS["min_order_amount"]:
+                observe(
+                    "allocation",
+                    phase="update",
+                    retained=remaining,
+                    retained_reason="ETF deficit below minimum order",
+                )
                 logger.info(
                     f"ETF sweep skipped — deficit ${sweep_amount:.2f} < "
                     f"min_order ${RISK_LIMITS['min_order_amount']:.2f} "
@@ -2496,6 +2599,7 @@ class PortfolioManager:
                 )
             else:
                 etf_alloc = self._etf_weighted_split(sweep_amount, regime)
+                observe("allocation", phase="update", sweep_budget=sweep_amount)
                 logger.info(
                     f"=== CASH SWEEP: ${sweep_amount:,.2f} → ETFs "
                     f"({len(etf_alloc)} ETFs, ${remaining - sweep_amount:.2f} retained) ==="
@@ -2523,6 +2627,15 @@ class PortfolioManager:
                 for etf in ETFS
             )
             _end_active = _end_pv - _end_cash - _end_etf
+            observe(
+                "allocation",
+                phase="end",
+                equity=_end_pv,
+                cash=_end_cash,
+                etf=_end_etf,
+                active=_end_active,
+                target_index_pct=effective_index_pct,
+            )
             logger.info(
                 f"\n{'=' * 60}\n"
                 f"STRATEGY COMPLETE\n"

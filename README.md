@@ -292,6 +292,37 @@ existing refresh; there is no separate schedule or notification.
 
 ---
 
+## Run dashboard and local reports
+
+The interactive `run` command follows the active phase: pipeline → portfolio and
+recorded decisions → review. `fetch-data` is data-only. Press `?` for all controls;
+`Esc` returns to automatic mode. No view submits or cancels an order.
+
+| Keys | View |
+| --- | --- |
+| `d` / `b` / `s` / `r` | All decisions / candidates / holdings / rejected candidates |
+| `o`, arrows | Cycle priority, score, rank or symbol; navigate columns and rows |
+| `a` / `e` / `g` | Allocation and limits / broker order observations / candidate funnel |
+| `c` / `h` / `t` | Claude usage and verdicts / source health / runtime comparisons |
+| `z` / `l` / `w` | Run review / full log / warnings |
+| `f` / `q` twice | Follow the log / abort the run (does **not** cancel broker orders) |
+
+Each decision row is the latest evaluation for a symbol and role, not a fill.
+`Checks` includes repeated passes. Rejection counts refer to evaluations. Execution
+counts are by broker order, including ETF orders. Unverified amounts stay unknown;
+never infer executions from a decision, a submission or the absence of an open order.
+Check unresolved orders directly at the broker before considering another run.
+
+Both commands write a UTC-stamped `.md` + `.json` pair in `data/run_reports/`,
+including under plain/cron output. Set `DAILY_INVESTOR_REPORT_DIR` to override the
+local directory. Reports contain private portfolio data. They are diagnostic, never
+inputs to the strategy, and do not trigger additional notifications. The timing view
+compares command, mode and observed cache paths with up to ten earlier comparable
+completions; missing history is shown as a dash. Overlap is the sum of concurrent
+stage durations minus their union, **not** a benchmark against a serial run.
+Claude cost is an estimate from reported input/output tokens at standard 5.6 rates;
+unknown rates are not estimated. Provider unavailability is not a negative verdict.
+
 ## Makefile Targets
 
 ```bash

@@ -18,6 +18,8 @@ import logging
 import numpy as np
 import pandas as pd
 
+from core.progress import observe
+
 from .fmp_client import _asof_iso, _price_path
 
 logger = logging.getLogger(__name__)
@@ -150,6 +152,12 @@ def add_dollar_volume_features(
     coverage = float(df["dollar_vol_63d"].notna().mean())
 
     stale = _stale_prices(symbols, asof, cache)
+    observe(
+        "health",
+        source="FMP prices",
+        status="degraded" if stale or coverage < COVERAGE_WARN_THRESHOLD else "healthy",
+        detail=f"{coverage:.1%} volume coverage · {len(stale):,} stale",
+    )
     if stale:
         logger.warning(
             "volume_features: price cache is STALE for %d symbols — median lag %d days "

@@ -67,9 +67,13 @@ def main(argv: list[str] | None = None) -> None:
     # whatever the command printed (a backtest report, a tune diff) is printed again
     # after the screen closes so the result stays in the scrollback.
     from cli.run_dashboard import run_with_dashboard
+
     run_with_dashboard(
-        lambda: handler(rest), title=f"daily-investor {cmd}", subtitle=" ".join(rest),
-        grace_s=2.0, replay_output=True,
+        lambda: handler(rest),
+        title=f"daily-investor {cmd}",
+        subtitle=" ".join(rest),
+        grace_s=2.0,
+        replay_output=True,
     )
 
 
@@ -467,6 +471,8 @@ OPTIONS (run)
   --op-mode safe|automated|no-sentiment
 
 OPTIONS (run / fetch-data)
+  ?                        Dashboard views; Esc resumes automatic phase switching.
+  DAILY_INVESTOR_REPORT_DIR Local Markdown and JSON reports (default data/run_reports).
   FMP_AUTO_REFRESH=0       Disable automatic stale FMP checks (requires FMP_KEY).
   FMP_AUTO_MAX_CALLS       Limit checks per refresh (default 2400; respects FMP_DAILY_CAP).
   FMP_AUTO_MAX_SECONDS     Stop starting checks after 120s (run) or 1500s (fetch-data).

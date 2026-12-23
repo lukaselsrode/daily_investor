@@ -289,9 +289,10 @@ def gen_symbols_list(
             )
             return sorted(base)
 
-    from core.progress import done, stage, track
+    from core.progress import done, observe, stage, track
 
     stage("Universe", "Wikipedia indexes + Robinhood instruments catalog")
+    missing_indexes = []
     all_symbols: set[str] = set()
     # The five Wikipedia pages are independent of each other and of the Robinhood
     # catalog (another host), so they are fetched while the catalog walk runs and
@@ -301,9 +302,25 @@ def gen_symbols_list(
         instrument_symbols = _robinhood_catalog_symbols()
         with track(len(_INDEX_URLS), "Index constituents", "pages") as _bar:
             for url, page in zip(_INDEX_URLS, index_pages, strict=True):
-                all_symbols.update(page.result())
+                names = page.result()
+                if not names:
+                    missing_indexes.append(url.rsplit("/", 1)[-1].replace("_", " "))
+                all_symbols.update(names)
                 _bar.advance(note=url.rsplit("/", 1)[-1].replace("_", " ")[:40])
 
+    observe(
+        "health",
+        source="Wikipedia",
+        status="degraded" if missing_indexes else "healthy",
+        detail=f"{len(_INDEX_URLS) - len(missing_indexes)}/{len(_INDEX_URLS)} indexes parsed"
+        + (": missing " + ", ".join(missing_indexes) if missing_indexes else ""),
+    )
+    observe(
+        "health",
+        source="Robinhood catalog",
+        status="healthy" if instrument_symbols else "failed",
+        detail=f"{len(instrument_symbols):,} active instruments",
+    )
     if instrument_symbols:
         before = len(all_symbols)
         all_symbols.update(instrument_symbols)
@@ -341,9 +358,17 @@ def gen_symbols_list(
             len(previous),
             len(instrument_symbols),
         )
+        observe(
+            "health",
+            source="Universe",
+            status="degraded",
+            detail=f"Kept previous list: {len(kept):,} vs {len(all_symbols):,} returned",
+        )
+        observe("funnel", label="Cached universe", count=len(kept))
         return sorted(kept)
 
     done(f"Universe: {len(all_symbols):,} valid tickers ({invalid} invalid skipped)")
+    observe("funnel", label="Universe", count=len(all_symbols))
     store_data_as_csv("stock_tickers", ["symbol"], [[s] for s in sorted(all_symbols)])
     return sorted(all_symbols)
 

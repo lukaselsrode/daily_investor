@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.progress import observe
+
 logger = logging.getLogger(__name__)
 
 STALE_DAYS = 7
@@ -378,6 +380,7 @@ def load_market_structure(
     cache = _load_cache()
 
     stale, deferred = _select_refresh(symbols, cache)
+    refresh_failed = False
     if deferred and auto_refresh:
         logger.info(
             "market_structure: %d stale symbols deferred to later runs "
@@ -392,6 +395,19 @@ def load_market_structure(
             cache = _load_cache()
         except Exception as exc:
             logger.debug("auto-refresh of market_structure failed: %s", exc)
+            refresh_failed = True
+
+    observe(
+        "health",
+        source="Market structure",
+        status="degraded"
+        if refresh_failed or cache.empty or deferred or (stale and not auto_refresh)
+        else "healthy",
+        detail=f"{len(stale)} due · {deferred} deferred · "
+        + (
+            "refresh failed" if refresh_failed else "auto refresh" if auto_refresh else "cache only"
+        ),
+    )
 
     result: dict[str, dict] = {}
     if cache.empty:

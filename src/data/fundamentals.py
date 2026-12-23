@@ -29,6 +29,7 @@ import pandas as pd
 import robin_stocks.robinhood as rb
 import yfinance as yf
 
+from core.progress import observe
 from core.ratelimit import robinhood_limiter
 from core.utils import safe_float
 from data.background import BackgroundTask, serial_mode
@@ -187,6 +188,12 @@ def _enrich_with_quotes(symbols: list[str], fundamentals: dict[str, dict]) -> No
                 fundamentals[sym]["current_price"] = price
                 enriched += 1
     logger.info("Quote enrichment: %d/%d symbols have current_price", enriched, len(symbols))
+    observe(
+        "health",
+        source="Robinhood quotes",
+        status="degraded" if enriched < len(symbols) else "healthy",
+        detail=f"{enriched:,}/{len(symbols):,} current prices",
+    )
 
 
 def _yf_symbol(symbol: str) -> str:
@@ -503,6 +510,7 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
 
     # ~13 minutes of sequential Yahoo downloads that used to print nothing at all.
     stage("Price history", f"{n_sym:,} symbols · 230d closes from Yahoo")
+    retried = recovered = 0
     with (
         _yf_thread_pool(_price_history_threads()) as threaded,
         track(n_sym, "Price history", "symbols") as _bar,
@@ -542,11 +550,13 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
             if suspicious:
                 _pause(_RETRY_BACKOFF_SECONDS * round_no)
             before = len(answered)
+            retried += len(unanswered)
             for i in range(0, len(unanswered), _SEQUENTIAL_BATCH):
                 batch = unanswered[i : i + _SEQUENTIAL_BATCH]
                 batch_no += 1
                 _bar.set_note(f"retry {round_no}: {batch[0]} … {batch[-1]}")
                 _apply(_fetch(batch, batch_no, threaded=False))
+            recovered += len(answered) - before
             logger.info(
                 "Price history retry %d: %d symbols unanswered, %d recovered",
                 round_no,
@@ -590,7 +600,18 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
     # A small number of newly listed, stale or delisted names is normal. A broad
     # loss of usable momentum inputs is not; stop before scoring/publishing it.
     usable = coverage["return_1m"]
-    if n_sym >= _PRICE_COVERAGE_MIN_SYMBOLS and usable / n_sym < _MIN_USABLE_PRICE_HISTORY_SHARE:
+    below_floor = (
+        n_sym >= _PRICE_COVERAGE_MIN_SYMBOLS and usable / n_sym < _MIN_USABLE_PRICE_HISTORY_SHARE
+    )
+    degraded = len(missing) > _PRICE_COVERAGE_ERROR_FRACTION * n_sym or stale or contradicted
+    observe(
+        "health",
+        source="Yahoo",
+        status="failed" if below_floor else "degraded" if degraded else "healthy",
+        mode="full",
+        detail=f"{usable:,}/{n_sym:,} usable 1m · {len(missing)} missing · {len(stale)} stale · {len(contradicted)} inconsistent · {retried} retries / {recovered} recovered",
+    )
+    if below_floor:
         raise RuntimeError(
             f"Price history coverage too low after retries ({usable}/{n_sym} symbols with "
             f"usable 1-month returns; minimum {_MIN_USABLE_PRICE_HISTORY_SHARE:.0%}). "
@@ -1061,6 +1082,13 @@ def get_fundamentals_df(
         f" ({_failed_batches} batch(es) failed)" if _failed_batches else "",
     )
 
+    observe(
+        "health",
+        source="Robinhood fundamentals",
+        status="failed" if not fundamentals else "degraded" if _failed_batches else "healthy",
+        detail=f"{len(fundamentals):,}/{len(tickers):,} symbols · {_failed_batches} failed batches",
+    )
+    observe("funnel", label="Fundamentals", count=len(fundamentals), total=len(tickers))
     if on_symbols_fetched is not None and fundamentals:
         try:
             on_symbols_fetched(list(fundamentals))
@@ -1266,6 +1294,7 @@ def get_fundamentals_df(
 
     # Append filtered (unscored) stocks so they remain visible in research UI
     df_raw["is_scored"] = True
+    observe("funnel", label="Scored", count=len(df_raw), total=len(fundamentals))
     df_raw["filter_reason"] = ""
 
     if filtered_stocks:

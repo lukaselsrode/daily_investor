@@ -30,6 +30,7 @@ from collections.abc import Callable
 from typing import Any, ClassVar
 
 from core import progress
+from reporting import run_review as review
 
 _POLL_S = 0.15
 _MAX_RECORDS = 5000
@@ -119,6 +120,11 @@ class RunState:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.book = review.RunBook()
+        self.baseline = {}
+        self.last_comparison = None
+        self.output_path = None
+        self.stopped = None
         self.started = time.monotonic()
         self.last_activity = self.started
         # The end-to-end plan: one dict per step with title, est (typical seconds),
@@ -251,7 +257,51 @@ class RunState:
                     step.update(result=message, warning=warning, detail=message)
                     return
 
+    def observe(self, topic, **fields):
+        with self.lock:
+            self.book.receive(topic, fields)
+            if topic == "allocation" and fields.get("cash") is not None:
+                self.metrics["Cash"] = review.money(fields["cash"])
+            if topic == "order":
+                for side, label in [("buy", "Buy fills"), ("sell", "Sell fills")]:
+                    self.counters[label] = sum(
+                        o.get("side") == side and o.get("state") == "filled"
+                        for o in self.book.orders.values()
+                    )
+            self.last_activity = time.monotonic()
+            if topic == "outcome" and fields.get("status") in ("BLOCKED", "CANCELLED", "FAILED"):
+                for step in self.steps:
+                    if step["status"] == "running" and not step.get("background"):
+                        step.update(
+                            status="failed" if fields["status"] == "FAILED" else "skipped",
+                            end=self.last_activity,
+                            detail=fields.get("reason", ""),
+                        )
+
+    def snapshot(self):
+        with self.lock:
+            data = self.book.snapshot(self.error, self.warnings, self.errors)
+            data.update(review.timings(self.steps, self.started, self.stopped or time.monotonic()))
+            data.update(
+                stale=self.stale.copy(),
+                metrics=self.metrics.copy(),
+                problems=[review.clean(line) for _, line in self.problems],
+            )
+        key = review.comparable(data)
+        if self.last_comparison != key:
+            self.baseline = review.previous(data)
+            self.last_comparison = key
+        data["baseline"] = self.baseline
+        if (
+            self.stopped is None
+            and self.error is None
+            and data["outcome"] not in ("FAILED", "CANCELLED")
+        ):
+            data["outcome"] = "IN PROGRESS"
+        return data
+
     def decision(self, row: dict) -> None:
+        self.observe("decision", **row)
         action = row["final_action"]
         raw = row.get("raw_signal")
         label = f"{raw} → {action}" if raw and raw != action else action
@@ -322,7 +372,9 @@ class RunState:
             self.metrics[key] = value
             self.last_activity = time.monotonic()
 
-    def bump(self, key: str, n: int) -> None:
+    def bump(self, key: str, n: int = 1) -> None:
+        if self.book.command == "run" and key in ("Buys", "Sells"):
+            return  # manager success lists are not broker confirmations
         with self.lock:
             self.counters[key] = self.counters.get(key, 0) + n
             self.last_activity = time.monotonic()
@@ -379,6 +431,7 @@ class RunState:
         """The pipeline returned: close the running step; what never ran was skipped."""
         now = time.monotonic()
         with self.lock:
+            self.stopped = self.stopped or now
             for s in self.steps:
                 if s["status"] == "running":
                     s["status"] = "done" if self.error is None else "failed"
@@ -400,7 +453,15 @@ class _StateLogHandler(logging.Handler):
             if record.exc_info:
                 message += "\n" + logging.Formatter().formatException(record.exc_info)
             self._state.add_record(
-                record.levelno, message, record.name.rsplit(".", 1)[-1], record.created
+                record.levelno,
+                review.clean(message)
+                if re.search(
+                    r"(?i)api[_-]?key|secret|password|token=|sk-ant-|bearer |authorization:",
+                    message,
+                )
+                else message,
+                record.name.rsplit(".", 1)[-1],
+                record.created,
             )
         except Exception:
             self.handleError(record)
@@ -477,7 +538,18 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
     from textual.color import Gradient
     from textual.containers import Horizontal, Vertical, VerticalScroll
     from textual.screen import ModalScreen
-    from textual.widgets import Footer, Input, Label, ProgressBar, RichLog, Sparkline, Static
+    from textual.widgets import (
+        DataTable,
+        Footer,
+        Input,
+        Label,
+        ProgressBar,
+        RichLog,
+        Sparkline,
+        Static,
+    )
+
+    from cli import run_views as views
 
     gradient = Gradient.from_colors("#7aa2f7", "#bb9af7", "#f7768e", "#ff9e64", "#9ece6a")
     spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -613,6 +685,10 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         .tile { border: round $surface-lighten-2; padding: 0; width: 1fr;
                 content-align: center middle; }
         #log { height: 1fr; border: round $accent; padding: 0 1; }
+        #decisions, #review { display: none; height: 1fr; border: round $accent; }
+        #review { padding: 0 1; }
+        #allocation { display: none; height: 1; padding: 0 1; color: #9ece6a; text-overflow: ellipsis; }
+        #decisions > .datatable--header { background: #283955; color: #c0caf5; text-style: bold; }
         AskScreen { align: center middle; background: $background 60%; }
         #ask-box { width: 70; height: auto; border: heavy $warning; padding: 1 2;
                    background: $surface; }
@@ -624,13 +700,26 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             Binding("ctrl+c", "abort", "Abort run", show=False, priority=True),
             Binding("w", "toggle_filter", "Warnings only"),
             Binding("d", "toggle_decisions", "Decisions"),
+            Binding("question_mark", "view('?')", "Views"),
+            Binding("l", "view('l')", "Log"),
             Binding("f", "toggle_follow", "Follow log"),
+            Binding("escape", "view('auto')", "Auto", show=False),
+            Binding("o", "cycle_sort", "Sort", show=False),
+            *[
+                Binding(k, f"view('{k}')", label, show=False)
+                for k, label in {**views.TABLES, **views.VIEWS}.items()
+                if k not in ("d", "?")
+            ],
         ]
 
         def __init__(self) -> None:
             super().__init__()
             self._rows: dict[int, TrackerRow] = {}
             self._last_seq = 0
+            self._view = "auto"
+            self._sort = 0
+            self._render_key = None
+            self._table_key = None
             self._warn_only = False
             self._decisions_only = False
             self._abort_presses = 0
@@ -672,6 +761,11 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     with Horizontal(id="tiles"):
                         for key in ("m0", "m1", "m2", "m3", "warnings", "errors"):
                             yield Static(id=f"tile-{key}", classes="tile")
+                    yield Static(id="allocation")
+                    yield DataTable(
+                        id="decisions", cursor_type="row", zebra_stripes=True, fixed_columns=2
+                    )
+                    yield VerticalScroll(Static(id="review-text"), id="review")
                     yield RichLog(
                         id="log", max_lines=_MAX_RECORDS, wrap=True, markup=False, min_width=40
                     )
@@ -683,6 +777,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             self.title = title
             self.query_one("#now", Vertical).border_title = "NOW"
             self.query_one("#log", RichLog).border_title = "LOG"
+            self.query_one("#decisions", DataTable).add_columns(*views.COLUMNS)
             self.begin_capture_print(self)
             if self.worker is None:  # headless tests build the app without a thread
                 self.worker = _start_worker(state, fn)
@@ -732,10 +827,107 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             self._render_overall(stages, trackers, now)
             self._render_tiles(metrics, counters, warnings, errors)
             self._render_log(fresh)
+            try:
+                self._render_review(stages, trackers)
+            except Exception as exc:
+                # An optional projection must never unwind the trading worker.
+                self._view = "l"
+                self._render_key = None
+                self.query_one("#decisions").display = False
+                self.query_one("#review").display = False
+                self.query_one("#log").display = True
+                self.notify(
+                    f"View unavailable ({type(exc).__name__}); showing log", severity="warning"
+                )
             if question is not None and not self._asking:
                 self._ask(question)
             if finished and not self._asking:
                 self.exit()
+
+        def _render_review(self, stages, trackers):
+            active = next(
+                (s["key"] for s in stages if s["status"] == "running" and not s.get("background")),
+                "",
+            )
+            view = self._view
+            if view == "auto":
+                view = "l"
+                if state.book.command == "run":
+                    if active.startswith(("Sell phase", "Buy phase")):
+                        view = "d" if state.book.rows else "a"
+                    elif active == "Wrap-up":
+                        view = "z"
+            now_panel = self.query_one("#now")
+            now_panel.display = view == "l" or (bool(trackers) and self._view == "auto")
+            key = (
+                view,
+                state.book.revision,
+                self._sort,
+                self.size,
+                self._tick // 7 if view in ("t", "z", "h") else None,
+            )
+            if self._render_key == key:
+                return
+            changed = self._render_key is None or self._render_key[0] != view
+            self._render_key = key
+            table = self.query_one("#decisions", DataTable)
+            info = self.query_one("#review", VerticalScroll)
+            table.display = view in views.TABLES
+            info.display = view in views.VIEWS
+            log = self.query_one("#log", RichLog)
+            log.display = view == "l"
+            strip = self.query_one("#allocation", Static)
+            if view == "l" and not state.book.allocation and not state.book.orders:
+                strip.display = False
+                return
+            data = state.snapshot()
+            headline = views.headline(data)
+            strip.display = bool(headline)
+            if headline:
+                strip.update(Text(headline))
+            if table.display:
+                sort = views.SORTS[self._sort]
+                new_key = (view, self._sort, data["evaluations"])
+                if new_key != self._table_key:
+                    self._table_key = new_key
+                    old = table.cursor_row
+                    table.clear()
+                    for row_key, cells in views.table_rows(data, view, sort):
+                        table.add_row(*cells, key=row_key)
+                    if table.row_count:
+                        table.move_cursor(
+                            row=0 if changed else min(old, table.row_count - 1), animate=False
+                        )
+                    table.border_title = f"{views.TABLES[view]} · {table.row_count} rows · {sort} (o) · signals, not fills"
+                if changed:
+                    table.focus()
+            elif info.display:
+                self.query_one("#review-text", Static).update(views.panel(view, data))
+                if changed:
+                    info.scroll_home(animate=False)
+                    info.focus()
+            elif changed:
+                log.focus()
+
+        def action_view(self, view):
+            if self._asking:
+                return
+            self._view = view
+            reset_log = self._warn_only or self._decisions_only != (view == "d")
+            self._warn_only = False
+            self._decisions_only = view == "d"
+            if reset_log:
+                self._redraw_log()
+            self._render_key = None
+            self._poll()
+
+        def action_cycle_sort(self):
+            if self._asking:
+                return
+            self._sort = (self._sort + 1) % len(views.SORTS)
+            if self._view not in views.TABLES:
+                self._view = "d"
+            self._poll()
 
         def _render_top(self, now: float, idle: float) -> None:
             alive = self.worker is not None and self.worker.is_alive()
@@ -956,14 +1148,13 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
 
         # -- keys ------------------------------------------------------------
         def action_toggle_filter(self) -> None:
+            self._view = "l"
             self._warn_only = not self._warn_only
             self._decisions_only = False
             self._redraw_log()
 
         def action_toggle_decisions(self) -> None:
-            self._decisions_only = not self._decisions_only
-            self._warn_only = False
-            self._redraw_log()
+            self.action_view("l" if self._view == "d" else "d")
 
         def _redraw_log(self) -> None:
             log = self.query_one("#log", RichLog)
@@ -1037,11 +1228,17 @@ def _print_summary(state: RunState, title: str) -> None:
         return
     con = Console(highlight=False)
     total = _clock(time.monotonic() - state.started)
-    ok = state.error is None
-    color = "red" if not ok else "yellow" if state.errors else "green"
+    result = state.book.outcome(state.error, state.warnings, state.errors)
+    color = (
+        "green"
+        if result in ("COMPLETED", "NO ELIGIBLE TRADES")
+        else "yellow"
+        if result == "COMPLETED WITH WARNINGS"
+        else "red"
+    )
     con.print()
     con.rule(
-        f"[bold {color}]{escape(title)} — {'finished' if ok else 'stopped'} in {total}[/]",
+        f"[bold {color}]{escape(title)} — {result} in {total}[/]",
         align="left",
     )
     if state.stale:
@@ -1119,6 +1316,53 @@ def _replay(state: RunState, *, everything: bool) -> None:
             print(f"{clock} {marks.get(level, '• ')}{text}  ‹{source}›")
 
 
+_active_run = None
+
+
+def _persist(state):
+    try:
+        report = state.snapshot()
+        report["attention_required"] = report["outcome"] not in ("COMPLETED", "NO ELIGIBLE TRADES")
+        for line in review.summary_lines(report):
+            print(line)
+        state.output_path = review.save(report)
+        print(f"Run report: {state.output_path} (+ JSON)")
+    except Exception as exc:
+        print(f"Run report unavailable: {type(exc).__name__}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def capture_run(command, mode, cached=False):
+    """Capture from login through reconciliation, including non-interactive runs."""
+    global _active_run
+    state = RunState()
+    state.book.command = command
+    state.book.mode = mode
+    state.book.cached = cached
+    previous = _active_run
+    _active_run = state
+    root = logging.getLogger()
+    handler = _StateLogHandler(state)
+    root.addHandler(handler)
+    with progress.reporting_to(state):
+        try:
+            yield state
+        except BaseException as exc:
+            if state.error is None:
+                state.error = exc
+            raise
+        finally:
+            root.removeHandler(handler)
+            _active_run = previous
+            state.finish_stages()
+            _persist(state)
+    if state.book.outcome(state.error, state.warnings, state.errors) == "FAILED" or any(
+        item["status"] == "FAILED" for item in state.book.outcomes
+    ):
+        # Never report setup/phase failures as success to make or schedulers.
+        raise SystemExit(1)
+
+
 def run_with_dashboard(
     fn: Callable[[], Any],
     *,
@@ -1140,7 +1384,7 @@ def run_with_dashboard(
         fn()
         return
 
-    state = RunState()
+    state = _active_run or RunState()
     root = logging.getLogger()
     # Take every terminal-bound handler off the root logger for the duration; the
     # file handler stays, so investment_bot.log is written exactly as before.
@@ -1184,7 +1428,11 @@ def run_with_dashboard(
         return
 
     if getattr(app, "hard_exit", False):
+        state.error = KeyboardInterrupt()
+        state.finish_stages()
         _print_summary(state, title)
+        if _active_run is state:
+            _persist(state)
         print("Force quit — the pipeline thread was abandoned mid-step.", flush=True)
         os._exit(130)
     if worker.is_alive():
