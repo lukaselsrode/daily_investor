@@ -21,12 +21,13 @@ from util import read_data_as_pd, store_data_as_csv
 
 logger = logging.getLogger(__name__)
 
+# Use dedicated company lists. The Russell 2000 overview has no constituent
+# table; the separate instrument catalog supplies broad small-cap discovery.
 _INDEX_URLS = [
     "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
-    "https://en.wikipedia.org/wiki/Nasdaq-100",
-    "https://en.wikipedia.org/wiki/Dow_Jones_Industrial_Average",
+    "https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies",
+    "https://en.wikipedia.org/wiki/List_of_Dow_Jones_Industrial_Average_companies",
     "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
-    "https://en.wikipedia.org/wiki/Russell_2000_Index",
 ]
 
 _WIKI_HEADERS = {
@@ -309,7 +310,7 @@ def gen_symbols_list(
     stage("Universe", "Wikipedia indexes + Robinhood instruments catalog")
     missing_indexes = []
     all_symbols: set[str] = set()
-    # The five Wikipedia pages are independent of each other and of the Robinhood
+    # The Wikipedia pages are independent of each other and of the Robinhood
     # catalog (another host), so they are fetched while the catalog walk runs and
     # folded in afterwards, in list order.
     with ThreadPoolExecutor(max_workers=len(_INDEX_URLS)) as _pool:

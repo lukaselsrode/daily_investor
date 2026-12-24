@@ -179,6 +179,37 @@ def test_target_isolation(target, monkeypatch):
         _cmd_fetch_data(["--refresh-only", "bad"])
 
 
+def test_wikipedia_sources_use_company_lists_not_index_overviews(monkeypatch):
+    from types import SimpleNamespace
+
+    from data import universe
+
+    # Overview pages also return HTTP 200, but contain only performance tables.
+    lists = {
+        "List_of_S%26P_500_companies": ("Symbol", "BRK.B"),
+        "List_of_S%26P_400_companies": ("Symbol", "AA"),
+        "List_of_NASDAQ-100_companies": ("Ticker", "GOOG"),
+        "List_of_Dow_Jones_Industrial_Average_companies": (
+            "Company|Exchange|Symbol",
+            "Apple|NASDAQ|AAPL",
+        ),
+    }
+
+    def get(url, **kwargs):
+        headers, row = lists.get(url.rsplit("/", 1)[-1], ("Year", "2025"))
+        html = (
+            '<table class="wikitable" id="constituents">'
+            f"<tr><th>{headers.replace('|', '</th><th>')}</th></tr>"
+            f"<tr><td>{row.replace('|', '</td><td>')}</td></tr></table>"
+        )
+        return SimpleNamespace(content=html.encode(), status_code=200)
+
+    monkeypatch.setattr(universe.requests, "get", get)
+    results = [universe._scrape_wikipedia_tickers(url, retries=1) for url in universe._INDEX_URLS]
+    assert all(results)
+    assert set().union(*results) == {"BRK.B", "AA", "GOOG", "AAPL"}
+
+
 def test_wikipedia_nonfirst_column_and_expired_fallback(monkeypatch):
     from types import SimpleNamespace
 
