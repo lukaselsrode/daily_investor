@@ -32,6 +32,7 @@ import pandas as pd
 
 from core.progress import observe
 from data import freshness as pc
+from data.cache import _NA_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,8 @@ def _load_cache() -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=_SCHEMA_COLS)
     try:
-        df = pd.read_csv(path, dtype=str)
+        # NA is a real symbol; pandas defaults otherwise requeue it every run.
+        df = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=_NA_TOKENS)
         for col in _SCHEMA_COLS:
             if col not in df.columns:
                 df[col] = None

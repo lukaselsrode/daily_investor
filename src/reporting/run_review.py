@@ -440,7 +440,7 @@ def freshness_lines(r):
         notes = []
         if x.get("median_h") is not None:
             notes.append(f"age median {x['median_h']:g}h · oldest {x['oldest_h']:g}h")
-        for k in ("incremental", "rebuild", "invalid", "negative", "fallback", "stale"):
+        for k in ("incremental", "full", "rebuild", "invalid", "negative", "fallback", "stale"):
             if x.get(k):
                 notes.append(f"{x[k]:,} {k}")
         if notes:

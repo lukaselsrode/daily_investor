@@ -80,7 +80,10 @@ def closes(cache, batch, reference, download, threaded):
                 old = pd.read_parquet(path, columns=[sym])[sym]
                 if _valid(old) and 0 <= age < 7 * 86400:
                     gap = (reference - old.index[-1].date()).days
-                    if gap == 0 and completed:
+                    # Yahoo can publish today's settled symbol before the SPY bar.
+                    # A lagging benchmark must not trigger a full download of that close.
+                    ahead = gap < 0 and old.index[-1].date() == now.date() and now >= cutoff
+                    if (gap == 0 and completed) or ahead:
                         cache.note("Yahoo prices", age, hit=1, avoided=1)
                         result[sym] = old
                         continue
@@ -106,6 +109,7 @@ def closes(cache, batch, reference, download, threaded):
                 result[sym] = merged
                 cache.note("Yahoo prices", incremental=1)
     if full:
+        cache.note("Yahoo prices", full=len(full))
         try:
             result.update(download(full, threaded=threaded))
         except Exception:
@@ -121,9 +125,10 @@ def closes(cache, batch, reference, download, threaded):
             continue
         cache.note("Yahoo prices", refreshed=1)
         # Never persist a partial intraday bar as a completed close.
-        if reference and s.index[-1].date() == reference and reference <= now.date():
-            # Afternoon refreshes can still seed historical bars for tomorrow.
-            closed = s if completed else s.iloc[:-1]
+        last = s.index[-1].date()
+        if reference and (last == reference or (reference < last == now.date() and now >= cutoff)):
+            # Decide settlement from the symbol's own date, not the benchmark's.
+            closed = s if last < now.date() or now >= cutoff else s.iloc[:-1]
             if closed.empty:
                 continue
             try:

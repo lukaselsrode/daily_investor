@@ -68,6 +68,15 @@ class _Fetcher:
         return {}
 
 
+def test_literal_na_is_a_cached_ticker_not_a_missing_row(cache, monkeypatch):
+    write, _ = cache
+    write([_row("NA", 0), _row("OLD", 100)])
+    fake = _Fetcher(monkeypatch)
+    ms.load_market_structure(["NA", "OLD"])
+    assert fake.rating_calls == ["OLD"]
+    assert ms._select_refresh(["NA", "OLD"], ms._load_cache()) == ([], 0)
+
+
 def test_stale_rows_refresh_even_when_a_symbol_is_missing(cache, monkeypatch):
     write, read = cache
     write([_row("OLD", ms.STALE_DAYS + 200), _row("FRESH", 1)])

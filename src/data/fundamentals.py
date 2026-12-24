@@ -386,9 +386,24 @@ def _spy_reference() -> tuple[dict[str, float | None], datetime.date | None]:
     spy_returns: dict[str, float | None] = {"5d": None, "1m": None, "3m": None, "6m": None}
     last_bar: datetime.date | None = None
     try:
-        spy_raw = yf.download(
-            "SPY", period=_PRICE_HISTORY_PERIOD, progress=False, auto_adjust=True, threads=False
-        )
+        # A transient empty SPY response would bypass reuse for the entire universe.
+        for attempt in range(2):
+            try:
+                spy_raw = yf.download(
+                    "SPY",
+                    period=_PRICE_HISTORY_PERIOD,
+                    progress=False,
+                    auto_adjust=True,
+                    threads=False,
+                )
+                if not spy_raw.empty:
+                    break
+            except Exception:
+                if attempt:
+                    raise
+            if not attempt:
+                logger.warning("SPY reference unavailable; backing off before one retry")
+                _pause(_RETRY_BACKOFF_SECONDS)
         if not spy_raw.empty:
             spy_closes = spy_raw["Close"].squeeze().dropna()
             n = len(spy_closes)
@@ -449,6 +464,14 @@ def _contradicts_broker_range(feats: dict, stock: dict) -> bool:
     return False
 
 
+def _price_activity(cache) -> str:
+    stats = cache.stats["Yahoo prices"]
+    return (
+        f"{stats['hit']:,} reused · {stats['incremental']:,} topped up · "
+        f"{stats['full']:,} full pulls"
+    )
+
+
 def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> None:
     """
     Batch-fetch multi-timeframe returns and momentum features via yfinance.
@@ -478,6 +501,11 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
         spy_returns["3m"],
         spy_returns["6m"],
     )
+
+    if reference_date is None:
+        logger.warning("No SPY date: cannot validate saved prices; requesting full histories")
+    else:
+        logger.info("Price history reference date: %s", reference_date)
 
     from core.progress import stage, track
 
@@ -531,9 +559,14 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
             batch = symbols[start : start + (_THREADED_BATCH if threaded else _SEQUENTIAL_BATCH)]
             start += len(batch)
             batch_no += 1
-            _bar.set_note(f"{batch[0]} … {batch[-1]}")
+            if not cache:
+                _bar.set_note(f"{batch[0]} … {batch[-1]}")
+            elif batch_no == 1:
+                _bar.set_note("Checking saved closes")
             closes = _fetch(batch, batch_no, threaded=threaded)
             _apply(closes)
+            if cache:
+                _bar.set_note(_price_activity(cache))
             lost = len(batch) - len(closes)
             if threaded and lost >= max(
                 _THROTTLE_MIN_MISSING, _THROTTLE_MISSING_FRACTION * len(batch)
@@ -574,6 +607,8 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
                 len(answered) - before,
             )
 
+    if cache:
+        logger.info("Price history checks: %s", _price_activity(cache))
     for feat, cnt in coverage.items():
         pct = cnt / max(n_sym, 1) * 100
         level = logging.WARNING if pct < 50.0 else logging.INFO

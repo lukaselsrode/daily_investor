@@ -117,6 +117,9 @@ def test_price_hits_overlap_and_rebase(monkeypatch):
 
     assert len(load(days[-2].date())) == 230
     assert len(load(days[-2].date())) == 230 and calls == [None]
+    with pc.refresh_scope() as session:
+        session.closes(["ABC"], days[-2].date(), full, False)
+        assert f._price_activity(session) == "1 reused · 0 topped up · 0 full pulls"
     assert load(days[-1].date()).iloc[-1] == 42 and calls[-1] is not None
     assert load(days[-1].date()).iloc[0] == 42
     assert len(calls) == 2
@@ -243,6 +246,42 @@ def test_triggers_new_information_and_earnings_window(monkeypatch):
     assert len(calls) == 2
 
 
+def test_settled_symbol_ahead_of_spy_is_reused_without_leaking_intraday(monkeypatch):
+    from data.price_history import _file
+
+    today = dt.datetime.fromtimestamp(time.time(), pc.ET).date() + dt.timedelta(days=1)
+    days = pd.date_range(end=today, periods=21)
+    ref = days[-2].date()
+    clock = dt.datetime.combine(today, dt.time(13), tzinfo=pc.ET)
+    monkeypatch.setattr(pc, "now", lambda: clock.timestamp())
+    calls = []
+
+    def fetch(batch, *, threaded, start=None):
+        calls.append(start)
+        return {"ABC": pd.Series(42.0, index=days)}
+
+    with pc.refresh_scope() as session:
+        session.closes(["ABC"], ref, fetch, False)
+    assert not _file("ABC").exists()
+    clock = clock.replace(hour=20)
+    with pc.refresh_scope() as session:
+        session.closes(["ABC"], ref, fetch, False)
+    assert pd.read_parquet(_file("ABC")).index[-1].date() == today
+    with pc.refresh_scope() as session:
+        assert session.closes(["ABC"], ref, fetch, False)["ABC"].index[-1].date() == today
+        assert session.stats["Yahoo prices"]["hit"] == 1
+    assert calls == [None, None]
+
+
+def test_empty_reference_retries_before_falling_back_to_full(monkeypatch):
+    days = pd.bdate_range("2025-01-01", periods=230)
+    data = pd.DataFrame({"Close": 42.0}, index=days)
+    answers = iter([pd.DataFrame(), data])
+    monkeypatch.setattr(f.yf, "download", lambda *args, **kw: next(answers))
+    monkeypatch.setattr(f, "_pause", lambda seconds: None)
+    assert f._spy_reference()[1] == days[-1].date()
+
+
 def test_price_current_day_cannot_become_a_completed_bar(monkeypatch):
     now = dt.datetime(2026, 1, 9, 13, tzinfo=pc.ET)
     monkeypatch.setattr(pc, "now", lambda: now.timestamp())
@@ -275,7 +314,14 @@ def test_data_freshness_shortcut_and_export(tmp_path, monkeypatch):
 
     state = RunState()
     state.observe(
-        "freshness", source="Yahoo prices", hit=10, miss=2, expired=1, avoided=10, incremental=1
+        "freshness",
+        source="Yahoo prices",
+        hit=10,
+        miss=2,
+        expired=1,
+        avoided=10,
+        incremental=1,
+        full=1,
     )
 
     async def exercise():
@@ -286,6 +332,7 @@ def test_data_freshness_shortcut_and_export(tmp_path, monkeypatch):
             await pilot.pause(0.3)
             body = str(app.query_one("#review-text").render())
             assert "Data Freshness" in body and "Yahoo prices" in body and "incremental" in body
+            assert "1 full" in body
             await pilot.press("escape")
             await pilot.pause(0.2)
             assert app.query_one("#log").display
