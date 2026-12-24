@@ -977,10 +977,19 @@ def cmd_fmp(
     min_adv: float = 500_000.0,
     force: bool = False,
     allow_fetch_prices: bool = False,
+    dry_run: bool = False,
 ) -> None:
     """FMP cache operations: status, backfill, dead-universe build, validation."""
     from data import fmp_ops
 
+    if action == "catch-up":
+        from data.fmp_refresh import catch_up
+
+        report, finished = catch_up(dry_run=dry_run)
+        print(f"FMP catch-up: {report}")
+        if not finished:
+            raise SystemExit(1)
+        return
     if action == "status":
         print(fmp_ops.fmp_cache_status().pretty())
         return

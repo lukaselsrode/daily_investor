@@ -120,7 +120,7 @@ def _cmd_fetch_data(rest: list[str]) -> None:
             "existing dividends/holdings and avoids local Robinhood login.\n"
             "With FMP_KEY, stale FMP inputs are refreshed automatically. "
             "FMP_AUTO_REFRESH=0 disables this; FMP_AUTO_MAX_CALLS and "
-            "FMP_AUTO_MAX_SECONDS limit each batch."
+            "FMP_AUTO_MAX_SECONDS are optional. Default: all due checks."
         )
         return
     from cli.commands import cmd_fetch_data
@@ -360,7 +360,11 @@ def _cmd_fmp(rest: list[str]) -> None:
 
     sub = rest[0] if rest else "status"
     sub_rest = rest[1:]
-    if sub in ("status", "validate-cache"):
+    if sub == "catch-up":
+        if sub_rest not in ([], ["--dry-run"]):
+            raise SystemExit("Usage: fmp catch-up [--dry-run]")
+        cmd_fmp(action=sub, dry_run=bool(sub_rest))
+    elif sub in ("status", "validate-cache"):
         cmd_fmp(action=sub)
     elif sub == "backfill-prices":
         cmd_fmp(
@@ -394,7 +398,7 @@ def _cmd_fmp(rest: list[str]) -> None:
         )
     else:
         print(
-            "Usage: fmp status | validate-cache | backfill-prices | backfill-statements | "
+            "Usage: fmp status | catch-up | validate-cache | backfill-prices | backfill-statements | "
             "backfill-delisted | build-dead-universe"
         )
         sys.exit(2)
@@ -497,9 +501,9 @@ OPTIONS (run / fetch-data)
   --refresh-only GROUP     Warm prices or fundamentals only; no account writes or scored snapshot.
   --force-refresh          Bypass positive research TTLs; retain budgets and cooldowns.
   FMP_AUTO_REFRESH=0       Disable automatic stale FMP checks (requires FMP_KEY).
-  FMP_AUTO_MAX_CALLS       Limit attempts including retries (default 2400; respects FMP_DAILY_CAP).
+  FMP_AUTO_MAX_CALLS       Optional attempt cap including retries (unset: all due checks).
   FMP_AUTO_WORKERS         Concurrent checks (1–8, default 4); shared throttle and quota.
-  FMP_AUTO_MAX_SECONDS     Stop starting checks after 120s (run) or 1500s (fetch-data).
+  FMP_AUTO_MAX_SECONDS     Optional time cap (run defaults to 120s; fetch-data has none).
   --skip-fetch-news        Refresh all other data but reuse the latest cached news
                            scrape (skips the slowest stage; any age). NEWS_FORCE_REFETCH=1 overrides
                            the default 8h news-freshness reuse window.
@@ -533,6 +537,7 @@ OPTIONS (auto-tune-all / interaction-screen)
 
 OPTIONS (fmp)
   fmp status
+  fmp catch-up [--dry-run]   Check all due FMP inputs for the last scored universe.
   fmp validate-cache
   fmp backfill-prices --symbols current|AAPL,MSFT|path.csv [--start YYYY-MM-DD] [--end YYYY-MM-DD]
                       [--max-symbols N] [--force]

@@ -1,4 +1,4 @@
-"""Bounded, resumable FMP maintenance for fresh data runs only, never research reads."""
+"""Resumable FMP maintenance for fresh data runs and explicit catch-up only."""
 
 from __future__ import annotations
 
@@ -227,7 +227,11 @@ def _run_batch(tasks, today, window, totals):
                     try:
                         outcome = future.result()
                     except fmp.FMPNetworkError as exc:
-                        reason = str(exc) if str(exc).startswith("HTTP ") else "network error"
+                        reason = (
+                            str(exc)
+                            if str(exc).startswith("HTTP ") or str(exc) == "provider error"
+                            else "network error"
+                        )
                         window.stop.set()
                         continue
                     except fmp.FMPQuotaExceeded as exc:
@@ -262,7 +266,9 @@ def _run_batch(tasks, today, window, totals):
             status="healthy" if by_kind[kind]["updated"] == due else "degraded",
             detail=detail,
         )
-    return _summary(counts, total) + (f" · {reason}" if reason else "")
+    return _summary(counts, total) + (f" · {reason}" if reason else ""), not reason and sum(
+        counts.values()
+    ) == len(tasks)
 
 
 def refresh(
@@ -272,11 +278,16 @@ def refresh(
     held: set[str],
     cancel: Event | None = None,
 ) -> str:
-    """Run one automatic batch; share the client's quota and throttle with manual calls."""
+    """Automatic callers can continue with validated disk inputs after a partial pass."""
+    return _refresh(symbols, today, payers, held, cancel)[0]
+
+
+def _refresh(symbols, today, payers, held, cancel) -> tuple[str, bool]:
+    """Return the report and whether all eligible checks ran (not all filings are fresh)."""
     if os.getenv("FMP_AUTO_REFRESH", "1").strip().lower() not in ("1", "true", "yes", "on"):
-        return "disabled"
+        return "disabled", False
     if not os.getenv("FMP_KEY", "").strip():
-        return "skipped: no FMP_KEY"
+        return "skipped: no FMP_KEY", False
     import fcntl
 
     fmp._ensure_dirs()
@@ -284,7 +295,7 @@ def refresh(
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return "deferred: another refresh is running"
+            return "deferred: another refresh is running", False
         delayed = []
         due = plan(symbols, today, payers, held, delayed=delayed)
         total = len(due) + len(delayed)
@@ -298,21 +309,58 @@ def refresh(
             if current():
                 for kind, n in Counter(k for _, k in delayed).items():
                     current().note("FMP " + kind, deferred=n)
-            return f"{total:,} deferred: retry cooldown"
+            return f"{total:,} deferred: retry cooldown", True
         if not due:
-            return "current: no checks due"
-        budget = int(os.getenv("FMP_AUTO_MAX_CALLS", "2400"))
-        quota = fmp.calls_remaining()
-        if quota is not None:
-            budget = min(budget, quota)
-        if budget <= 0:
+            return "current: no checks due", True
+        # Unset means one pass over the finite queue, not an unlimited retry loop.
+        # Explicit zero still means no requests; retries share any configured cap.
+        budget = fmp.calls_remaining()
+        if "FMP_AUTO_MAX_CALLS" in os.environ:
+            limit = int(os.environ["FMP_AUTO_MAX_CALLS"])
+            budget = limit if budget is None else min(limit, budget)
+        if budget is not None and budget <= 0:
             if current():
                 for kind, n in Counter(k for _, k in due + delayed).items():
                     current().note("FMP " + kind, deferred=n)
-            return f"{total:,} deferred: quota or call limit"
-        deadline = time.monotonic() + int(os.getenv("FMP_AUTO_MAX_SECONDS", "1500"))
+            return f"{total:,} deferred: quota or call limit", False
+        deadline = float("inf")
+        if "FMP_AUTO_MAX_SECONDS" in os.environ:
+            deadline = time.monotonic() + int(os.environ["FMP_AUTO_MAX_SECONDS"])
         totals = Counter(kind for _, kind in due + delayed)
-        return _run_batch(due[:budget], today, fmp.RequestWindow(budget, deadline, cancel), totals)
+        window = fmp.RequestWindow(budget, deadline, cancel)
+        report, finished = _run_batch(due[:budget], today, window, totals)
+        if finished and budget is not None and budget < len(due):
+            return report + " · call limit", False
+        return report, finished
+
+
+def catch_up(*, dry_run: bool) -> tuple[str, bool]:
+    """Use the last published universe without refreshing accounts or scoring."""
+    from data import cache
+    from data.market import _cached_held_symbols
+
+    frame = cache.read_data_as_pd("agg_data")
+    if frame is None or frame.empty or not {"symbol", "dividend_yield"} <= set(frame):
+        return "Missing scored universe; run fetch-data first.", False
+    symbols = frame.symbol.dropna().unique().tolist()
+    if not symbols:
+        return "Empty symbol list; run fetch-data first.", False
+    payers = set(frame.symbol[pd.to_numeric(frame.dividend_yield, errors="coerce") > 0])
+    held = _cached_held_symbols()
+    today = dt.date.today()
+    if dry_run:
+        delayed = []
+        tasks = plan(symbols, today, payers, held, delayed=delayed)
+        counts = Counter(kind for _, kind in tasks)
+        return (
+            f"{len(symbols):,} symbols · {len(tasks):,} due · {len(delayed):,} on cooldown\n"
+            + " · ".join(f"{k}: {counts[k]:,}" for k in TTL),
+            True,
+        )
+    progress.stage("FMP cache", f"Catch-up · {len(symbols):,} symbols")
+    report, finished = _refresh(symbols, today, payers, held, None)
+    progress.stage_result("FMP cache", report, warning=not finished)
+    return report, finished
 
 
 def maintain(

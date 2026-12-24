@@ -39,7 +39,11 @@ class FMPCacheStatus:
     dead_universe_rows: int
 
     def pretty(self) -> str:
-        rem = "unknown" if self.calls_remaining is None else str(self.calls_remaining)
+        rem = (
+            "no local cap (provider quota unknown)"
+            if self.calls_remaining is None
+            else str(self.calls_remaining)
+        )
         return "\n".join(
             [
                 "FMP cache status",

@@ -78,6 +78,13 @@ prepare-data:                ## One-shot fetch + deep-backfill of ALL survivorsh
 	$(DI) fmp validate-cache
 	@echo "prepare-data complete. (^VIX auto-fetched on first backtest/precomp build.)"
 
+.PHONY: fmp-catch-up fmp-plan
+fmp-plan:                    ## Count due FMP checks offline (latest scored universe)
+	$(DI) fmp catch-up --dry-run
+
+fmp-catch-up:                ## Top up due FMP inputs only; resumable, no scoring or trades
+	$(DI) fmp catch-up
+
 .PHONY: fmp-status
 fmp-status:                  ## FMP cache coverage / key status  (granular backfills: daily-investor fmp <action>)
 	$(DI) fmp status

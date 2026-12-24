@@ -3,15 +3,14 @@ data/fmp_client.py — Quota-aware, disk-cached Financial Modeling Prep client.
 
 Purpose: survivorship-bias-free price history. FMP's `/stable` API serves daily prices
 for DELISTED tickers (acquisitions, some bankruptcies) that yfinance drops entirely —
-the missing 34.8% of the universe. The catch is the plan cap (default 250 calls/day),
-so this client is built around an aggressive persistent cache:
+the missing 34.8% of the universe. This client uses a persistent cache:
 
   - every successful price pull is written to <cache>/prices/<SYMBOL>.parquet (default
     cache = data/fmp_cache_adj, split+dividend-adjusted; override with FMP_CACHE_DIR)
   - 402-premium / empty / error responses are NEGATIVE-cached in meta/<SYMBOL>.json so a
     dead symbol is never retried (a wasted call) on a later run
-  - a per-day call counter (meta/_quota.json) hard-stops live fetches before the cap, so
-    a large backfill simply resumes the next day where it left off
+  - meta/_quota.json coordinates request spacing and counts attempts. No daily ceiling
+    unless the operator explicitly sets a positive FMP_DAILY_CAP.
 
 Endpoints (only the /stable ones validated on the current key):
   /stable/historical-price-eod/full?symbol=&from=&to=   daily EOD bars
@@ -200,7 +199,7 @@ _window = ContextVar("fmp_window", default=None)
 class RequestWindow:
     """Shared by one maintenance batch, not unrelated manual calls."""
 
-    def __init__(self, limit: int, deadline: float, cancel: Event | None):
+    def __init__(self, limit: int | None, deadline: float, cancel: Event | None):
         self.remaining = limit
         self.deadline = deadline
         self.cancel = cancel
@@ -213,7 +212,7 @@ class RequestWindow:
             or time.monotonic() + delay >= self.deadline
         ):
             raise FMPQuotaExceeded("time limit or cancellation")
-        if self.remaining <= 0:
+        if self.remaining is not None and self.remaining <= 0:
             raise FMPQuotaExceeded("call limit")
 
     @contextmanager
@@ -242,7 +241,8 @@ def _reserve_request() -> None:
             time.sleep(delay)
         if window:
             window.check()
-            window.remaining -= 1
+            if window.remaining is not None:
+                window.remaining -= 1
         q.update(count=q.get("count", 0) + 1, last_start=time.time())
         _save_quota(q)
 
@@ -413,6 +413,9 @@ _PERIOD_ENDPOINTS = {"income-statement", "balance-sheet-statement", "cash-flow-s
 def _check_refresh(status: int, payload: object, symbol: str) -> None:
     if status != 200:
         raise FMPNetworkError(f"HTTP {status}")
+    # A provider-wide error is not a bad symbol. Never persist the message or URL.
+    if isinstance(payload, dict) and ("Error Message" in payload or "error" in payload):
+        raise FMPNetworkError("provider error")
     if not isinstance(payload, list) or any(
         not isinstance(row, dict) or row.get("symbol", symbol) != symbol for row in payload
     ):

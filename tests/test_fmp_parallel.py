@@ -182,3 +182,59 @@ def test_incomplete_prior_period_does_not_block_current_or_erase_history(store, 
     with pytest.raises(ValueError):
         auto.update_one("A", "cash-flow-statement", dt.date(2026, 5, 2))
     assert json.loads(path.read_text()) == [current, old]
+
+
+def test_default_fetch_drains_more_than_one_old_batch(monkeypatch):
+    monkeypatch.delenv("FMP_AUTO_MAX_CALLS")
+    monkeypatch.delenv("FMP_AUTO_MAX_SECONDS")
+    tasks = [(str(i), "prices") for i in range(2401)]
+    monkeypatch.setattr(auto, "plan", lambda *a, **kw: tasks)
+    seen = set()
+
+    def update(symbol, kind, today):
+        # No request budget, even after the previous 25-minute cutoff.
+        window = client._window.get()
+        window.check(delay=1600)
+        seen.add((symbol, kind))
+        return True
+
+    monkeypatch.setattr(auto, "update_one", update)
+    assert auto.refresh([], dt.date.today(), set(), set()) == "2,401 updated"
+    assert seen == set(tasks)
+
+
+def test_catch_up_dry_run_and_provider_stop(monkeypatch, capsys):
+    import pandas as pd
+
+    from cli.main import _cmd_fmp
+    from data import cache, market
+
+    frame = pd.DataFrame({"symbol": ["NA", "ABC", "ABC"], "dividend_yield": [1, 0, 0]})
+    monkeypatch.setattr(cache, "read_data_as_pd", lambda name: frame)
+    monkeypatch.setattr(market, "_cached_held_symbols", lambda: {"NA"})
+    monkeypatch.setenv("DAILY_INVESTOR_TUI", "0")
+    monkeypatch.delenv("FMP_AUTO_MAX_CALLS")
+    monkeypatch.delenv("FMP_AUTO_MAX_SECONDS")
+    _cmd_fmp(["catch-up", "--dry-run"])
+    assert "9 due" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        _cmd_fmp(["catch-up", "--dryrun"])
+    calls = []
+
+    def throttled(url, timeout):
+        calls.append(1)
+        return SimpleNamespace(status_code=429, json=lambda: {})
+
+    monkeypatch.setattr(client.requests, "get", throttled)
+    with pytest.raises(SystemExit) as stopped:
+        _cmd_fmp(["catch-up"])
+    assert stopped.value.code == 1 and len(calls) == 1
+    assert "HTTP 429" in capsys.readouterr().out
+    assert client._read_meta("NA") is None
+
+
+def test_provider_limit_in_success_body_does_not_poison_symbol(monkeypatch):
+    monkeypatch.setattr(client, "_get", lambda url: (200, {"Error Message": "Limit Reach"}))
+    summary = auto.refresh(["A", "B"], dt.date.today(), set(), set())
+    assert "provider error" in summary and "8 deferred" in summary
+    assert client._read_meta("A") is None

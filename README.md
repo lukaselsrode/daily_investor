@@ -320,12 +320,18 @@ or payment. Held symbols go first. Each pass interleaves prices, dividends and g
 statements, prioritizing existing overdue files within each group before missing ones.
 This reuses the existing refresh; there is no separate schedule or notification.
 
-- Default: up to 2,400 HTTP attempts including retries. After the first check, up to
-  `FMP_AUTO_WORKERS=4` requests overlap (range 1–8). All workers share the same
-  `FMP_THROTTLE_S` spacing and `FMP_DAILY_CAP`, not a separate allowance per worker.
-  Stop starting requests after 1,500 seconds on `fetch-data` or 120 seconds on
-  `run`; an in-flight request and local feature loading can take longer. Maintenance
-  runs alongside Yahoo prices unless `DAILY_INVESTOR_SERIAL=1` (also forces one worker).
+- `make fetch-data` attempts **all due checks once** by default, without a local
+  call ceiling or maintenance deadline. A large backlog can take hours. `make run`
+  retains a 120-second default for starting checks. After the first probe, up to
+  `FMP_AUTO_WORKERS=4` requests overlap (range 1–8), sharing `FMP_THROTTLE_S`
+  spacing (0.4 seconds by default). `FMP_DAILY_CAP` is off unless explicitly positive.
+  Maintenance overlaps Yahoo prices unless `DAILY_INVESTOR_SERIAL=1` (one worker).
+- `make fmp-plan` counts due checks and cooldowns offline against the last scored
+  universe. `make fmp-catch-up` refreshes those FMP inputs alone, without publishing
+  scores or calling the broker. It exits nonzero if interrupted by a provider error,
+  a competing refresh or an operator limit. A 429 stops new requests; completed
+  writes survive. Rerun to resume. The full fetch can finish with degraded FMP data:
+  inspect the FMP summary, not just the process exit code.
 - The dashboard shows pending work and per-dataset outcomes. A successful response with
   no filing strictly before the run date in the last 135 days counts as **old filing**,
   not updated. It's eligible again after 7 days instead of 45. These are checks, not
