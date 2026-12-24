@@ -706,7 +706,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             Binding("escape", "view('auto')", "Auto", show=False),
             Binding("o", "cycle_sort", "Sort", show=False),
             *[
-                Binding(k, f"view('{k}')", label, show=False)
+                Binding(k, f"view('{k}')", label, show=k == "k")
                 for k, label in {**views.TABLES, **views.VIEWS}.items()
                 if k not in ("d", "?")
             ],

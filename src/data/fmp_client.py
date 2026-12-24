@@ -455,6 +455,107 @@ def _merge_statement(path: str, kind: str, rows: list[dict]) -> list[dict]:
     return sorted(accepted, key=lambda r: r["date"], reverse=True)
 
 
+_signal_locks = [Lock() for _ in range(64)]
+
+
+def _signal(symbol, kind, path, limit, refresh):
+    """On-demand catalysts: expired earnings/consensus must never enter the prompt."""
+    from core.progress import observe
+    from data import freshness as pc
+
+    key = f"{kind}:{symbol}"
+    started = time.monotonic()
+
+    def report(**counts):
+        observe(
+            "freshness_delta", source="FMP " + kind, seconds=time.monotonic() - started, **counts
+        )
+
+    meta = _read_meta(key) or {}
+    now = pc.now()
+    if meta.get("retry_at", 0) > now:
+        report(negative=1, avoided=1)
+        return None
+    stamp = meta.get("fetched_at", 0)
+    age = now - stamp
+    prior = []
+    try:
+        with open(path) as fh:
+            prior = json.load(fh)
+        if not isinstance(prior, list) or not all(
+            isinstance(row, dict) and row.get("symbol", symbol) == symbol for row in prior
+        ):
+            prior = []
+    except (ValueError, OSError):
+        pass
+    ttl = 3600 if kind == "earnings" and pc.event_window(prior) else pc.HOURS[kind] * 3600
+    if prior and meta.get("status") == "ok" and not refresh and not pc.forced() and 0 <= age < ttl:
+        report(hit=1, avoided=1)
+        return pd.DataFrame(prior)
+
+    def cooldown(seconds):
+        _ensure_dirs()
+        meta["retry_at"] = now + seconds
+        atomic_write_text(_meta_path(key), json.dumps(meta))
+
+    if not os.getenv("FMP_KEY"):
+        report(deferred=1)
+        return None
+    try:
+        status, rows = _get(f"{_BASE}/{kind}?symbol={symbol}&limit={limit}&apikey={_api_key()}")
+        _check_refresh(status, rows, symbol)
+        if not rows:
+            cooldown(3600)
+            report(miss=1, negative=1)
+            return None
+        if kind == "earnings":
+            for row in rows:
+                datetime.date.fromisoformat(row.get("date") or "")
+                if "epsActual" not in row:
+                    raise ValueError("missing actual")
+            if not any(r.get("epsActual") is not None for r in rows):
+                raise ValueError("no reported EPS")
+            prior_actual = {
+                r.get("date"): r for r in prior if r.get("date") and r.get("epsActual") is not None
+            }
+            rows = [
+                prior_actual.get(r["date"], r) if r.get("epsActual") is None else r for r in rows
+            ]
+            dates = {r["date"] for r in rows}
+            rows.extend(r for r in prior if r.get("date") and r["date"] not in dates)
+            rows.sort(key=lambda r: r["date"], reverse=True)
+        else:
+            counts = [
+                int(rows[0].get(k) or 0) for k in ("strongBuy", "buy", "hold", "sell", "strongSell")
+            ]
+            if min(counts) < 0 or not sum(counts):
+                raise ValueError("no consensus")
+        raw = json.dumps(rows, allow_nan=False)
+    except FMPQuotaExceeded:
+        report(deferred=1)
+        return None
+    except (FMPNetworkError, ValueError, TypeError, OverflowError) as exc:
+        cooldown(86400 if str(exc) == "HTTP 402" else 900)
+        report(miss=1, failed=1)
+        return None
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic_write_text(path, raw)
+    _ensure_dirs()
+    atomic_write_text(
+        _meta_path(key),
+        json.dumps(
+            dict(
+                status="ok",
+                fetched=_today(),
+                fetched_at=now,
+                check_hours=1 if kind == "earnings" and pc.event_window(rows) else pc.HOURS[kind],
+            )
+        ),
+    )
+    report(miss=1, expired=int(bool(prior)), refreshed=1)
+    return pd.DataFrame(rows)
+
+
 def statement(
     symbol: str,
     kind: str,
@@ -475,6 +576,9 @@ def statement(
     """
     sdir = os.path.join(_STMT_DIR, kind)
     path = os.path.join(sdir, f"{_safe(symbol)}.json")
+    if allow_fetch and kind in ("earnings", "grades-consensus"):
+        with _signal_locks[hash((symbol, kind)) % len(_signal_locks)]:
+            return _signal(symbol, kind, path, limit, refresh)
     if os.path.exists(path) and not (refresh and allow_fetch):
         try:
             with open(path) as fh:

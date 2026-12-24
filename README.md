@@ -269,6 +269,47 @@ daily-investor fmp build-dead-universe
 daily-investor fmp validate-cache
 ```
 
+### Data Freshness
+
+`make fetch-data` and fresh `make run` reuse public research inputs. Press **k** in
+an interactive run to see hits, misses, expired entries, refreshes, deferrals,
+failures, skipped calls, ages, and scoring warnings. The same breakdown is in the
+Markdown and JSON run reports. Counts are per input, not unique companies. Saved
+calls are counted where measurable (e.g. provider batches or Yahoo symbol requests),
+not estimated HTTP traffic. Parallel worker times overlap.
+
+```bash
+make data-status                       # Offline inventory; cache-status is an alias
+make fetch-data                        # Normal incremental refresh and scored snapshot
+make fetch-data FORCE_REFRESH=1        # Bypass positive TTLs, not quota/cooldown limits
+make fetch-data REFRESH_ONLY=prices    # Yahoo history + bounded FMP prices
+make fetch-data REFRESH_ONLY=fundamentals # Broker research + bounded FMP dividends/filings
+```
+
+Targeted passes use the last `robinhood_data` universe. They update only research
+inputs, not holdings, valuations, news, outcomes or scores. Run the full pipeline to
+publish a new scored snapshot. The usual fetch-data notification wrapper still applies.
+`SKIP_DATA=1` is a separate, explicitly cached scoring path.
+
+- A fresh SPY reference anchors Yahoo adjusted histories. Per-symbol Parquet keeps
+  up to 230 completed bars. A top-up overlaps ten bars; missing overlap or a material
+  adjustment triggers a full download. The current day's bar isn't persisted before
+  17:00 Eastern. The local reuse window is at most seven days. Broker-range and
+  coverage checks still apply.
+- Robinhood research fields and average volume: six hours at most, within the same
+  Eastern date. Live quote, eligibility, order, account and execution checks never
+  come from this store. Market structure and the shortlist share provider responses.
+- Ratings and earnings: 24 hours, with early invalidation on relevant newer headlines.
+  Earnings checks shorten to one hour near reporting dates. Empty responses get a
+  15-minute retry window. Wikipedia index lists refresh daily; parse failures can
+  fall back to the last successful list for up to seven days, with a warning.
+- Sentiment requests validate FMP earnings (24 hours, one hour around earnings)
+  and consensus (12 hours) on demand. Expired responses are omitted on failure,
+  not silently served. Legacy date-only metadata is due on first use.
+- Holdings and prior candidates are prioritized for refresh; the rest of the
+  eligible universe is not dropped. Histories and public inputs live under
+  `data/research_inputs_v1/`; existing FMP and news stores stay separate.
+
 ### Automatic FMP maintenance
 
 With `FMP_KEY`, `make fetch-data` and fresh `make run` invocations check scored symbols
@@ -309,6 +350,7 @@ recorded decisions → review. `fetch-data` is data-only. Press `?` for all cont
 | `o`, arrows | Cycle priority, score, rank or symbol; navigate columns and rows |
 | `a` / `e` / `g` | Allocation and limits / broker order observations / candidate funnel |
 | `c` / `h` / `t` | Claude usage and verdicts / source health / runtime comparisons |
+| `k` | Data Freshness: provider reuse, work, ages and degraded inputs |
 | `z` / `l` / `w` | Run review / full log / warnings |
 | `f` / `q` twice | Follow the log / abort the run (does **not** cancel broker orders) |
 

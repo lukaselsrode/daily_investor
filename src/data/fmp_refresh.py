@@ -47,11 +47,17 @@ def plan(
     delayed: list | None = None,
 ) -> list[tuple[str, str]]:
     """Holdings first. Interleave datasets so a backlog cannot monopolize a batch."""
+    from data.freshness import current, forced
+
+    session = current()
+    force = forced()
     lanes = defaultdict(dict)
     for symbol in sorted(set(symbols)):
         if not symbol:
             continue
         for kind, ttl in TTL.items():
+            if session and session.only and ((session.only == "prices") != (kind == "prices")):
+                continue
             price = kind == "prices"
             path = (
                 Path(fmp._price_path(symbol))
@@ -68,8 +74,14 @@ def plan(
                 age = max(age, _age(fmp._cover_end(meta), today))
             if kind in STATEMENT_KINDS and meta.get("old_filing"):
                 ttl = 7
-            if meta.get("status") == "ok" and age < ttl and path.is_file():
+            if session:
+                session.note("FMP " + kind, age * 86400 if age < 100000 else None)
+            if not force and meta.get("status") == "ok" and age < ttl and path.is_file():
+                if session:
+                    session.note("FMP " + kind, hit=1)
                 continue
+            if session:
+                session.note("FMP " + kind, miss=1, expired=int(path.is_file()))
             if meta.get("auto_retry_after", "") > today.isoformat():
                 if delayed is not None:
                     delayed.append((symbol, kind))
@@ -77,11 +89,12 @@ def plan(
             lane = "statements" if kind in STATEMENT_KINDS else kind
             # Keep the three reports adjacent. Restore known coverage before
             # probing missing histories, oldest successful check first.
-            group = lanes[symbol in held, lane].setdefault(symbol, [])
+            priority = 0 if symbol in held else 1 if session and symbol in session.candidates else 2
+            group = lanes[priority, lane].setdefault(symbol, [])
             group.append((not path.is_file(), ttl - age, kind))
 
     tasks = []
-    for priority in (True, False):
+    for priority in (0, 1, 2):
         streams = []
         for lane in ("prices", "dividends", "statements"):
             groups = lanes[priority, lane]
@@ -179,6 +192,9 @@ def _summary(counts, total):
 def _run_batch(tasks, today, window, totals):
     workers = 1 if serial_mode() else max(1, min(int(os.getenv("FMP_AUTO_WORKERS", "4")), 8))
     workers = min(workers, len(tasks))
+    from data.freshness import current
+
+    session = current()
     counts = Counter()
     by_kind = defaultdict(Counter)
     consecutive = 0
@@ -197,7 +213,7 @@ def _run_batch(tasks, today, window, totals):
                 while not window.stop.is_set() and index < len(tasks) and len(pending) < width:
                     task = tasks[index]
                     index += 1
-                    pending[pool.submit(_check, task, today, window)] = task
+                    pending[pool.submit(_check, task, today, window)] = task, time.monotonic()
                     bar.set_note(
                         f"{task[0]} · {task[1]} · {len(pending)} active · {counts['updated']:,} updated / {total:,} due"
                     )
@@ -205,7 +221,9 @@ def _run_batch(tasks, today, window, totals):
                     break
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
-                    _, kind = pending.pop(future)
+                    (_, kind), launched = pending.pop(future)
+                    if session:
+                        session.note("FMP " + kind, seconds=time.monotonic() - launched)
                     try:
                         outcome = future.result()
                     except fmp.FMPNetworkError as exc:
@@ -226,6 +244,16 @@ def _run_batch(tasks, today, window, totals):
         finally:
             window.stop.set()
     for kind, due in totals.items():
+        if current():
+            outcomes = by_kind[kind]
+            current().note(
+                "FMP " + kind,
+                refreshed=outcomes["updated"],
+                failed=outcomes["failed"] + outcomes["HTTP 402"],
+                stale=outcomes["old filing"],
+                negative=outcomes["no data"],
+                deferred=due - sum(outcomes.values()),
+            )
         detail = _summary(by_kind[kind], due)
         logger.info("FMP %s: %s", kind, detail)
         progress.observe(
@@ -260,7 +288,16 @@ def refresh(
         delayed = []
         due = plan(symbols, today, payers, held, delayed=delayed)
         total = len(due) + len(delayed)
+        from data.freshness import current
+
+        if current():
+            for kind in TTL:
+                if "FMP " + kind in current().stats:
+                    current().report("FMP " + kind)
         if not due and delayed:
+            if current():
+                for kind, n in Counter(k for _, k in delayed).items():
+                    current().note("FMP " + kind, deferred=n)
             return f"{total:,} deferred: retry cooldown"
         if not due:
             return "current: no checks due"
@@ -269,6 +306,9 @@ def refresh(
         if quota is not None:
             budget = min(budget, quota)
         if budget <= 0:
+            if current():
+                for kind, n in Counter(k for _, k in due + delayed).items():
+                    current().note("FMP " + kind, deferred=n)
             return f"{total:,} deferred: quota or call limit"
         deadline = time.monotonic() + int(os.getenv("FMP_AUTO_MAX_SECONDS", "1500"))
         totals = Counter(kind for _, kind in due + delayed)

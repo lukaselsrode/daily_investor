@@ -74,7 +74,9 @@ def _catalog_ttl_hours() -> float:
 def _robinhood_catalog_symbols() -> set[str]:
     """The Robinhood catalog symbols: a same-day complete walk if one is cached,
     otherwise a fresh walk (cached only when it returned something)."""
-    cached = read_json_cache(_CATALOG_CACHE_NAME, _catalog_ttl_hours())
+    from data.freshness import current, forced
+
+    cached = None if forced() else read_json_cache(_CATALOG_CACHE_NAME, _catalog_ttl_hours())
     if isinstance(cached, list) and cached:
         symbols = {s for s in cached if _is_valid_ticker(s)}
         if symbols:
@@ -84,8 +86,14 @@ def _robinhood_catalog_symbols() -> set[str]:
                 len(symbols),
                 _catalog_ttl_hours(),
             )
+            if current():
+                current().note("Instrument catalog", hit=len(symbols))
             return symbols
     symbols = _fetch_robinhood_instrument_symbols()
+    if current():
+        current().note(
+            "Instrument catalog", miss=len(symbols), refreshed=len(symbols), failed=int(not symbols)
+        )
     if symbols:
         store_json_cache(_CATALOG_CACHE_NAME, sorted(symbols))
     return symbols
@@ -105,10 +113,16 @@ def _scrape_wikipedia_tickers(url: str, retries: int = 3, base_delay: float = 5.
                 _rows = _t.find_all("tr")
                 if not _rows:
                     continue
-                _hdr = _rows[0].find(["th", "td"])
-                if _hdr and any(
-                    kw in _hdr.get_text().strip().lower() for kw in _TICKER_HEADER_KEYWORDS
-                ):
+                headers = _rows[0].find_all(["th", "td"])
+                idx = next(
+                    (
+                        i
+                        for i, h in enumerate(headers)
+                        if any(kw in h.get_text().strip().lower() for kw in _TICKER_HEADER_KEYWORDS)
+                    ),
+                    None,
+                )
+                if idx is not None:
                     table = _t
                     break
             if not table:
@@ -121,8 +135,9 @@ def _scrape_wikipedia_tickers(url: str, retries: int = 3, base_delay: float = 5.
                 return set()
             symbols: set[str] = set()
             for row in table.find_all("tr")[1:]:
-                for cell in row.find_all("td"):
-                    text = cell.text.strip()
+                cells = row.find_all(["th", "td"])
+                if idx < len(cells):
+                    text = cells[idx].get_text(strip=True).split("[")[0]
                     if _is_valid_ticker(text):
                         symbols.add(text)
             return symbols
@@ -298,7 +313,16 @@ def gen_symbols_list(
     # catalog (another host), so they are fetched while the catalog walk runs and
     # folded in afterwards, in list order.
     with ThreadPoolExecutor(max_workers=len(_INDEX_URLS)) as _pool:
-        index_pages = [_pool.submit(_scrape_wikipedia_tickers, url) for url in _INDEX_URLS]
+        from data.freshness import current
+
+        session = current()
+
+        def page_symbols(url):
+            if not session:
+                return _scrape_wikipedia_tickers(url)
+            return session.one("indexes", url, lambda: sorted(_scrape_wikipedia_tickers(url)))
+
+        index_pages = [_pool.submit(page_symbols, url) for url in _INDEX_URLS]
         instrument_symbols = _robinhood_catalog_symbols()
         with track(len(_INDEX_URLS), "Index constituents", "pages") as _bar:
             for url, page in zip(_INDEX_URLS, index_pages, strict=True):
@@ -308,6 +332,13 @@ def gen_symbols_list(
                 all_symbols.update(names)
                 _bar.advance(note=url.rsplit("/", 1)[-1].replace("_", " ")[:40])
 
+    if session and session.stats["indexes"]["fallback"]:
+        observe(
+            "health",
+            source="Index fallback",
+            status="degraded",
+            detail=f"{session.stats['indexes']['fallback']} last-good lists, up to 7 days old",
+        )
     observe(
         "health",
         source="Wikipedia",

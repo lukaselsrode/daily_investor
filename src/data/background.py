@@ -36,7 +36,10 @@ class BackgroundTask(Generic[T]):
     """
 
     def __init__(self, fn: Callable[[], T], name: str) -> None:
-        self._fn = fn
+        from contextvars import copy_context
+
+        ctx = copy_context()
+        self._fn = lambda: ctx.run(fn)
         self._finished = threading.Event()
         self._value: T | None = None
         self._error: BaseException | None = None

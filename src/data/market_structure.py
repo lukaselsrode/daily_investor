@@ -31,6 +31,7 @@ from pathlib import Path
 import pandas as pd
 
 from core.progress import observe
+from data import freshness as pc
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ def _save_cache(df: pd.DataFrame) -> None:
 def _is_fresh(row: pd.Series) -> bool:
     try:
         fetched = datetime.date.fromisoformat(str(row["fetched_date"]))
-        return (datetime.date.today() - fetched).days <= STALE_DAYS
+        return 0 <= (datetime.date.today() - fetched).days <= STALE_DAYS
     except Exception:
         return False
 
@@ -129,18 +130,36 @@ def _select_refresh(symbols: list[str], cache: pd.DataFrame) -> tuple[list[str],
     and cached rows aged without bound (median 202 days against STALE_DAYS=7).
     """
     if cache.empty:
+        if pc.current():
+            pc.current().note("Market structure", miss=len(symbols))
+            return sorted(symbols, key=pc.current().priority), 0
         return list(symbols), 0
     wanted = set(symbols)
     sub = cache[cache["symbol"].isin(wanted)]
     cached_syms = set(sub["symbol"].dropna())
     missing = [s for s in symbols if s not in cached_syms]
-    not_fresh = sub[~sub.apply(_is_fresh, axis=1)] if not sub.empty else sub
+    not_fresh = sub[~sub.apply(_is_fresh, axis=1)] if not sub.empty and not pc.forced() else sub
     # Oldest first; an unparseable/blank stamp sorts as oldest.
     age_key = pd.to_datetime(not_fresh["fetched_date"], errors="coerce").fillna(pd.Timestamp.min)
     ordered = [str(s) for s in not_fresh.assign(_k=age_key).sort_values("_k")["symbol"]]
     ordered = list(dict.fromkeys(ordered))
+    session = pc.current()
+    if session:
+        ordered.sort(key=session.priority)
+        for date in pd.to_datetime(sub["fetched_date"], errors="coerce").dropna():
+            session.note("Market structure", (datetime.date.today() - date.date()).days * 86400)
+        session.note(
+            "Market structure",
+            hit=len(wanted) - len(missing) - len(ordered),
+            miss=len(missing) + len(ordered),
+            expired=len(ordered),
+            deferred=max(0, len(ordered) - MAX_STALE_REFRESH_PER_RUN),
+        )
     take = ordered[:MAX_STALE_REFRESH_PER_RUN]
-    return missing + take, len(ordered) - len(take)
+    selected = missing + take
+    if session:
+        selected.sort(key=session.priority)
+    return selected, len(ordered) - len(take)
 
 
 def _fetch_instruments(symbols: list[str]) -> dict[str, dict]:
@@ -192,6 +211,28 @@ def _fetch_fundamentals(symbols: list[str]) -> dict[str, dict]:
     """Fetch fundamental-level fields for a list of symbols."""
     result: dict[str, dict] = {}
     batch_size = 50
+    cache = pc.current()
+    if cache:
+        payload = getattr(cache, "fundamentals", {})
+        fields = (
+            "market_cap",
+            "description",
+            "num_employees",
+            "year_founded",
+            "pe_ratio",
+            "pb_ratio",
+        )
+        result = {
+            sym: {k: payload[sym].get(k) for k in fields} for sym in symbols if sym in payload
+        }
+        missing = [s for s in symbols if s not in result]
+        cache.note(
+            "Shared fundamentals",
+            hit=len(result),
+            miss=len(missing),
+            avoided=(len(symbols) + 49) // 50 - (len(missing) + 49) // 50,
+        )
+        symbols = missing
     try:
         import robin_stocks.robinhood as rb
 
@@ -245,6 +286,8 @@ def _fetch_ratings(symbols: list[str]) -> dict[str, dict]:
 
     limiter = robinhood_limiter()
 
+    cache = pc.current()
+
     def _ratings_payload(sym: str) -> object:
         instrument_id = _INSTRUMENT_IDS.get(sym)
         limiter.acquire()
@@ -258,7 +301,11 @@ def _fetch_ratings(symbols: list[str]) -> dict[str, dict]:
 
     def _one(sym: str) -> dict | None:
         try:
-            raw = _ratings_payload(sym) or {}
+            raw = (
+                cache.one("ratings", sym, lambda: _ratings_payload(sym))
+                if cache
+                else _ratings_payload(sym)
+            ) or {}
             summary = raw.get("summary") if isinstance(raw, dict) else None
             if not summary:
                 return None
@@ -390,12 +437,32 @@ def load_market_structure(
         )
 
     if stale and auto_refresh:
+        import time
+
+        start = time.monotonic()
         try:
             refresh_market_structure(stale)
             cache = _load_cache()
         except Exception as exc:
             logger.debug("auto-refresh of market_structure failed: %s", exc)
             refresh_failed = True
+        if pc.current():
+            refreshed = (
+                0
+                if refresh_failed or cache.empty
+                else int(
+                    (
+                        cache["symbol"].isin(stale)
+                        & cache["fetched_date"].eq(datetime.date.today().isoformat())
+                    ).sum()
+                )
+            )
+            pc.current().note(
+                "Market structure",
+                refreshed=refreshed,
+                failed=len(stale) - refreshed,
+                seconds=time.monotonic() - start,
+            )
 
     observe(
         "health",

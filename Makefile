@@ -30,6 +30,11 @@ SKIP_ACCOUNT_DATA ?=
 HERMES ?= hermes
 TELEGRAM_TARGET ?= telegram
 
+.PHONY: data-status cache-status
+data-status cache-status:    ## Data Freshness inventory; offline, no login or notifications
+	$(DI) data-status
+
+export REFRESH_ONLY
 .PHONY: fetch-data
 fetch-data:                  ## Fetch all market data + snapshot, no trades; notify Telegram at start/end
 	@started_at=$$(date +%s); \
@@ -38,7 +43,7 @@ fetch-data:                  ## Fetch all market data + snapshot, no trades; not
 		printf '%s\n' 'Warning: could not send fetch-data start notification.' >&2; \
 	fi; \
 	status=0; \
-	$(DI) fetch-data $(if $(SKIP_NEWS),--skip-fetch-news,) $(if $(SKIP_ACCOUNT_DATA),--skip-account-data,) || status=$$?; \
+	$(DI) fetch-data $(if $(filter 1 true yes,$(FORCE_REFRESH)),--force-refresh,) $(if $(REFRESH_ONLY),--refresh-only "$${REFRESH_ONLY}",) $(if $(SKIP_NEWS),--skip-fetch-news,) $(if $(SKIP_ACCOUNT_DATA),--skip-account-data,) || status=$$?; \
 	elapsed=$$(($$(date +%s) - $$started_at)); \
 	if [ "$$status" -eq 0 ]; then \
 		message="Daily Investor: fetch-data completed successfully in $${elapsed}s."; \

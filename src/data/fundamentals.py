@@ -32,6 +32,7 @@ import yfinance as yf
 from core.progress import observe
 from core.ratelimit import robinhood_limiter
 from core.utils import safe_float
+from data import freshness as pc
 from data.background import BackgroundTask, serial_mode
 from data.cache import read_data_as_pd, store_data_as_csv
 from data.fundamental_features import FUND_FEATURE_COLS
@@ -288,7 +289,7 @@ def _yf_thread_pool(threads: int) -> Iterator[bool]:
         multitasking.config["POOL_NAME"] = previous
 
 
-def _download_closes(batch: list[str], *, threaded: bool) -> dict[str, pd.Series]:
+def _download_closes(batch: list[str], *, threaded: bool, start=None) -> dict[str, pd.Series]:
     """Adjusted daily closes (NaN rows dropped) per symbol of ``batch``.
 
     Symbols Yahoo returned nothing for are absent from the result."""
@@ -298,7 +299,7 @@ def _download_closes(batch: list[str], *, threaded: bool) -> dict[str, pd.Series
     yf_batch = [_yf_symbol(s) for s in batch]
     raw = yf.download(
         yf_batch,
-        period=_PRICE_HISTORY_PERIOD,
+        **({"start": start} if start else {"period": _PRICE_HISTORY_PERIOD}),
         progress=False,
         auto_adjust=True,
         threads=threaded,
@@ -466,6 +467,9 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
     to _RETRY_ROUNDS backed-off rounds. A history that is stale or contradicts the
     broker's 52-week range is discarded rather than scored.
     """
+    cache = pc.current()
+    if cache:
+        symbols = sorted(symbols, key=cache.priority)
     spy_returns, reference_date = _spy_reference()
     logger.info(
         "SPY reference returns: 5d=%s 1m=%s 3m=%s 6m=%s",
@@ -492,6 +496,10 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
                     continue
                 feats = _momentum_features(col, spy_returns)
                 if _contradicts_broker_range(feats, fundamentals[sym]):
+                    if cache:
+                        from data.price_history import invalidate
+
+                        invalidate(sym)
                     contradicted.append(sym)
                     continue
             except Exception as e:
@@ -503,13 +511,15 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
 
     def _fetch(batch: list[str], batch_no: int, *, threaded: bool) -> dict[str, pd.Series]:
         try:
+            if cache:
+                return cache.closes(batch, reference_date, _download_closes, threaded)
             return _download_closes(batch, threaded=threaded)
         except Exception as e:
             logger.warning("Momentum batch %d failed: %s", batch_no, str(e)[:80])
             return {}
 
     # ~13 minutes of sequential Yahoo downloads that used to print nothing at all.
-    stage("Price history", f"{n_sym:,} symbols · 230d closes from Yahoo")
+    stage("Price history", f"{n_sym:,} symbols · adjusted closes · validate and top up")
     retried = recovered = 0
     with (
         _yf_thread_pool(_price_history_threads()) as threaded,
@@ -608,7 +618,10 @@ def _enrich_with_momentum(symbols: list[str], fundamentals: dict[str, dict]) -> 
         "health",
         source="Yahoo",
         status="failed" if below_floor else "degraded" if degraded else "healthy",
-        mode="full",
+        mode="incremental"
+        if cache
+        and (cache.stats["Yahoo prices"]["hit"] or cache.stats["Yahoo prices"]["incremental"])
+        else "full",
         detail=f"{usable:,}/{n_sym:,} usable 1m · {len(missing)} missing · {len(stale)} stale · {len(contradicted)} inconsistent · {retried} retries / {recovered} recovered",
     )
     if below_floor:
@@ -634,9 +647,18 @@ def _name_sample(names: list[str], limit: int = 15) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _get_buy_to_sell_ratio(symbol: str) -> float | None:
+def _paced(fn, symbol):
+    robinhood_limiter().acquire()
+    return fn(symbol)
+
+
+def _get_buy_to_sell_ratio(symbol: str, cache=None) -> float | None:
     try:
-        ratings = rb.stocks.get_ratings(symbol)
+        ratings = (
+            cache.one("ratings", symbol, lambda: _paced(rb.stocks.get_ratings, symbol))
+            if cache
+            else rb.stocks.get_ratings(symbol)
+        )
         if not isinstance(ratings, dict):
             return None
         summary = ratings.get("summary") or {}
@@ -653,11 +675,15 @@ def _get_buy_to_sell_ratio(symbol: str) -> float | None:
         return None
 
 
-def _get_earnings_bonus(symbol: str) -> float:
+def _get_earnings_bonus(symbol: str, cache=None) -> float:
     if not EARNINGS_PARAMS.get("enabled"):
         return 0.0
     try:
-        reports = rb.get_earnings(symbol) or []
+        reports = (
+            cache.one("earnings", symbol, lambda: _paced(rb.get_earnings, symbol))
+            if cache
+            else rb.get_earnings(symbol)
+        ) or []
         if not reports:
             return 0.0
 
@@ -1031,6 +1057,101 @@ def _prepare_feature_inputs(symbols, fundamentals, asof, held):
         cancel.set()
 
 
+def _load_fundamentals(tickers):
+    """Cache only research fields; no intraday volume, prices or account values."""
+    cache = pc.current()
+    started = time.monotonic()
+    fundamentals: dict[str, dict] = {}
+
+    from core.progress import stage, track
+
+    stage("Fundamentals", f"{len(tickers):,} symbols from Robinhood")
+    pending = []
+    for sym in tickers:
+        if cache:
+            hit, row = cache.lookup("fundamentals", sym)
+            if hit:
+                fundamentals[sym] = dict(row)
+                continue
+        pending.append(sym)
+    if cache:
+        pending.sort(key=cache.priority)
+        cache.note("fundamentals", avoided=(len(tickers) + 49) // 50 - (len(pending) + 49) // 50)
+    _failed_batches = 0
+    with track(len(tickers), "Fundamentals", "symbols") as _bar:
+        if len(tickers) > len(pending):
+            _bar.advance(len(tickers) - len(pending))
+        for batch_num, batch, result in _map_batches(rb.get_fundamentals, pending):
+            _bar.set_note(f"{batch[0]} … {batch[-1]}")
+            if isinstance(result, Exception):
+                _failed_batches += 1
+                logger.warning("Fundamentals batch %d failed: %s", batch_num, str(result)[:60])
+            elif result and isinstance(result, list):
+                for item in result:
+                    if isinstance(item, dict) and item.get("symbol") in batch:
+                        _normalize_volume(item)
+                        sym = item["symbol"]
+                        fundamentals[sym] = item
+                        if (
+                            cache
+                            and all(
+                                k in item for k in ("industry", "sector", "pb_ratio", "pe_ratio")
+                            )
+                            and (
+                                safe_float(item.get("average_volume"), 0) > 0
+                                or safe_float(item.get("average_volume_2_weeks"), 0) > 0
+                            )
+                        ):
+                            fields = (
+                                "symbol",
+                                "industry",
+                                "sector",
+                                "pe_ratio",
+                                "pb_ratio",
+                                "average_volume",
+                                "average_volume_2_weeks",
+                                "dividend_yield",
+                                "low_52w",
+                                "high_52w",
+                                "low_52_weeks",
+                                "high_52_weeks",
+                                "market_cap",
+                                "description",
+                                "num_employees",
+                                "year_founded",
+                            )
+                            stable = {k: item[k] for k in fields if k in item}
+                            _normalize_volume(stable)
+                            cache.put("fundamentals", sym, stable)
+            _bar.advance(len(batch))
+
+    logger.info(
+        "Loaded fundamentals for %d of %d symbols%s",
+        len(fundamentals),
+        len(tickers),
+        f" ({_failed_batches} batch(es) failed)" if _failed_batches else "",
+    )
+
+    observe(
+        "health",
+        source="Robinhood fundamentals",
+        status="failed" if not fundamentals else "degraded" if _failed_batches else "healthy",
+        detail=f"{len(fundamentals):,}/{len(tickers):,} symbols · {_failed_batches} failed batches",
+    )
+    observe("funnel", label="Fundamentals", count=len(fundamentals), total=len(tickers))
+    if cache:
+        cache.fundamentals = {s: dict(v) for s, v in fundamentals.items()}
+        missing = len(tickers) - len(fundamentals)
+        cache.note(
+            "fundamentals",
+            refreshed=len(pending) - missing,
+            failed=missing,
+            seconds=time.monotonic() - started,
+        )
+        cache.report("fundamentals")
+    return {s: fundamentals[s] for s in tickers if s in fundamentals}
+
+
 def get_fundamentals_df(
     tickers: list[str],
     force_refresh: bool,
@@ -1056,39 +1177,7 @@ def get_fundamentals_df(
     except Exception:
         pass
 
-    fundamentals: dict[str, dict] = {}
-
-    from core.progress import stage, track
-
-    stage("Fundamentals", f"{len(tickers):,} symbols from Robinhood")
-    _failed_batches = 0
-    with track(len(tickers), "Fundamentals", "symbols") as _bar:
-        for batch_num, batch, result in _map_batches(rb.get_fundamentals, tickers):
-            _bar.set_note(f"{batch[0]} … {batch[-1]}")
-            if isinstance(result, Exception):
-                _failed_batches += 1
-                logger.warning("Fundamentals batch %d failed: %s", batch_num, str(result)[:60])
-            elif result and isinstance(result, list):
-                for item in result:
-                    if item and isinstance(item, dict) and "symbol" in item:
-                        _normalize_volume(item)
-                        fundamentals[item["symbol"]] = item
-            _bar.advance(len(batch))
-
-    logger.info(
-        "Fetched fundamentals for %d of %d symbols%s",
-        len(fundamentals),
-        len(tickers),
-        f" ({_failed_batches} batch(es) failed)" if _failed_batches else "",
-    )
-
-    observe(
-        "health",
-        source="Robinhood fundamentals",
-        status="failed" if not fundamentals else "degraded" if _failed_batches else "healthy",
-        detail=f"{len(fundamentals):,}/{len(tickers):,} symbols · {_failed_batches} failed batches",
-    )
-    observe("funnel", label="Fundamentals", count=len(fundamentals), total=len(tickers))
+    fundamentals = _load_fundamentals(tickers)
     if on_symbols_fetched is not None and fundamentals:
         try:
             on_symbols_fetched(list(fundamentals))
@@ -1247,10 +1336,15 @@ def get_fundamentals_df(
         for col in ("value_score", "quality_score", "income_score", "momentum_score"):
             df_raw[col] = pd.to_numeric(df_raw[col], errors="coerce")
 
+        cache = pc.current()
+        if cache:
+            candidates.sort(key=cache.priority)
+
         def _fetch_one(sym: str) -> tuple[str, float | None, float]:
-            ratio = _get_buy_to_sell_ratio(sym)
-            bonus = _get_earnings_bonus(sym) if fetch_earnings else 0.0
-            time.sleep(0.3)
+            ratio = _get_buy_to_sell_ratio(sym, cache)
+            bonus = _get_earnings_bonus(sym, cache) if fetch_earnings else 0.0
+            if not cache:
+                time.sleep(0.3)
             return sym, ratio, bonus
 
         prefetched = []

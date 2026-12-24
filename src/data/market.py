@@ -46,7 +46,17 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
     refresh=True forces re-fetch from Robinhood + yfinance.
     refresh=False returns cached CSV data.
     """
+    from data.freshness import refresh_scope
+
+    if refresh:
+        with refresh_scope():
+            return _get_data(True)
+    return _get_data(False)
+
+
+def _get_data(refresh):
     from core.progress import observe
+    from data.freshness import current
 
     held: set[str] = set()
     if refresh:
@@ -76,6 +86,8 @@ def get_data(refresh: bool = False) -> pd.DataFrame:
                 len(held),
             )
 
+    if refresh:
+        current().prioritize(held)
     tickers = gen_symbols_list(refresh, extra_symbols=held or None)
 
     if refresh and not serial_mode():

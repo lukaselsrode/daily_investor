@@ -112,6 +112,7 @@ class RunBook:
         self.orders = {}
         self.etfs = None
         self.health = {}
+        self.freshness = {}
         self.allocation = {}
         self.opening = {}
         self.funnel = []
@@ -159,6 +160,13 @@ class RunBook:
                 self.opening = dict(self.allocation)
         elif topic == "funnel":
             self.funnel.append(item)
+        elif topic == "freshness":
+            self.freshness[item["source"]] = item
+        elif topic == "freshness_delta":
+            key = item.pop("source")
+            record = self.freshness.setdefault(key, dict(source=key))
+            for field, value in item.items():
+                record[field] = record.get(field, 0) + value
         elif topic == "health":
             self.health[item["source"]] = item
         elif topic == "verdict":
@@ -235,6 +243,7 @@ class RunBook:
             opening=self.opening.copy(),
             allocation=self.allocation.copy(),
             health=list(self.health.values()),
+            freshness=[dict(row) for row in self.freshness.values()],
             funnel=list(self.funnel),
             decisions=list(self.rows.values()),
             evaluations=sum(self.actions.values()),
@@ -406,6 +415,45 @@ def funnel_lines(r):
     yield "Broker states: " + counts(r["orders_by_state"])
 
 
+def freshness_lines(r):
+    rows = r.get("freshness", [])
+    if not rows:
+        yield "Waiting for provider checks. Cached-only runs skip refresh."
+        return
+    yield f"{'Source':<26}" + "".join(
+        f"{title:>7}" for title in ("Hits", "Miss", "Old", "New", "Wait", "Fail", "Saved", "Work")
+    )
+    for x in rows:
+        vals = "".join(
+            f"{x.get(k, 0):>7,}"
+            for k in ("hit", "miss", "expired", "refreshed", "deferred", "failed", "avoided")
+        )
+        source = (
+            x["source"]
+            .replace("FMP balance-sheet-statement", "FMP balance sheets")
+            .replace("FMP cash-flow-statement", "FMP cash flows")
+            .replace("FMP income-statement", "FMP income")
+            .replace("FMP grades-consensus", "FMP consensus")
+        )
+        elapsed = f"{x['seconds']:.1f}s" if "seconds" in x else "—"
+        yield f"{source:<26}{vals}{elapsed:>7}"
+        notes = []
+        if x.get("median_h") is not None:
+            notes.append(f"age median {x['median_h']:g}h · oldest {x['oldest_h']:g}h")
+        for k in ("incremental", "rebuild", "invalid", "negative", "fallback", "stale"):
+            if x.get(k):
+                notes.append(f"{x[k]:,} {k}")
+        if notes:
+            yield "    " + " · ".join(notes)
+    yield "Saved = skipped provider calls (Yahoo: symbols, broker fundamentals: batches)."
+    yield "Old = expired at lookup · Wait = deferred · Work = summed measured time, not wall time."
+    for h in r.get("health", []):
+        if h["status"] in ("degraded", "failed"):
+            yield f"DEGRADED  {h['source']} · {h.get('detail', '')}"
+    for message in r.get("stale", {}).values():
+        yield "STALE  " + message
+
+
 def health_lines(r):
     for h in r["health"]:
         yield f"{h['status'].upper():<9}  {h['source']}  {h.get('detail', '')}"
@@ -490,6 +538,7 @@ def save(report):
         ("Candidate funnel", funnel_lines(report)),
         ("Sentiment", sentiment_lines(report["sentiment"])),
         ("Data health", health_lines(report)),
+        ("Data Freshness", freshness_lines(report)),
         ("Timing", runtime_lines(report)),
         ("Attention", report.get("problems", [])),
     ]
@@ -497,6 +546,7 @@ def save(report):
         if report["command"] == "fetch-data" and title not in (
             "Outcome",
             "Data health",
+            "Data Freshness",
             "Timing",
             "Attention",
         ):

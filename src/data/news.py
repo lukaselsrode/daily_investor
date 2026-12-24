@@ -538,7 +538,7 @@ def _plan_news_fetch(
     for sym in dict.fromkeys(fetchable):
         if sym in priority:
             first.append(sym)
-        elif sym in prev_articles and sym in state and (now - state[sym]) < ttl_s:
+        elif sym in prev_articles and sym in state and 0 <= (now - state[sym]) < ttl_s:
             reuse.append(sym)
         else:
             stale.append(sym)
@@ -752,11 +752,16 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
     # --skip-fetch-news: reuse the most-recent cached scrape regardless of age and
     # skip the fetch entirely, even on a fresh-data run. Falls through to a normal
     # fetch only if no valid cached scrape exists (nothing to reuse).
+    from data.freshness import current, forced
+
+    session = current()
     if _skip_fetch_news():
         cached = read_data_as_pd("news")
         if _is_valid_news_scrape(cached):
             scraped_at = _latest_scrape_time()
             age_h = (time.time() - scraped_at) / 3600.0 if scraped_at is not None else None
+            if session:
+                session.note("News", age_h * 3600 if age_h is not None else None, hit=len(cached))
             age_txt = f"{age_h:.1f}h old" if age_h is not None else "age unknown"
             logger.info(
                 "--skip-fetch-news: reusing latest cached news (%d symbols, %s).",
@@ -791,7 +796,11 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
     # News changes little intraday, so if a valid scrape exists within the freshness
     # window, reuse it instead of refetching. Set NEWS_FORCE_REFETCH=1 to override
     # (e.g. to pick up breaking headlines) — it also bypasses the per-ticker tail TTL.
-    force_refetch = os.environ.get("NEWS_FORCE_REFETCH", "").strip() in ("1", "true", "True")
+    force_refetch = forced() or os.environ.get("NEWS_FORCE_REFETCH", "").strip() in (
+        "1",
+        "true",
+        "True",
+    )
     if not force_refetch:
         cached = read_recent_data_as_pd("news", NEWS_MAX_AGE_HOURS)
         if _is_valid_news_scrape(cached):
@@ -800,6 +809,10 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
                 f"<{NEWS_MAX_AGE_HOURS:g}h old) — skipping fetch. "
                 "Set NEWS_FORCE_REFETCH=1 to force."
             )
+            if session:
+                session.note("News", hit=len(cached))
+                for ts in _load_fetch_state({}).values():
+                    session.note("News", time.time() - ts)
             logger.info("Reusing recent news scrape (%d symbols).", len(cached))
             observe(
                 "health",
@@ -837,13 +850,28 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
         now,
         0.0 if force_refetch else _tail_ttl_hours(),
     )
+    if session:
+        to_fetch.sort(key=session.priority)
     if reuse:
         _note(
             f"News: fetching {len(to_fetch):,} tickers (priority tier + stale tail); "
             f"reusing {len(reuse):,} tail tickers fetched <{_tail_ttl_hours():g}h ago"
         )
 
+    started = time.monotonic()
     fetched = get_news_for_tickers_by_symbol(to_fetch, max_articles=3) if to_fetch else {}
+    if session:
+        session.record_news({s: rows for s, rows in fetched.items() if rows})
+        session.note(
+            "News",
+            hit=len(reuse),
+            miss=len(to_fetch),
+            refreshed=len(fetched),
+            seconds=time.monotonic() - started,
+        )
+        for sym in reuse:
+            if state.get(sym):
+                session.note("News", now - state[sym])
     news_by_symbol = _merge_fetched(fetched, prev_articles, state, now)
     for sym in reuse:
         news_by_symbol[sym] = prev_articles[sym]

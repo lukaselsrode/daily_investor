@@ -77,6 +77,22 @@ def _login_with_timeout(login_fn: Callable[[], Any], timeout_seconds: float | No
         signal.signal(signal.SIGALRM, previous_handler)
 
 
+def cmd_refresh_only(target, *, skip_account_data=False):
+    from cli.run_dashboard import capture_run, run_with_dashboard
+    from data.data_status import refresh_only
+
+    with capture_run("fetch-data", "inputs-" + target):
+        if target == "fundamentals" and not skip_account_data:
+            from main import login
+
+            _login_with_timeout(login)
+        run_with_dashboard(
+            lambda: refresh_only(target),
+            title="Data Freshness",
+            subtitle=target + " · inputs only · no trades",
+        )
+
+
 def cmd_fetch_data(*, skip_account_data: bool = False) -> None:
     from cli.run_dashboard import capture_run
 

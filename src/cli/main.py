@@ -105,10 +105,16 @@ def _cmd_list_presets(rest: list[str]) -> None:
     cmd_list_presets()
 
 
+def _cmd_data_status(rest: list[str]) -> None:
+    from data.data_status import inventory
+
+    print("\n".join(inventory()))
+
+
 def _cmd_fetch_data(rest: list[str]) -> None:
     if "-h" in rest or "--help" in rest:
         print(
-            "usage: daily-investor fetch-data [--skip-fetch-news] [--skip-account-data]\n\n"
+            "usage: daily-investor fetch-data [--skip-fetch-news] [--skip-account-data] [--force-refresh] [--refresh-only prices|fundamentals]\n\n"
             "Fetch valuations, dividends, holdings, fundamentals, news, and a "
             "scored snapshot. Places no trades. --skip-account-data preserves "
             "existing dividends/holdings and avoids local Robinhood login.\n"
@@ -118,8 +124,20 @@ def _cmd_fetch_data(rest: list[str]) -> None:
         )
         return
     from cli.commands import cmd_fetch_data
+    from data.freshness import force_scope
 
-    cmd_fetch_data(skip_account_data="--skip-account-data" in rest)
+    if any(arg.startswith("--refresh-only=") for arg in rest):
+        raise SystemExit("Use --refresh-only prices or --refresh-only fundamentals")
+    target = _flag_value(rest, "--refresh-only")
+    if "--refresh-only" in rest and target not in ("prices", "fundamentals"):
+        raise SystemExit("--refresh-only requires prices or fundamentals")
+    with force_scope("--force-refresh" in rest):
+        if target:
+            from cli.commands import cmd_refresh_only
+
+            cmd_refresh_only(target, skip_account_data="--skip-account-data" in rest)
+        else:
+            cmd_fetch_data(skip_account_data="--skip-account-data" in rest)
 
 
 def _cmd_run(rest: list[str]) -> None:
@@ -399,6 +417,8 @@ def _cmd_factor_map(rest: list[str]) -> None:
 # Command name → handler.
 _COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "list-presets": _cmd_list_presets,
+    "data-status": _cmd_data_status,
+    "cache-status": _cmd_data_status,
     "fetch-data": _cmd_fetch_data,
     "run": _cmd_run,
     "backtest": _cmd_backtest,
@@ -444,6 +464,7 @@ def _print_help() -> None:
 daily-investor CLI
 
 COMMANDS
+  data-status              Data Freshness inventory (offline)
   fetch-data               Fetch fresh data only — no trades (fundamentals, news, snapshot)
   run                      Live trading run (requires Robinhood credentials)
   backtest DAYS            Run backtest simulation (--archetype-compare for A/B vs uniform)
@@ -473,6 +494,8 @@ OPTIONS (run)
 OPTIONS (run / fetch-data)
   ?                        Dashboard views; Esc resumes automatic phase switching.
   DAILY_INVESTOR_REPORT_DIR Local Markdown and JSON reports (default data/run_reports).
+  --refresh-only GROUP     Warm prices or fundamentals only; no account writes or scored snapshot.
+  --force-refresh          Bypass positive research TTLs; retain budgets and cooldowns.
   FMP_AUTO_REFRESH=0       Disable automatic stale FMP checks (requires FMP_KEY).
   FMP_AUTO_MAX_CALLS       Limit attempts including retries (default 2400; respects FMP_DAILY_CAP).
   FMP_AUTO_WORKERS         Concurrent checks (1–8, default 4); shared throttle and quota.

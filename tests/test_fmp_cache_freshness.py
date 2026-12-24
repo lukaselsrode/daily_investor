@@ -273,7 +273,8 @@ def test_mixed_cache_does_not_reenable_stale_features(cache):
 def test_expiry_and_retry_delay_for_bad_symbol(cache, monkeypatch):
     from data import fmp_refresh as auto
 
-    today = datetime.date.today()
+    # Use the same UTC date as _days_ago, including after midnight UTC.
+    today = datetime.date.fromisoformat(fmp._today())
     _write_prices("AAA", [_days_ago(9)])
     _write_raw_meta("AAA", status="ok", fetched=_days_ago(9), req_end=_days_ago(9))
     assert ("AAA", "prices") not in auto.plan(["AAA"], today, set(), set())
