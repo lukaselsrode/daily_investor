@@ -332,7 +332,7 @@ This reuses the existing refresh; there is no separate schedule or notification.
   a competing refresh or an operator limit. A 429 stops new requests; completed
   writes survive. Rerun to resume. The full fetch can finish with degraded FMP data:
   inspect the FMP summary, not just the process exit code.
-- The dashboard shows pending work and per-dataset outcomes. A successful response with
+- Step 4, **Data Freshness**, shows pending work and per-dataset outcomes. A successful response with
   no filing strictly before the run date in the last 135 days counts as **old filing**,
   not updated. It's eligible again after 7 days instead of 45. These are checks, not
   unique symbols. Deferred checks resume on the next fresh run. Provider failures keep the

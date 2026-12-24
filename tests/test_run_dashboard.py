@@ -204,7 +204,7 @@ def test_std_capture_splits_lines_and_flushes_tail():
 
 def _fetch_state():
     state = rd.RunState()
-    state.plan([("Fundamentals", 20), ("FMP cache", 0), ("Price history", 780), ("Scoring", 80),
+    state.plan([("Fundamentals", 20), ("Data Freshness", 0), ("Price history", 780), ("Scoring", 80),
                 ("News", 1100), ("Market structure", 180), ("Snapshot", 30)])
     state.stage(1, "Fundamentals", "")
     return state
@@ -278,15 +278,23 @@ def test_stale_caches_survive_log_rotation_and_appear_on_exit(capsys):
         assert issue in out
 
 
+def test_step_four_uses_data_freshness_in_both_pipeline_plans():
+    from cli.commands import _FETCH_PLAN, _RUN_PLAN
+
+    for plan in (_FETCH_PLAN, _RUN_PLAN):
+        assert plan[3][0] == "Data Freshness"
+        assert [title for title, _ in plan].count("Data Freshness") == 1
+
+
 def test_parallel_dashboard_fits_compact_and_wide_terminals():
     import threading
 
     state = _fetch_state()
     state.stage_begin("News", "")
-    state.stage_begin("FMP cache", "checking")
+    state.stage_begin("Data Freshness", "checking")
     state.stage(2, "Price history", "")
     state.stage_begin("Market structure", "")
-    for tid, label in enumerate(("News", "Price history", "Analyst ratings", "FMP cache")):
+    for tid, label in enumerate(("News", "Price history", "Analyst ratings", "Data Freshness")):
         state.track_start(tid, label, 50, "symbols")
         state.track_update(tid, 3, "note" * 50)
     state.add_record(logging.ERROR, "price cache is STALE — newest bar is 173 days before asof")
@@ -299,6 +307,9 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
                 await pilot.resize_terminal(width, height)
                 await pilot.pause(0.35)
                 assert "4 active" in str(app.query_one("#overall-text").render())
+                assert "Data Freshness" in str(app.query_one("#overall-text").render())
+                if width >= 110:
+                    assert "Data Freshness" in str(app.query_one("#pipeline-text").render())
                 assert not app.query_one("#spark-box").display
                 assert len(app.query(".tracker")) == 4
                 assert app.query_one("#bars").max_scroll_y == 0
@@ -308,7 +319,7 @@ def test_parallel_dashboard_fits_compact_and_wide_terminals():
             assert app._warn_only
             state.track_end(1, "prices", False)
             state.track_end(2, "ratings", False)
-            state.track_end(3, "FMP cache", False)
+            state.track_end(3, "Data Freshness", False)
             await pilot.resize_terminal(140, 40)
             await pilot.pause(0.35)
             assert app.query_one("#spark-box").display
@@ -327,8 +338,8 @@ def test_fmp_status_and_decision_view_are_visible(monkeypatch, capsys):
     progress.set_sink(state)
     monkeypatch.setattr(ot, "_append_row", lambda row: None)
     monkeypatch.setattr(ot, "_append_journal_row", lambda row: None)
-    progress.stage("FMP cache", "checking")
-    progress.stage_result("FMP cache", "2 updated · 3 deferred", warning=True)
+    progress.stage("Data Freshness", "checking")
+    progress.stage_result("Data Freshness", "2 updated · 3 deferred", warning=True)
     progress.stage("Price history", "prices")
     ot.record_decision_candidate(
         "AAA",
@@ -348,7 +359,8 @@ def test_fmp_status_and_decision_view_are_visible(monkeypatch, capsys):
         app.worker = threading.current_thread()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.3)
-            assert "3 deferred" in str(app.query_one("#fmp-status").render())
+            status = str(app.query_one("#freshness-status").render())
+            assert "Data Freshness" in status and "3 deferred" in status
             await pilot.press("d")
             log = app.query_one("#log")
             text = " ".join(line.text for line in log.lines)
@@ -369,8 +381,8 @@ def test_fmp_overlaps_prices_but_must_finish_before_scoring(monkeypatch):
     monkeypatch.setattr(rd.time, "monotonic", lambda: 100.0)
     state = _fetch_state()
     state.stage_begin("News", "")
-    state.stage_begin("FMP cache", "")
+    state.stage_begin("Data Freshness", "")
     state.stage(2, "Price history", "")
-    state.track_start(1, "FMP cache", 2000, "checks")
+    state.track_start(1, "Data Freshness", 2000, "checks")
     state.track_update(1, 10, None)
     assert rd._remaining(state.steps, state.trackers, 110) == 1990 + 80 + 30

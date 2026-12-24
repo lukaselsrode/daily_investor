@@ -329,7 +329,7 @@ def test_feature_inputs_refresh_before_warming_and_skip_cached_run(monkeypatch, 
         )
         assert result == ((None, None) if serial else (1, 2))
         assert events == (["refresh"] if serial else ["refresh", "warm"])
-        assert [s.get("result") for s in state.steps if s["key"] == "FMP cache"] == [
+        assert [s.get("result") for s in state.steps if s["key"] == "Data Freshness"] == [
             "current: no checks due"
         ]
     finally:

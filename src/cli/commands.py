@@ -22,6 +22,7 @@ from collections.abc import Callable
 from typing import Any
 
 import tuning.reports as _t
+from core.progress import DATA_FRESHNESS
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ _DATA_PLAN: list[tuple[str, float]] = [
     ("Account", 25),
     ("Universe", 60),
     ("Fundamentals", 20),
-    ("FMP cache", 0),  # size determined by due checks after fundamentals
+    (DATA_FRESHNESS, 0),  # size determined by due checks after fundamentals
     ("Price history", 780),
     ("Scoring", 80),
     ("News", 1100),
@@ -88,7 +89,7 @@ def cmd_refresh_only(target, *, skip_account_data=False):
             _login_with_timeout(login)
         run_with_dashboard(
             lambda: refresh_only(target),
-            title="Data Freshness",
+            title=DATA_FRESHNESS,
             subtitle=target + " · inputs only · no trades",
         )
 

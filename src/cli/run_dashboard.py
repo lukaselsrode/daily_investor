@@ -48,7 +48,7 @@ def _clock(seconds: float) -> str:
 # page or news top-up has its own progress row, not the ETA of its parent.
 _STAGE_COUNTERS = {
     "Fundamentals": "Fundamentals",
-    "FMP cache": "FMP cache",
+    progress.DATA_FRESHNESS: progress.DATA_FRESHNESS,
     "Price history": "Price history",
     "News": "News",
     "Analyst ratings": "Market structure",
@@ -97,7 +97,7 @@ def _remaining(
         return sum(left.values())
     # News overlaps the whole fetch. Ratings start once fundamentals have
     # supplied symbols. All three paths join before Snapshot and trading.
-    prices = max(left.pop("Price history", 0), left.pop("FMP cache", 0))
+    prices = max(left.pop("Price history", 0), left.pop(progress.DATA_FRESHNESS, 0))
     scoring = prices + left.pop("Scoring", 0)
     symbols = left.pop("Fundamentals", 0) + max(scoring, left.pop("Market structure", 0))
     top_up = next((t for t in trackers.values() if t["label"] == "News top-up"), None)
@@ -669,7 +669,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
         .dense .tracker { height: 2; }
         .dense .tracker ProgressBar { display: none; }
         .t-title, .t-detail, #spark-label { height: 1; width: 100%; text-overflow: ellipsis; }
-        #fmp-status { height: 1; padding: 0 2; }
+        #freshness-status { height: 1; padding: 0 2; }
         #health { height: 1; background: #522536; color: #ffced6; padding: 0 2; text-style: bold; }
         .compact #tiles { height: 1; }
         .compact .tile { border: none; }
@@ -744,7 +744,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                     gradient=gradient,
                 )
             yield Static(id="health")
-            yield Static(id="fmp-status")
+            yield Static(id="freshness-status")
             with Horizontal(id="body"):
                 # The plan gets the full height so every step is always visible.
                 yield VerticalScroll(Static(id="pipeline-text"), id="pipeline")
@@ -815,12 +815,16 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             health.display = bool(stale)
             if stale:
                 health.update(f"STALE INPUTS   {stale}")
-            fmp = next((s for s in stages if s["key"] == "FMP cache" and s.get("result")), None)
-            status = self.query_one("#fmp-status", Static)
-            status.display = fmp is not None
-            if fmp:
-                style = "bold #e0af68" if fmp["warning"] else "#7aa2f7"
-                status.update(Text(f"FMP   {fmp['result']}", style=style))
+            freshness = next(
+                (s for s in stages if s["key"] == progress.DATA_FRESHNESS and s.get("result")), None
+            )
+            status = self.query_one("#freshness-status", Static)
+            status.display = freshness is not None
+            if freshness:
+                style = "bold #e0af68" if freshness["warning"] else "#7aa2f7"
+                status.update(
+                    Text(f"{progress.DATA_FRESHNESS}   {freshness['result']}", style=style)
+                )
             self._render_top(now, idle)
             self._render_trackers(trackers, now)
             self._render_pipeline(stages, now)

@@ -1026,7 +1026,7 @@ def _prepare_feature_inputs(symbols, fundamentals, asof, held):
     cancel = Event()
     detail = f"{len(symbols):,} names · prices, dividends, filings"
     if serial_mode():
-        progress.stage("FMP cache", detail)
+        progress.stage(progress.DATA_FRESHNESS, detail)
         maintain(symbols, asof, payers, held, cancel)
         _enrich_with_momentum(symbols, fundamentals)
         return None, None
@@ -1034,12 +1034,12 @@ def _prepare_feature_inputs(symbols, fundamentals, asof, held):
     started = Event()
 
     def prepare():
-        with progress.background_stage("FMP cache", detail):
+        with progress.background_stage(progress.DATA_FRESHNESS, detail):
             started.set()
             maintain(symbols, asof, payers, held, cancel)
             if cancel.is_set():
                 return None, None
-            with progress.track(None, "Loading FMP features"):
+            with progress.track(None, "Loading historical inputs"):
                 return _warm_feature_caches(symbols, asof)
 
     task = BackgroundTask(prepare, "fmp-cache-warm")
@@ -1051,7 +1051,9 @@ def _prepare_feature_inputs(symbols, fundamentals, asof, held):
         try:
             return task.result()
         except Exception as exc:
-            logger.warning("FMP cache warm-up failed (loading inline): %s", type(exc).__name__)
+            logger.warning(
+                "Loading historical inputs failed (FMP; loading inline): %s", type(exc).__name__
+            )
             return None, None
     finally:
         cancel.set()

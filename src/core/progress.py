@@ -32,6 +32,9 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+# Shared by stage plans, emitters and ETA tracking: these match by exact title.
+DATA_FRESHNESS = "Data Freshness"
+
 _RUN_STARTED = time.monotonic()
 _stage_no = 0
 # Per-thread: the (title, detail) of the background_stage() this thread is inside.

@@ -83,7 +83,7 @@ def test_news_cache_and_fmp_failure_are_visible(monkeypatch):
         fmp_refresh.maintain(["ABC"], dt.date(2026, 12, 23), set(), set(), Event())
     assert state.book.health["News"]["mode"] == "cached"
     assert state.book.health["News"]["status"] == "degraded"
-    assert "RuntimeError" in state.book.health["FMP cache"]["detail"]
+    assert "RuntimeError" in state.book.health["Data Freshness · FMP"]["detail"]
     assert "hidden" not in str(state.snapshot())
 
 

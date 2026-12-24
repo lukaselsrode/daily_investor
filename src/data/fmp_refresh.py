@@ -201,7 +201,7 @@ def _run_batch(tasks, today, window, totals):
     reason = ""
     total = sum(totals.values())
     with (
-        progress.track(len(tasks), "FMP cache", "checks") as bar,
+        progress.track(len(tasks), progress.DATA_FRESHNESS, "checks") as bar,
         ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fmp") as pool,
     ):
         pending = {}
@@ -357,9 +357,9 @@ def catch_up(*, dry_run: bool) -> tuple[str, bool]:
             + " · ".join(f"{k}: {counts[k]:,}" for k in TTL),
             True,
         )
-    progress.stage("FMP cache", f"Catch-up · {len(symbols):,} symbols")
+    progress.stage(progress.DATA_FRESHNESS, f"Catch-up · {len(symbols):,} symbols")
     report, finished = _refresh(symbols, today, payers, held, None)
-    progress.stage_result("FMP cache", report, warning=not finished)
+    progress.stage_result(progress.DATA_FRESHNESS, report, warning=not finished)
     return report, finished
 
 
@@ -375,8 +375,13 @@ def maintain(
         word in result
         for word in ("failed", "deferred", "skipped", "no data", "old filing", "HTTP")
     )
-    logger.log(logging.WARNING if warning else logging.INFO, "FMP cache: %s", result)
-    progress.stage_result("FMP cache", result, warning=warning)
+    logger.log(
+        logging.WARNING if warning else logging.INFO,
+        "%s (FMP): %s",
+        progress.DATA_FRESHNESS,
+        result,
+    )
+    progress.stage_result(progress.DATA_FRESHNESS, result, warning=warning)
     if result == "disabled" or result.startswith(("skipped:", "deferred:", "failed:")):
         mode = "not refreshed"
     elif result.startswith("current:"):
@@ -387,7 +392,7 @@ def maintain(
         mode = "deferred"
     progress.observe(
         "health",
-        source="FMP cache",
+        source=f"{progress.DATA_FRESHNESS} · FMP",
         mode=mode,
         status="disabled" if result == "disabled" else "degraded" if warning else "healthy",
         detail=result,

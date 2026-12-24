@@ -130,7 +130,7 @@ def refresh_only(target):
                 f._get_buy_to_sell_ratio(sym, session)
                 f._get_earnings_bonus(sym, session)
         payers = {s for s, r in records.items() if f.safe_float(r.get("dividend_yield"), 0) > 0}
-        progress.stage("FMP cache", target)
+        progress.stage(progress.DATA_FRESHNESS, target)
         fmp_refresh.maintain(list(records), dt.date.today(), payers, session.held, Event())
     print(
         f"Data Freshness · {target}: {len(records):,} symbols checked. No scored snapshots published."
