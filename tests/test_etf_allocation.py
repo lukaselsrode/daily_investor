@@ -194,7 +194,7 @@ def test_rebalance_noop_within_band():
 def test_rebalance_capped_at_max_turnover():
     cap = _CONS["max_turnover_per_rebalance"]
     deltas = ea.rebalance_plan({"SPY": 1000.0}, {"SPY": 0.0, "VTI": 1.0},
-                               _CONS["rebalance_band"], cap)
+                               0.0, cap)  # Force a breach to exercise the cap even in inflow-only mode.
     one_way = sum(v for v in deltas.values() if v > 0)
     assert one_way == pytest.approx(cap * 1000.0, rel=1e-6)
 
@@ -218,9 +218,30 @@ def test_active_stock_scope_never_touches_etf_slots():
         assert not (act & etf_idx), f"{preset} leaked into ETF slots"
 
 
-def test_incumbent_vector_is_equal_weight():
-    from tuning.constants import _ETF_ENABLED_SLOT, _current_params
-    assert _current_params()[_ETF_ENABLED_SLOT] == pytest.approx(0.0)
+def test_incumbent_vector_tracks_config_and_disabled_control_is_equal():
+    from tuning.constants import _ETF_ENABLED_SLOT, _current_params, etf_alloc_params_from_params
+
+    vector = _current_params().copy()
+    assert vector[_ETF_ENABLED_SLOT] == float(ETF_ALLOCATION_PARAMS["enabled"])
+    vector[_ETF_ENABLED_SLOT] = 0.0
+    disabled = etf_alloc_params_from_params(vector)
+    assert ea.etf_target_weights("bullish", _UNIVERSE, params=disabled) == ea.equal_weights(_UNIVERSE)
+
+
+def test_static_inflows_clear_order_floor_without_forced_rebalances():
+    from portfolio.manager import PortfolioManager
+    from util import BACKTEST_PARAMS, INDEX_PCT
+
+    expected = ETF_ALLOCATION_PARAMS["default_weights"]
+    assert ETF_ALLOCATION_PARAMS["enabled"] and ETF_ALLOCATION_PARAMS["mode"] == "static_weights"
+    assert ea.validate_allocation(expected, _BUCKETS, _CONS, _UNIVERSE) == []
+    budget = INDEX_PCT * BACKTEST_PARAMS["weekly_contribution"]
+    for regime in ("bullish", "neutral", "defensive"):
+        orders = PortfolioManager._etf_weighted_split(None, budget, regime)
+        assert orders == pytest.approx({s: budget * expected[s] for s in _UNIVERSE})
+        assert sum(orders.values()) == pytest.approx(budget)
+    assert not ea.rebalance_plan({"SPY": budget}, expected, _CONS["rebalance_band"],
+                                 _CONS["max_turnover_per_rebalance"])
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +260,8 @@ def test_etf_allocation_changes_only_etf_sleeve():
         pc = load_precomp(365)
     except Exception as exc:  # no full-universe data in this sandbox — integration-only
         pytest.skip(f"requires data/agg_data.csv (full-universe precomp): {exc}")
-    base = _current_params()
+    base = _current_params().copy()
+    base[_ETF_ENABLED_SLOT] = 0.0
     r_eq = run_simulation(pc, base, scope="etf_allocation")  # enabled=0 → equal weight
     cand = base.copy()
     cand[_ETF_ENABLED_SLOT] = 1.0

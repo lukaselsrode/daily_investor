@@ -479,8 +479,10 @@ etf_risk:
 # a bucket, ETFs are equal-weighted. Tuned only through the gated `tune-etf-allocation`
 # flow — never hand-edit regime_weights without re-running the gauntlet.
 etf_allocation:
-  enabled: false
-  mode: equal_weight                 # equal_weight | static_weights | regime_weights
+  # Direct new ETF dollars 40% to the US core, 25% to growth/semis,
+  # 35% to the remaining four funds. No change to the stock budget.
+  enabled: true
+  mode: static_weights                 # equal_weight | static_weights | regime_weights
   universe_mode: configured_only     # configured_only | approved_allowlist | curated_exploration
   configured_universe:
   - SPY
@@ -496,15 +498,15 @@ etf_allocation:
   # Per-ETF static weights (mode:static_weights). null = excluded then renormalized;
   # all-null falls back to equal_weight with a warning.
   default_weights:
-    SPY: null
-    VOO: null
-    VTI: null
-    QQQ: null
-    SCHD: null
-    SMH: null
-    VXUS: null
-    VNQ: null
-    IWM: null
+    SPY: 0.13333333333333333
+    VOO: 0.13333333333333333
+    VTI: 0.13333333333333333
+    QQQ: 0.125
+    SCHD: 0.0875
+    SMH: 0.125
+    VXUS: 0.0875
+    VNQ: 0.0875
+    IWM: 0.0875
   # Per-regime BUCKET weights (mode:regime_weights). Empty = equal-weight fallback.
   # Keys must be bucket names from `buckets` below; values are bucket weights that
   # are normalized at decision time and expanded equal-weight to each bucket's ETFs.
@@ -525,7 +527,7 @@ etf_allocation:
     max_bond_or_cashlike_weight: 0.60
     max_gold_commodity_weight: 0.15
     max_turnover_per_rebalance: 0.35
-    rebalance_band: 0.03
+    rebalance_band: 1.0  # Inflows only; no synthetic sales in simulator
   buckets:
     core_market:
     - SPY
