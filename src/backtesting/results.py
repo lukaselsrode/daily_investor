@@ -52,6 +52,8 @@ class BacktestResult:
             "calmar": f"{self.report.train_result.calmar:.3f}",
             "max_drawdown": f"{self.max_drawdown:.1%}",
             "trades": self.report.train_result.trades_made,
+            "buy_count": self.report.train_result.buy_count,
+            "repeat_buy_count": self.report.train_result.repeat_buy_count,
             "universe_size": self.universe_size,
         }
 
@@ -61,5 +63,5 @@ class BacktestResult:
             f"BacktestResult({self.n_days}d {self.mode}): "
             f"ret={d['total_return']} vs {d['benchmark_return']} "
             f"sharpe={d['sharpe']} calmar={d['calmar']} dd={d['max_drawdown']} "
-            f"trades={d['trades']}"
+            f"trades={d['trades']} stock_buys={d['buy_count']} repeat_adds={d['repeat_buy_count']}"
         )

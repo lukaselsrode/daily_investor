@@ -9,6 +9,8 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 
+from core.types import TradeRecord
+
 BacktestScope = Literal["overall_strategy", "active_sleeve_compounding", "etf_allocation"]
 
 
@@ -108,6 +110,18 @@ class PrecomputedData(NamedTuple):
     dollar_vol_21d_daily: np.ndarray | None = None
 
 
+@dataclass(kw_only=True)
+class StockBuyRecord(TradeRecord):
+    """One simulated stock fill. Amount and per-share basis include slippage, not commission."""
+
+    buy_type: Literal["open", "add"]
+    commission: float
+    shares_before: float
+    shares_after: float
+    avg_cost_before: float  # zero when opening from flat
+    avg_cost_after: float
+
+
 @dataclass
 class SimResult:
     final_value: float
@@ -115,7 +129,7 @@ class SimResult:
     sharpe: float  # computed from TWR daily series
     calmar: float
     max_drawdown: float
-    trades_made: int
+    trades_made: int  # stock position opens only; used by the tuner, not a fill count
     # extended fields — default to 0 for backward compat with existing tuner calls
     sells_made: int = 0
     skipped_buys: int = 0
@@ -197,6 +211,15 @@ class SimResult:
     etf_turnover: float | None = None
     etf_allocation_avg: float | None = None
     etf_final_weights: dict[str, float] | None = None
+    # Stock purchase telemetry only. Notionals exclude separately debited commissions.
+    repeat_buy_count: int = 0
+    buy_amount: float = 0.0
+    repeat_buy_amount: float = 0.0
+
+    @property
+    def buy_count(self) -> int:
+        """All stock buy fills, including additions to existing positions."""
+        return self.trades_made + self.repeat_buy_count
 
 
 @dataclass

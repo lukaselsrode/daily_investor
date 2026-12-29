@@ -9,6 +9,7 @@ import re
 import statistics
 import uuid
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +35,38 @@ def clean(value):
         return float(value) if math.isfinite(float(value)) else None
     except (ValueError, TypeError, OverflowError):
         return None
+
+
+def risk_label(row):
+    passed = row.get("risk_check_passed")
+    if passed is None:
+        return "not run" if row.get("record_type") == "candidate" else "—"
+    return "pass" if passed else "block"
+
+
+def _freeze_pairs(rows):
+    """Earlier eligible declines compete only within the same unspent fractional slot."""
+    alternatives = []
+    for row in rows:
+        if (
+            row["stage"] == "sentiment_gate"
+            and row["gate"] == "declined"
+            and row["shadow_check"] == "pass"
+        ):
+            alternatives.append(row)
+        if row["stage"] != "selected" or row["route"] == "whole":
+            continue
+        amount = row["final_allocation"]
+        if row["gate"] == "passed" and row["risk_check_passed"] is True and amount and amount > 0:
+            for alt in alternatives:
+                if (
+                    alt["symbol"] != row["symbol"]
+                    and alt.get("cash_before") == row.get("cash_before")
+                    and alt["shadow_capacity"] >= amount
+                ):
+                    row["alternative_rank"] = alt["rank"]
+                    break
+        alternatives.clear()
 
 
 def reason(row):
@@ -119,6 +152,7 @@ class RunBook:
         self.verdicts = []
         self.requests = []
         self.cache_hits = 0
+        self.shadow_passes = []
         self.rows = {}
         self.actions = Counter()
         self.rejections = Counter()
@@ -129,6 +163,28 @@ class RunBook:
         self.revision += 1
         if topic == "instruments":
             self.etfs = frozenset(fields["etfs"])
+            return
+        if topic == "shadow_start":
+            item = {k: clean(v) for k, v in fields.items() if k != "rows"}
+            item["pass_no"] = len(self.shadow_passes) + 1
+            item["rows"] = [{k: clean(v) for k, v in row.items()} for row in fields["rows"]]
+            self.shadow_passes.append(item)
+            return
+        if topic in ("shadow_step", "shadow_end"):
+            if not self.shadow_passes:
+                return
+            current = self.shadow_passes[-1]
+            if current["status"] not in ("in_progress", "disabled"):
+                return
+            rows = current["rows"]
+            if topic == "shadow_end":
+                if current["status"] == "in_progress":
+                    _freeze_pairs(rows)
+                    current["status"] = "complete"
+            elif 0 < fields["rank"] <= len(rows):
+                row = rows[fields["rank"] - 1]
+                if row["symbol"] == fields["symbol"]:
+                    row.update({k: clean(v) for k, v in fields.items()})
             return
         if topic == "decision":
             row = {k: clean(fields.get(k)) for k in _DECISION_KEYS}
@@ -254,7 +310,10 @@ class RunBook:
             orders_by_state=dict(states),
             confirmed_buy_amount=sum(paid.values()) if paid else None,
             confirmed_by_sleeve=dict(paid),
-            sentiment=_sentiment(self.requests, list(self.verdicts), self.cache_hits),
+            sentiment={
+                **_sentiment(self.requests, list(self.verdicts), self.cache_hits),
+                "shadow_passes": deepcopy(self.shadow_passes),
+            },
         )
 
 
@@ -381,6 +440,13 @@ def sentiment_lines(s):
     yield f"Tokens   {s['input_tokens']:,} in / {s['output_tokens']:,} out · estimate " + (
         f"${cost:.4f}" if cost is not None else "—"
     )
+    for p in reversed(s.get("shadow_passes", [])):
+        rows = p["rows"]
+        pairs = [r for r in rows if r["alternative_rank"]]
+        yield f"Shadow · pass {p['pass_no']} · {p['status']} · {len(rows)} ranked · {len(pairs)} comparisons (not fills)"
+        for r in pairs:
+            alt = rows[r["alternative_rank"] - 1]
+            yield f"  {money(r['final_allocation'])} · selected #{r['rank']} {r['symbol']} vs declined #{alt['rank']} {alt['symbol']}"
     for v in reversed(s["verdicts"]):
         action = "UNAVAILABLE" if v.get("unavailable") else v.get("action")
         conf = v.get("confidence")
@@ -560,7 +626,7 @@ def save(report):
             key=lambda x: (x["final_action"] == "HOLD", x.get("candidate_rank") or 99999),
         ):
             lines.append(
-                f"    {row['symbol']}  {row['final_action']}  {row['record_type']}  rank {row.get('candidate_rank') or '—'}  {reason(row)}  ×{row['checks']}"
+                f"    {row['symbol']}  {row['final_action']}  {row['record_type']}  rank {row.get('candidate_rank') or '—'}  risk {risk_label(row)}  {reason(row)}  ×{row['checks']}"
             )
     write(".md", "\n".join(lines) + "\n")
     return str(stem) + ".md"

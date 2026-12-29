@@ -6,7 +6,16 @@ from __future__ import annotations
 
 from util import CANDIDATE_SELECTION_PARAMS
 
-from .types import BacktestReport
+from .types import BacktestReport, SimResult
+
+
+def format_stock_buys(result: SimResult) -> str:
+    """Distinguish fill counts and notionals from the legacy opening count."""
+    return (
+        f"Stock buys: {result.buy_count}  opens={result.trades_made}"
+        f"  repeat adds={result.repeat_buy_count}  "
+        f"notional=${result.buy_amount:,.2f}  adds=${result.repeat_buy_amount:,.2f}"
+    )
 
 
 def print_backtest_report(report: BacktestReport) -> None:
@@ -68,8 +77,9 @@ def print_backtest_report(report: BacktestReport) -> None:
         f"contributions=${tr.net_contributions:,.2f}  profit=${tr.profit:,.2f}"
     )
     print(
-        f"    Trades:          {tr.trades_made}  sells={tr.sells_made}  skipped={tr.skipped_buys}"
+        f"    Trades (opens):  {tr.trades_made}  sells={tr.sells_made}  skipped={tr.skipped_buys}"
     )
+    print(f"    {format_stock_buys(tr)}")
     print(f"    Stopouts:        {tr.stopout_count}  cooldown skips={tr.cooldown_skips}")
     print(f"    Cap reductions:  {tr.cap_reductions}")
     print(f"    Avg positions:   {tr.average_positions:.1f}  max={tr.max_positions}")
@@ -93,6 +103,7 @@ def print_backtest_report(report: BacktestReport) -> None:
         print(f"    Sharpe:          {vr.sharpe:+.3f}")
         print(f"    Calmar:          {vr.calmar:+.3f}")
         print(f"    Max drawdown:    {vr.max_drawdown:.2%}")
+        print(f"    {format_stock_buys(vr)}")
         print(f"    Stopouts:        {vr.stopout_count}  cooldown skips={vr.cooldown_skips}")
         if vr.regime_days:
             rd = vr.regime_days

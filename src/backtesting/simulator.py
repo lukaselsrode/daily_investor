@@ -29,7 +29,13 @@ from util import (
     SLEEVE_VOL_OVERLAY,
 )
 
-from .types import BacktestReport, CandidatePoolDiagnostics, PrecomputedData, SimResult
+from .types import (
+    BacktestReport,
+    CandidatePoolDiagnostics,
+    PrecomputedData,
+    SimResult,
+    StockBuyRecord,
+)
 
 # Local aliases for nested scoring sub-blocks.
 MOMENTUM_WARMUP_PARAMS = SCORING_PARAMS["momentum_warmup"]
@@ -1598,6 +1604,9 @@ def run_simulation(
     total_contributions = float(starting_capital)
 
     trades_made = 0
+    repeat_buy_count = 0
+    buy_amount = 0.0
+    repeat_buy_amount = 0.0
     sells_made = 0
     trim_count = 0
     harvest_count = 0
@@ -1672,6 +1681,7 @@ def run_simulation(
     def _do_buy(day: int, budget: float) -> float:
         nonlocal cash, trades_made, skipped_buys, cap_reductions, cooldown_skips
         nonlocal total_friction, total_traded_notional, trades_this_week
+        nonlocal repeat_buy_count, buy_amount, repeat_buy_amount
         nonlocal _cluster_violations_count
 
         if budget < min_order:
@@ -1926,9 +1936,14 @@ def run_simulation(
             commission_paid += commission_per_trade
             stock_last_price[i] = p  # seed/refresh last traded price at the fill
 
-            if stock_shares[i] > 0:
+            shares_before = stock_shares[i]
+            avg_cost_before = stock_avg_cost[i]
+            is_add = shares_before > 0
+            if is_add:
                 old_cost = stock_avg_cost[i] * stock_shares[i]
                 stock_avg_cost[i] = (old_cost + alloc) / (stock_shares[i] + shares)
+                repeat_buy_count += 1
+                repeat_buy_amount += alloc
             else:
                 stock_avg_cost[i] = effective_price
                 stock_day_bought[i] = day
@@ -1937,9 +1952,7 @@ def run_simulation(
                 stock_last_progress_day[i] = day
                 trades_made += 1
                 trades_this_week += 1
-                sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
-                _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
-                _arch_buy_archetype[i] = _al
+                _arch_buy_archetype[i] = _al_i
                 _arch_buy_cost_basis[i] = alloc
                 # Capture confidence bucket at buy for by-confidence attribution
                 _buy_bucket = _arch_buckets[i] if _arch_buckets and i < len(_arch_buckets) else ""
@@ -1948,23 +1961,30 @@ def run_simulation(
                 # Capture cluster label at buy so sell-side rollups can attribute pnl
                 if _cls_for_buy is not None:
                     _cluster_buy_cluster[i] = _cls_for_buy
-                trade_log.append(
-                    TradeRecord(
-                        date=str(day),
-                        symbol=sym,
-                        side="buy",
-                        quantity=shares,
-                        price=effective_price,
-                        amount=alloc,
-                        reason="buy",
-                        archetype=_al,
-                        archetype_at_entry=_al,
-                        archetype_at_exit="",
-                        decision_source=("archetype_rule" if _al else "global_rule"),
-                        cluster_id=(_cls_for_buy or ""),
-                    )
-                )
             stock_shares[i] += shares
+            # Log every fill, but only opens above start a lifetime or consume a weekly trade.
+            buy_amount += alloc
+            trade_log.append(
+                StockBuyRecord(
+                    date=str(day),
+                    symbol=precomp.symbols[i] if i < len(precomp.symbols) else str(i),
+                    side="buy",
+                    buy_type="add" if is_add else "open",
+                    quantity=shares,
+                    price=effective_price,
+                    amount=alloc,
+                    commission=commission_per_trade,
+                    shares_before=shares_before,
+                    shares_after=stock_shares[i],
+                    avg_cost_before=avg_cost_before,
+                    avg_cost_after=stock_avg_cost[i],
+                    reason="buy",
+                    archetype=_al_i,
+                    archetype_at_entry=_arch_buy_archetype.get(i, _al_i),
+                    decision_source="archetype_rule" if _al_i else "global_rule",
+                    cluster_id=_cls_for_buy or "",
+                )
+            )
             stock_peak[i] = max(stock_peak[i], p)
             sector_exp[sector] = sector_exp.get(sector, 0.0) + alloc
             if _al_i:
@@ -2913,6 +2933,9 @@ def run_simulation(
         calmar=metrics["calmar"],
         max_drawdown=metrics["max_drawdown"],
         trades_made=trades_made,
+        repeat_buy_count=repeat_buy_count,
+        buy_amount=float(buy_amount),
+        repeat_buy_amount=float(repeat_buy_amount),
         sells_made=sells_made,
         skipped_buys=skipped_buys,
         cap_reductions=cap_reductions,

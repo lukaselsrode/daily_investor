@@ -27,8 +27,14 @@ from core.logging import configure_logging
 
 
 def main(argv: list[str] | None = None) -> None:
+    args = argv if argv is not None else sys.argv[1:]
+    # Strictly offline: bypass the log file, dotenv, config and dashboard bootstrap.
+    if args and args[0] == "sentiment-shadow":
+        _COMMANDS[args[0]](args[1:])
+        return
+
     configure_logging()
-    # Load .env so EVERY subcommand has API keys/creds (FMP_KEY, etc.). Previously only
+    # Load .env so provider commands have API keys/creds (FMP_KEY, etc.). Previously only
     # src/main.py (the live-trading entry) loaded it, so `fmp`/`tune`/`backtest` ran
     # without FMP_KEY and silently failed every fetch.
     try:
@@ -37,8 +43,6 @@ def main(argv: list[str] | None = None) -> None:
         load_dotenv()
     except Exception:
         pass
-    args = argv if argv is not None else sys.argv[1:]
-
     if not args or args[0] in ("-h", "--help"):
         _print_help()
         return
@@ -316,6 +320,18 @@ def _cmd_report(rest: list[str]) -> None:
     cmd_report(output_dir=_flag_value(rest, "--output-dir") or "reports")
 
 
+def _cmd_sentiment_shadow(rest: list[str]) -> None:
+    import argparse
+
+    argparse.ArgumentParser(
+        prog="daily-investor sentiment-shadow",
+        description="Offline 7/30/90-day frozen sentiment pairs from local reports and adjusted FMP cache only.",
+    ).parse_args(rest)
+    from reporting.sentiment_shadow import report
+
+    print(report())
+
+
 def _cmd_update_outcomes(rest: list[str]) -> None:
     from cli.commands import cmd_update_outcomes
 
@@ -434,6 +450,7 @@ _COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "interaction-screen": _cmd_interaction_screen,
     "auto-tune-all": _cmd_auto_tune_all,
     "report": _cmd_report,
+    "sentiment-shadow": _cmd_sentiment_shadow,
     "update-outcomes": _cmd_update_outcomes,
     "experiment": _cmd_experiment,
     "snapshots": _cmd_snapshots,
@@ -481,6 +498,7 @@ COMMANDS
   list-presets             Print available tuning presets and exit (presets compose with '+')
   stability-scan           Parameter stability scan (research only, no writes)
   report                   Quick 90-day backtest, printed (no files written)
+  sentiment-shadow         Frozen sentiment pairs at 7/30/90 days (offline, read-only; no options)
   update-outcomes          Backfill future returns for past decisions (calibration only)
   factor-map               3-D PCA/UMAP factor-space scatter of the scored universe
   experiment               Side-by-side backtest of control variants A-G across windows

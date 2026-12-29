@@ -308,6 +308,8 @@ class RunState:
         fields = [f"{row['symbol']:<6} {label}", row["record_type"]]
         if row.get("current_value_metric") is not None:
             fields.append(f"score {row['current_value_metric']:.3f}")
+        if row["record_type"] == "candidate":
+            fields.append(f"risk {review.risk_label(row)}")
         if row.get("sentiment_result"):
             conf = row.get("sentiment_confidence")
             pct = f" {conf:.0f}%" if conf is not None else ""

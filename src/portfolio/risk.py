@@ -55,7 +55,10 @@ class RiskManager:
         sector_exposure: dict | None = None,
         n_remaining_candidates: int | None = None,
         cash_buffer_pct: float = 0.0,
+        *,
+        preview: bool = False,
     ) -> BuyDecision:
+        info = logger.debug if preview else logger.info
         max_single = RISK_LIMITS["max_single_position_pct"]
         max_sector = RISK_LIMITS["max_sector_pct"]
         max_order_pct = RISK_LIMITS["max_order_pct_of_cash"]
@@ -103,7 +106,7 @@ class RiskManager:
         max_order = available_cash * effective_order_pct
         if allocation > max_order:
             _rem = f"{n_remaining_candidates} remaining" if n_remaining_candidates else "ladder"
-            logger.info(
+            info(
                 f"{symbol}: order ${allocation:.2f} capped to {effective_order_pct:.0%} of cash "
                 f"(${available_cash:.2f}, {_rem}) = ${max_order:.2f}"
             )
@@ -118,7 +121,7 @@ class RiskManager:
         if cash_buffer_pct > 0:
             spendable = math.floor(available_cash / (1.0 + cash_buffer_pct) * 100.0) / 100.0
             if allocation > spendable:
-                logger.info(
+                info(
                     f"{symbol}: order ${allocation:.2f} trimmed to ${spendable:.2f} "
                     f"(broker cash buffer {cash_buffer_pct:.0%} on ${available_cash:.2f})"
                 )
@@ -136,7 +139,7 @@ class RiskManager:
                     adjusted_allocation=0.0,
                 )
             if allocation > room:
-                logger.info(
+                info(
                     f"{symbol}: buy reduced ${allocation:.2f} → ${room:.2f} "
                     f"(single-position cap {max_single:.0%} of ${portfolio_value:.2f})"
                 )
@@ -165,7 +168,7 @@ class RiskManager:
                         adjusted_allocation=0.0,
                     )
                 if allocation > room:
-                    logger.info(
+                    info(
                         f"{symbol}: buy reduced ${allocation:.2f} → ${room:.2f} "
                         f"(sector {sector!r} cap {max_sector:.0%})"
                     )

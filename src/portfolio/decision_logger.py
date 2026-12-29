@@ -280,7 +280,7 @@ def log_candidate_decision(
     skipped_bool: bool,
     skip_reason: str,
     sentiment_result_dict: dict | None,
-    risk_check_passed: bool,
+    risk_check_passed: bool | None,
     risk_check_fail_reason: str,
     proposed_allocation: float,
     final_allocation: float,

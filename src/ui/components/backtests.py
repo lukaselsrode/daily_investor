@@ -183,7 +183,7 @@ def _metric_cards(train, rpt, val=None):
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Calmar", f"{train.calmar:+.3f}")
     c2.metric("Max drawdown", f"{train.max_drawdown:.1%}")
-    c3.metric("Trades", train.trades_made)
+    c3.metric("Stock opens", train.trades_made)
     c4.metric("Lookahead bias", rpt.lookahead_bias_level)
 
     if val is not None:
@@ -199,6 +199,12 @@ def _metric_cards(train, rpt, val=None):
 
 
 def _detail_expander(rpt, train):
+    from backtesting.reports import format_stock_buys
+
+    st.text(f"Train · {format_stock_buys(train)}")
+    if rpt.validation_result is not None:
+        st.text(f"Validation · {format_stock_buys(rpt.validation_result)}")
+
     with st.expander("Full report details"):
         c1, c2 = st.columns(2)
         with c1:
@@ -303,20 +309,29 @@ def _detail_expander(rpt, train):
 
             rows = []
             for t in train.trade_log:
+                is_sell = t.side == "sell"
                 rows.append(
                     {
                         "day": getattr(t, "date", ""),
                         "symbol": getattr(t, "symbol", ""),
                         "side": getattr(t, "side", ""),
+                        "buy_type": getattr(t, "buy_type", ""),
                         "qty": f"{getattr(t, 'quantity', 0):.4f}",
                         "price": f"${getattr(t, 'price', 0):.2f}",
                         "amount": f"${getattr(t, 'amount', 0):.2f}",
-                        "exit": getattr(t, "exit_type", ""),
+                        "buy_fee": f"${t.commission:.2f}" if hasattr(t, "commission") else "",
+                        "avg_cost_before": f"${t.avg_cost_before:.4f}"
+                        if hasattr(t, "avg_cost_before")
+                        else "",
+                        "avg_cost_after": f"${t.avg_cost_after:.4f}"
+                        if hasattr(t, "avg_cost_after")
+                        else "",
+                        "exit": t.exit_type if is_sell else "",
                         "archetype": getattr(t, "archetype", ""),
                         "pnl": f"${getattr(t, 'pnl', 0):.2f}"
-                        if getattr(t, "pnl", None) is not None
+                        if is_sell and getattr(t, "pnl", None) is not None
                         else "",
-                        "hold_d": getattr(t, "hold_days", ""),
+                        "hold_d": str(t.hold_days) if is_sell else "",
                         "partial": "✓" if getattr(t, "is_partial", False) else "",
                     }
                 )
@@ -482,7 +497,7 @@ def render() -> None:
         if train.active_calmar is not None:
             b1, b2, b3, b4 = st.columns(4)
             b1.metric("Active Calmar", f"{train.active_calmar:+.3f}")
-            b2.metric("Trades", train.trades_made)
+            b2.metric("Stock opens", train.trades_made)
             b3.metric("Lookahead bias", rpt.lookahead_bias_level)
             b4.metric("Benchmark (SPY)", f"{rpt.benchmark_return:+.1%}")
 

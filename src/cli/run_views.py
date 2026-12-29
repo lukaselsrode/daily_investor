@@ -90,14 +90,13 @@ def table_rows(data, view, sort):
         sent = row["sentiment_result"] or "—"
         if confidence is not None:
             sent += f" {confidence:.0f}%"
-        risk = row["risk_check_passed"]
         cells = (
             Text(row["symbol"], style="bold"),
             Text(signal, style=style),
             str(row["candidate_rank"] or "—"),
             number(row["current_value_metric"]),
             Text(sent),
-            "—" if risk is None else "pass" if risk else "block",
+            review.risk_label(row),
             Text(review.reason(row) or "—"),
             review.money(row["proposed_allocation"]),
             review.money(row["final_allocation"]),

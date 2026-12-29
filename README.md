@@ -376,6 +376,32 @@ stage durations minus their union, **not** a benchmark against a serial run.
 Claude cost is an estimate from reported input/output tokens at standard 5.6 rates;
 unknown rates are not estimated. Provider unavailability is not a negative verdict.
 
+### Decision diagnostics (read-only)
+
+- `b` shows candidate risk as **pass**, **block**, or **not run**. A sentiment skip,
+  budget stop, or early cap is not a risk approval. An order failure after approval
+  is not a risk denial. A whole-share fallback shows its own recheck; the original
+  fractional approval is recorded separately. Old ledgers are not rewritten.
+- `c` shows frozen sentiment comparisons. Each run JSON keeps the final ranked
+  bench per buy pass under `sentiment.shadow_passes`, including unused ranks,
+  cache provenance, unavailable verdicts and local capacity checks. A selected
+  fractional buy can be paired with the first higher-ranked genuine decline
+  since the previous selection that could cover the same dollars locally. Missing
+  checks, unavailable verdicts and whole-share orders never supply alternatives.
+  No extra broker or model requests. These are decisions, **not fills**.
+- `make sentiment-shadow` reads those reports and local adjusted closes from
+  `FMP_CACHE_DIR/prices` (default `data/fmp_cache_adj/prices`). It reports the
+  alternative minus selected price return in percentage points, averaging within
+  ET dates before weighting dates equally. Both legs use the next SPY session's
+  close and the first SPY close on/after 7, 30 or 90 calendar days from the
+  decision date. Missing endpoints are excluded, not replaced. Versions, modes
+  and thresholds are kept separate. Overlapping dates are not independent;
+  this is not portfolio P&L, a causal test or a reason to change the gate.
+- Backtest reports separate stock **opens** from **repeat adds**. Each simulated
+  stock buy records shares and average basis before and after, notional including
+  slippage, and commission separately. `trades_made` still counts opens, not all
+  buys. ETF accounting and existing saved results are unchanged.
+
 ## Makefile Targets
 
 ```bash

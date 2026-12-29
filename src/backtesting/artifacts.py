@@ -70,6 +70,10 @@ def save_backtest_result(
         "train_calmar": train.calmar,
         "train_max_drawdown": train.max_drawdown,
         "train_trades": train.trades_made,
+        "train_buy_count": train.buy_count,
+        "train_repeat_buy_count": train.repeat_buy_count,
+        "train_buy_amount": train.buy_amount,
+        "train_repeat_buy_amount": train.repeat_buy_amount,
         "train_turnover": train.turnover_estimate,
         "train_friction": train.friction_cost,
         # benchmark
@@ -81,6 +85,11 @@ def save_backtest_result(
         row.update(
             {
                 "val_return": val.total_return,
+                "val_trades": val.trades_made,
+                "val_buy_count": val.buy_count,
+                "val_repeat_buy_count": val.repeat_buy_count,
+                "val_buy_amount": val.buy_amount,
+                "val_repeat_buy_amount": val.repeat_buy_amount,
                 "val_sharpe": val.sharpe,
                 "val_max_drawdown": val.max_drawdown,
                 "val_excess": val.total_return - report.validation_benchmark_return,

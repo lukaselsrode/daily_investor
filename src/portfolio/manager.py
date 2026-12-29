@@ -26,6 +26,7 @@ from core.progress import metric as _progress_metric
 from core.progress import observe
 from core.progress import read_input as _progress_read_input
 from core.progress import stage as _progress_stage
+from portfolio import buy_shadow
 from portfolio.position_archetypes import classify_archetype
 from portfolio.sell_engine import evaluate_sell_candidate
 from portfolio.sleeve_tracker import (
@@ -462,9 +463,34 @@ class PortfolioManager:
         min_order = RISK_LIMITS["min_order_amount"]
         ws_count = 0
 
+        def record(sym, reason, risk_ok=None, amount=0.0):
+            # Risk in the final decision row describes the whole-share proposal.
+            # The earlier fractional approval stays separate on the shadow row.
+            ctx = (log_ctx or {}).get(sym)
+            if ctx is None:
+                return
+            row, sent, proposed, regime, rank = ctx
+            self._log_candidate(
+                sym,
+                row,
+                "BUY" if amount else "SKIP",
+                amount > 0,
+                reason,
+                sent,
+                risk_ok,
+                reason if risk_ok is False else "",
+                proposed,
+                amount,
+                regime,
+                rank,
+                agg_df,
+            )
+
         for idx, (symbol, alloc) in enumerate(queue):
             if ws_count >= max_ws:
                 logger.info(f"Whole-share limit ({max_ws}) reached — remaining queue skipped")
+                for sym, _ in queue[idx:]:
+                    record(sym, "whole_limit")
                 skipped.extend(sym for sym, _ in queue[idx:])
                 break
 
@@ -473,6 +499,7 @@ class PortfolioManager:
 
             if not current_price or current_price <= 0:
                 logger.warning(f"{symbol}: no price available for whole-share fallback — failing")
+                record(symbol, "whole_no_price")
                 failed.append(symbol)
                 continue
 
@@ -497,6 +524,7 @@ class PortfolioManager:
                         f"{max_ws_mult}× original alloc ${max_alloc:.2f} or cash "
                         f"${available_cash:.2f} — skipping whole-share fallback"
                     )
+                    record(symbol, "whole_cash_limit")
                     skipped.append(symbol)
                     continue
             order_amount = quantity * current_price
@@ -505,6 +533,7 @@ class PortfolioManager:
                     f"Whole-share {symbol}: {quantity} share(s) = ${order_amount:.2f} "
                     f"below min_order_amount ${min_order:.2f} — skipping"
                 )
+                record(symbol, "whole_below_minimum")
                 skipped.append(symbol)
                 continue
 
@@ -521,6 +550,7 @@ class PortfolioManager:
                 )
                 if not _d.approved:
                     logger.info(f"Whole-share {symbol} blocked by risk re-check: {_d.reason}")
+                    record(symbol, _d.reason, False)
                     skipped.append(symbol)
                     continue
                 # Position/sector caps may have trimmed the allocation: honour them
@@ -533,6 +563,7 @@ class PortfolioManager:
                             f"Whole-share {symbol}: risk-trimmed to ${_d.adjusted_allocation:.2f} "
                             f"= {quantity} share(s) — below min_order, skipping"
                         )
+                        record(symbol, "whole_trim_below_minimum", True)
                         skipped.append(symbol)
                         continue
 
@@ -547,27 +578,9 @@ class PortfolioManager:
                 self._update_local_exposures_after_buy(
                     symbol, order_amount, agg_df, sector_exposure
                 )
-                # Whole-share fills were never written to the decision ledger, so
-                # outcome tracking silently omitted every non-fractionable name.
-                _ctx = (log_ctx or {}).get(symbol)
-                if _ctx is not None:
-                    _row, _sent, _proposed, _regime, _rank = _ctx
-                    self._log_candidate(
-                        symbol,
-                        _row,
-                        "BUY",
-                        True,
-                        "",
-                        _sent,
-                        True,
-                        "",
-                        _proposed,
-                        order_amount,
-                        _regime,
-                        _rank,
-                        agg_df,
-                    )
+                record(symbol, "", True if holdings is not None else None, order_amount)
             else:
+                record(symbol, "whole_failed", True if holdings is not None else None)
                 failed.append(symbol)
 
     # ------------------------------------------------------------------
@@ -582,7 +595,7 @@ class PortfolioManager:
         selected: bool,
         skip_reason: str,
         sentiment: dict | None,
-        risk_ok: bool,
+        risk_ok: bool | None,
         risk_reason: str,
         proposed_alloc: float,
         final_alloc: float,
@@ -591,6 +604,19 @@ class PortfolioManager:
         agg_df,
     ) -> None:
         try:
+            observe(
+                "shadow_step",
+                rank=rank,
+                symbol=symbol,
+                stage="selected"
+                if selected
+                else "risk_block"
+                if risk_ok is False
+                else skip_reason.partition(":")[0],
+                risk_check_passed=risk_ok,
+                proposed_allocation=proposed_alloc,
+                final_allocation=final_alloc,
+            )
             from portfolio.decision_logger import log_candidate_decision
 
             log_candidate_decision(
@@ -1806,6 +1832,27 @@ class PortfolioManager:
         # never reach the active sleeve and it drifts below target.) The fallback
         # bench scales with how many min_order buys the budget supports, plus
         # headroom for sentiment rejections.
+        cached_results: dict[str, dict] = {}
+        to_query = []
+
+        def _capture(status, results):
+            return buy_shadow.start(
+                candidates,
+                results=results,
+                cached=cached_results,
+                requested=to_query,
+                threshold=CONFIDENCE_THRESHOLD,
+                status=status,
+                regime=str(regime),
+                before_cap=before_cap,
+                shortlist=min(max_sc, before_cap),
+                budget=stock_amount,
+                min_order=RISK_LIMITS["min_order_amount"],
+                cash_buffer_pct=self._cash_buffer,
+                max_buys=effective_max_buys,
+                iteration=getattr(self, "_report_pass", None),
+            )
+
         _concentrate = False
         if not candidates.empty:
             _min_order = RISK_LIMITS["min_order_amount"]
@@ -1837,6 +1884,7 @@ class PortfolioManager:
                         f"${_min_order:.2f} at budget ${stock_amount:.2f} "
                         f"— skipping buy phase (and its sentiment batch)"
                     )
+                    _capture("below_minimum", {})
                     return [], candidates["symbol"].tolist(), []
 
         sentiment_results: dict[str, dict] = {}
@@ -1881,6 +1929,7 @@ class PortfolioManager:
                         exc_info=True,
                     )
                     self._sentiment_failed = True
+                    _capture("unavailable", {**cached_results, **fresh_results})
                     return [], candidates["symbol"].tolist(), []
                 # The sentiment layer swallows API outages and returns HOLD sentinels
                 # instead of raising. If EVERY freshly-queried symbol came back as an
@@ -1895,6 +1944,7 @@ class PortfolioManager:
                         "(not swept to ETFs)"
                     )
                     self._sentiment_failed = True
+                    _capture("unavailable", {**cached_results, **fresh_results})
                     return [], candidates["symbol"].tolist(), []
                 # Cache real verdicts only — sentinels must be retried next iteration.
                 for _sym_f, _res_f in fresh_results.items():
@@ -1902,6 +1952,9 @@ class PortfolioManager:
                         _cache[("buy", _sym_f)] = _res_f
             sentiment_results = {**cached_results, **fresh_results}
 
+        shadow_declines = _capture(
+            "in_progress" if self._use_sentiment else "disabled", sentiment_results
+        )
         sector_exposure = (
             self._risk.get_sector_exposure(holdings, agg_df) if portfolio_value > 0 else {}
         )
@@ -1926,96 +1979,14 @@ class PortfolioManager:
         # Running deployed-to-archetype tally (for max_active_weight sleeve caps)
         _arch_deployed_this_pass: dict[str, float] = {}
 
-        def _log_skip(skip_reason: str, risk_ok: bool = True, risk_reason: str = "") -> None:
-            """Ledger a SKIP for the candidate the buy loop is currently on."""
-            self._log_candidate(
-                symbol,
-                row,
-                "SKIP",
-                False,
-                skip_reason,
-                _sent_result,
-                risk_ok,
-                risk_reason,
-                alloc,
-                0.0,
-                regime,
-                _cand_rank,
-                agg_df,
-            )
+        def _size_candidate(symbol, row, cash, *, preview=False):
+            # Same ladder and concentration limits in both paths. Only actual
+            # proposals may update the live exposure display or order log.
+            def emit(*args, **kwargs):
+                if not preview:
+                    observe(*args, **kwargs)
 
-        for _, row in candidates.iterrows():
-            _cand_rank += 1
-
-            if buys_made >= effective_max_buys:
-                logger.info(
-                    f"Reached max_buys limit ({effective_max_buys}) for regime={regime} — stopping"
-                )
-                _done = set(purchased) | set(skipped) | set(failed)
-                _queued = {s for s, _ in whole_share_queue}
-                remaining_syms = []
-                for _rk, (_, _r) in enumerate(candidates.iterrows(), start=1):
-                    _sym = _r["symbol"]
-                    if _sym in _done or _sym in _queued:
-                        continue
-                    remaining_syms.append(_sym)
-                    # Each skipped name is logged with its OWN row and rank.
-                    self._log_candidate(
-                        _sym,
-                        _r,
-                        "SKIP",
-                        False,
-                        "max_buys_limit",
-                        None,
-                        True,
-                        "",
-                        0.0,
-                        0.0,
-                        regime,
-                        _rk,
-                        agg_df,
-                    )
-                skipped.extend(remaining_syms)
-                break
-
-            symbol = row["symbol"]
-            _sent_result = sentiment_results.get(symbol) if sentiment_results else None
-            remaining_stock = max(0.0, stock_amount - stock_deployed)
-            _raw_alloc = (row["value_metric"] / total_value) * remaining_stock if total_value else 0
-            _min_floor = stock_amount * RISK_LIMITS["min_candidate_allocation_pct"]
-            alloc = min(max(_raw_alloc, _min_floor), remaining_stock)
-
-            if sentiment_results:
-                sentiment_checked += 1
-                _sent: dict = sentiment_results.get(
-                    symbol,
-                    {
-                        "action": "HOLD",
-                        "sentiment": "neutral",
-                        "confidence": 0.0,
-                        "reasoning": "No result",
-                    },
-                )
-                logger.info(
-                    f"{'=' * 60}\nBUY {symbol} | action={_sent.get('action')} "
-                    f"sentiment={_sent.get('sentiment')} {_sent['confidence']:.1f}% | "
-                    f"{_sent['reasoning']}\n{'=' * 60}"
-                )
-                if _sent.get("action") != "BUY" or _sent["confidence"] < CONFIDENCE_THRESHOLD:
-                    logger.info(f"Skipping {symbol}")
-                    _log_skip("sentiment_gate")
-                    skipped.append(symbol)
-                    continue
-                sentiment_passed += 1
-
-            cash = max(0.0, stock_amount - stock_deployed)
-            if cash < RISK_LIMITS["min_order_amount"]:
-                logger.info(
-                    f"Stock budget ${cash:.2f} below min order "
-                    f"${RISK_LIMITS['min_order_amount']:.2f} — exiting buy loop"
-                )
-                break
-
+            info = logger.debug if preview else logger.info
             alloc = (row["value_metric"] / total_value) * cash if total_value else 0
             min_alloc_floor = stock_amount * RISK_LIMITS["min_candidate_allocation_pct"]
             alloc = min(max(alloc, min_alloc_floor), cash)
@@ -2075,10 +2046,8 @@ class PortfolioManager:
                         alloc = _room_sleeve
 
             if alloc < RISK_LIMITS["min_order_amount"]:
-                logger.info(f"Skipping {symbol}: archetype cap reduced alloc below min_order")
-                _log_skip("archetype_cap")
-                skipped.append(symbol)
-                continue
+                info(f"Skipping {symbol}: archetype cap reduced alloc below min_order")
+                return alloc, "archetype_cap"
 
             # ── Cluster concentration enforcement (config-gated) ──────────────
             from util import CONCENTRATION_LIMIT_PARAMS as _CLP
@@ -2119,22 +2088,20 @@ class PortfolioManager:
                         # built up concentrated in one cluster (the cold-start gap).
                         is_underweight=False,
                     )
-                    observe(
+                    emit(
                         "allocation",
                         phase="update",
                         last_cluster_check=f"{symbol} · {_cluster_id_for_log} · {_cluster_cw:.1%} / {_cluster_limit:.1%} · {_cluster_decision}",
                     )
                     if _cluster_decision == "blocked":
-                        logger.info(
+                        info(
                             "Skipping %s: %s",
                             symbol,
                             _cluster_block_reason,
                         )
-                        _log_skip(f"cluster_cap: {_cluster_block_reason}")
-                        skipped.append(symbol)
-                        continue
+                        return alloc, f"cluster_cap: {_cluster_block_reason}"
                     if _cluster_decision == "downsized":
-                        logger.info(
+                        info(
                             "%s: cluster_cap downsized $%.2f → $%.2f",
                             symbol,
                             alloc,
@@ -2175,24 +2142,22 @@ class PortfolioManager:
                         min_order_amount=RISK_LIMITS["min_order_amount"],
                         is_underweight=False,
                     )
-                    observe(
+                    emit(
                         "allocation",
                         phase="update",
                         last_sector_check=f"{symbol} · {_sec} · {_cur_sec_w:.1%} / {_max_sec_w:.1%} · {_sec_decision}",
                     )
                     if _sec_decision == "blocked":
-                        logger.info(
+                        info(
                             "Skipping %s: sector_cap %r would exceed %.0f%% of active sleeve (%s)",
                             symbol,
                             _sec,
                             _max_sec_w * 100,
                             _sec_reason,
                         )
-                        _log_skip(f"sector_cap: {_sec}")
-                        skipped.append(symbol)
-                        continue
+                        return alloc, f"sector_cap: {_sec}"
                     if _sec_decision == "downsized":
-                        logger.info(
+                        info(
                             "%s: sector_cap %r downsized $%.2f → $%.2f (≤ %.0f%% of active sleeve)",
                             symbol,
                             _sec,
@@ -2201,6 +2166,126 @@ class PortfolioManager:
                             _max_sec_w * 100,
                         )
                         alloc = _sec_alloc
+            return alloc, ""
+
+        def _log_skip(skip_reason: str, risk_ok: bool | None = None, risk_reason: str = "") -> None:
+            """Ledger a SKIP for the candidate the buy loop is currently on."""
+            self._log_candidate(
+                symbol,
+                row,
+                "SKIP",
+                False,
+                skip_reason,
+                _sent_result,
+                risk_ok,
+                risk_reason,
+                alloc,
+                0.0,
+                regime,
+                _cand_rank,
+                agg_df,
+            )
+
+        for _, row in candidates.iterrows():
+            _cand_rank += 1
+
+            if buys_made >= effective_max_buys:
+                logger.info(
+                    f"Reached max_buys limit ({effective_max_buys}) for regime={regime} — stopping"
+                )
+                _done = set(purchased) | set(skipped) | set(failed)
+                _queued = {s for s, _ in whole_share_queue}
+                remaining_syms = []
+                for _rk, (_, _r) in enumerate(candidates.iterrows(), start=1):
+                    _sym = _r["symbol"]
+                    if _sym in _done or _sym in _queued:
+                        continue
+                    remaining_syms.append(_sym)
+                    if _rk < _cand_rank:  # already evaluated (e.g. manual decline)
+                        continue
+                    # Each skipped name is logged with its OWN row and rank.
+                    self._log_candidate(
+                        _sym,
+                        _r,
+                        "SKIP",
+                        False,
+                        "max_buys_limit",
+                        sentiment_results.get(_sym),
+                        None,
+                        "",
+                        0.0,
+                        0.0,
+                        regime,
+                        _rk,
+                        agg_df,
+                    )
+                skipped.extend(remaining_syms)
+                break
+
+            symbol = row["symbol"]
+            _sent_result = sentiment_results.get(symbol) if sentiment_results else None
+            remaining_stock = max(0.0, stock_amount - stock_deployed)
+            observe("shadow_step", symbol=symbol, rank=_cand_rank, cash_before=remaining_stock)
+            _raw_alloc = (row["value_metric"] / total_value) * remaining_stock if total_value else 0
+            _min_floor = stock_amount * RISK_LIMITS["min_candidate_allocation_pct"]
+            alloc = min(max(_raw_alloc, _min_floor), remaining_stock)
+
+            if sentiment_results:
+                sentiment_checked += 1
+                _sent: dict = sentiment_results.get(
+                    symbol,
+                    {
+                        "action": "HOLD",
+                        "sentiment": "neutral",
+                        "confidence": 0.0,
+                        "reasoning": "No result",
+                    },
+                )
+                logger.info(
+                    f"{'=' * 60}\nBUY {symbol} | action={_sent.get('action')} "
+                    f"sentiment={_sent.get('sentiment')} {_sent['confidence']:.1f}% | "
+                    f"{_sent['reasoning']}\n{'=' * 60}"
+                )
+                if _sent.get("action") != "BUY" or _sent["confidence"] < CONFIDENCE_THRESHOLD:
+                    logger.info(f"Skipping {symbol}")
+                    if _cand_rank in shadow_declines:
+                        buy_shadow.preview(
+                            rank=_cand_rank,
+                            symbol=symbol,
+                            row=row,
+                            size=_size_candidate,
+                            cash=remaining_stock,
+                            holdings=holdings,
+                            agg_df=agg_df,
+                            portfolio_value=portfolio_value,
+                            sector_exposure=sector_exposure,
+                            remaining=len(candidates) - _cand_rank + 1,
+                            buffer=self._cash_buffer,
+                            cluster_report=getattr(self, "_cluster_report", None),
+                            check_wash=self._check_wash_sale_risk
+                            if DIVIDEND_PARAMS.get("block_rebuy_on_wash_sale_risk")
+                            else None,
+                        )
+                    _log_skip("sentiment_gate")
+                    skipped.append(symbol)
+                    continue
+                sentiment_passed += 1
+
+            cash = max(0.0, stock_amount - stock_deployed)
+            if cash < RISK_LIMITS["min_order_amount"]:
+                logger.info(
+                    f"Stock budget ${cash:.2f} below min order "
+                    f"${RISK_LIMITS['min_order_amount']:.2f} — exiting buy loop"
+                )
+                _log_skip("cash_limit")
+                break
+
+            alloc, blocked = _size_candidate(symbol, row, cash)
+            if blocked:
+                _log_skip(blocked)
+                skipped.append(symbol)
+                continue
+            _arch_pol = _buy_arch_policies.get(symbol) if _buy_arch_policies else None
 
             n_remaining = len(candidates) - (_cand_rank - 1)
             risk_checked += 1
@@ -2231,7 +2316,7 @@ class PortfolioManager:
             if wash_warning:
                 if DIVIDEND_PARAMS.get("block_rebuy_on_wash_sale_risk"):
                     logger.warning(f"Blocking buy {symbol} — {wash_warning}")
-                    _log_skip(f"wash_sale: {wash_warning}", risk_reason=wash_warning)
+                    _log_skip(f"wash_sale: {wash_warning}", risk_ok=True)
                     skipped.append(symbol)
                     continue
                 logger.warning(f"TAX WARNING — {wash_warning}")
@@ -2280,15 +2365,25 @@ class PortfolioManager:
                         logger.warning(
                             f"{symbol}: fractional failed ({detail}) — queued for whole-share fallback"
                         )
+                        observe(
+                            "shadow_step",
+                            rank=_cand_rank,
+                            symbol=symbol,
+                            route="whole",
+                            fractional_risk_passed=True,
+                            stage="queued",
+                        )
                         whole_share_queue.append((symbol, adj_alloc))
                         _ws_log_ctx[symbol] = (row, _sent_result, alloc, regime, _cand_rank)
                     else:
                         logger.warning(f"{symbol}: fractional failed ({detail}) — skipping")
-                        _log_skip(f"fractional_failed: {detail}", risk_reason=detail)
+                        _log_skip(f"fractional_failed: {detail}", risk_ok=True)
                         failed.append(symbol)
+                else:
+                    _log_skip("confirmation_declined", risk_ok=True)
             except Exception as e:
                 logger.error(f"Order failed for {symbol}: {e}")
-                _log_skip(f"order_exception: {e}", risk_reason=str(e))
+                _log_skip(f"order_exception: {e}", risk_ok=True)
                 failed.append(symbol)
 
         if whole_share_queue:
@@ -2311,6 +2406,7 @@ class PortfolioManager:
         observe(
             "allocation", phase="update", remaining_budget=max(0, stock_amount - stock_deployed)
         )
+        observe("shadow_end")
         if sentiment_checked:
             funnel("Sentiment gate", sentiment_passed, sentiment_checked)
         funnel("Risk approved", risk_passed, risk_checked)

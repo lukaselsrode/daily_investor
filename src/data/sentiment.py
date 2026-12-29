@@ -873,6 +873,9 @@ def _report_verdicts(items, results, action):
         )
 
 
+NO_CLIENT_REASON = "Sentiment analysis unavailable — no API key configured"
+
+
 def get_batch_sentiment_recommendations(
     stocks_data: list[dict],
     action: str = "buy",
@@ -893,7 +896,7 @@ def get_batch_sentiment_recommendations(
                 "action": "HOLD",
                 "sentiment": "neutral",
                 "confidence": 0.0,
-                "reasoning": "Sentiment analysis unavailable — no API key configured",
+                "reasoning": NO_CLIENT_REASON,
             }
             for item in stocks_data
         }
