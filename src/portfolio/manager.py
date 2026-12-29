@@ -100,6 +100,37 @@ def _exclude_pooled_vehicles_from_active_candidates(
     return df.loc[~fund_mask].copy(), excluded
 
 
+def _apply_factor_floors(
+    df: pd.DataFrame,
+    cs_params: dict | None = None,
+) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Gate candidates on candidate_selection factor floors, mirroring the sim.
+
+    The simulator gates with `score >= floor` and NaN fails closed
+    (backtesting/simulator.py candidate gates). Until 2026-12 these config keys
+    gated only the sim, so validated entry floors never reached live buying.
+    A floor <= 0 or a missing column skips that gate (same convention as the
+    dollar-volume pre-filter). Returns the filtered frame and, per config key,
+    the excluded symbols.
+    """
+    if cs_params is None:
+        cs_params = CANDIDATE_SELECTION_PARAMS
+    excluded: dict[str, list[str]] = {}
+    for col, key in (
+        ("quality_score", "min_quality_score"),
+        ("momentum_score", "min_momentum_score"),
+    ):
+        floor = safe_float(cs_params.get(key, 0.0), 0.0)
+        if floor <= 0.0 or col not in df.columns or df.empty:
+            continue
+        vals = pd.to_numeric(df[col], errors="coerce").fillna(float("-inf"))
+        gated = df.loc[vals < floor, "symbol"].astype(str).tolist()
+        if gated:
+            excluded[key] = gated
+            df = df[vals >= floor].copy()
+    return df, excluded
+
+
 def _symbol_row(df: pd.DataFrame | None, symbol: str) -> pd.Series | None:
     """First row of `df` for `symbol`; None when the frame is unusable or has no match."""
     if df is None or df.empty or "symbol" not in df.columns:
@@ -1539,6 +1570,21 @@ class PortfolioManager:
                 if df_eligible.empty:
                     logger.warning("No candidates remain after dollar-volume pre-filter")
                     return [], df["symbol"].tolist(), []
+        # Factor floors (candidate_selection.min_quality_score / min_momentum_score)
+        # mirror the simulator's candidate gates — see _apply_factor_floors.
+        _pre_floor_count = len(df_eligible)
+        df_eligible, _floor_excluded = _apply_factor_floors(df_eligible)
+        for _key, _gated in _floor_excluded.items():
+            funnel(_key, _pre_floor_count - len(_gated), _pre_floor_count)
+            logger.info(
+                "Factor floor %s: excluded %d symbols (e.g. %s)",
+                _key,
+                len(_gated),
+                _gated[:8],
+            )
+        if _floor_excluded and df_eligible.empty:
+            logger.warning("No candidates remain after factor floors")
+            return [], df["symbol"].tolist(), []
         if "strategy_bucket" in df_eligible.columns and CONTRARIAN_PENALTY_PARAMS["enabled"]:
             contrarian_mask = df_eligible["strategy_bucket"] == "contrarian_watchlist"
             contrarian_syms = df_eligible.loc[contrarian_mask, "symbol"].tolist()

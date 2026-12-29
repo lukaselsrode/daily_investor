@@ -292,14 +292,18 @@ def _maybe_fill_outcomes() -> None:
         close = hist["Close"] if "Close" in hist.columns else hist
 
         current_prices: dict[str, float] = {}
+        price_history: dict[str, dict[str, float]] = {}
         spy_price_history: dict[str, float] = {}
         spy_current_price: float | None = None
 
         for sym in fetch_syms:
             alias = yf_alias[sym]
             col = close[alias] if alias in close.columns else None
-            if col is not None and not col.dropna().empty:
-                current_prices[sym] = float(col.dropna().iloc[-1])
+            if col is not None:
+                series = col.dropna()
+                if not series.empty:
+                    current_prices[sym] = float(series.iloc[-1])
+                    price_history[sym] = {str(ts)[:10]: float(px) for ts, px in series.items()}
 
         if "SPY" in close.columns:
             spy_series = close["SPY"].dropna()
@@ -311,6 +315,7 @@ def _maybe_fill_outcomes() -> None:
             current_prices=current_prices,
             spy_current_price=spy_current_price,
             spy_price_history=spy_price_history,
+            price_history=price_history,
         )
         if n:
             logger.info("Outcome backfill: %d cells updated", n)

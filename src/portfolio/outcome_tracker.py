@@ -495,10 +495,31 @@ def _append_journal_row(row: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _price_at(
+    history: dict[str, float] | None,
+    target: datetime.date,
+    max_slip_days: int = 7,
+) -> float | None:
+    """Price on `target`, or the first trading day within `max_slip_days` after it."""
+    if not history:
+        return None
+    for slip in range(max_slip_days + 1):
+        px = history.get((target + datetime.timedelta(days=slip)).isoformat())
+        if px is not None and float(px) > 0:
+            return float(px)
+    return None
+
+
+# A backfill that runs this many days past a horizon may still approximate the
+# horizon return with today's price; beyond it, the row waits for real history.
+_HORIZON_SLOP_DAYS = 14
+
+
 def fill_future_returns(
     current_prices: dict[str, float],
     spy_current_price: float | None = None,
     spy_price_history: dict[str, float] | None = None,
+    price_history: dict[str, dict[str, float]] | None = None,
 ) -> int:
     """
     Fill in realized outcome columns for past decisions.
@@ -506,6 +527,13 @@ def fill_future_returns(
     current_prices       : {ticker: current_price}  — read from yfinance by caller
     spy_current_price    : today's SPY price
     spy_price_history    : {date_str: spy_price}  — for SPY vs-comparison
+    price_history        : {ticker: {date_str: price}} — used to measure each
+                           horizon at its actual date. Without it, a late
+                           backfill would write the return-to-TODAY into a
+                           horizon column (a 30d column holding a 90d return);
+                           with it, `future_Nd_return` is entry→(decision+N).
+                           Today's price is only used as a fallback within
+                           _HORIZON_SLOP_DAYS of the horizon.
 
     Returns number of rows updated.
 
@@ -541,15 +569,30 @@ def fill_future_returns(
         # ── Per-horizon return + SPY comparison ──────────────────────────────
         for horizon, (ret_col, spy_col) in _SPY_HORIZON_COLS.items():
             if days_ago >= horizon and pd.isna(row.get(ret_col)):
-                ret = (current_px / entry_px) - 1.0
+                target_date = decision_date + datetime.timedelta(days=horizon)
+                horizon_px = _price_at((price_history or {}).get(ticker), target_date)
+                used_today = False
+                if horizon_px is None:
+                    if days_ago > horizon + _HORIZON_SLOP_DAYS:
+                        # Too far past the horizon to approximate with today's
+                        # price — leave NaN rather than poison the column.
+                        continue
+                    horizon_px = current_px
+                    used_today = True
+                ret = (horizon_px / entry_px) - 1.0
                 df.at[idx, ret_col] = round(ret, 5)
                 n_updated += 1
 
-                # VS-SPY comparison
-                if spy_current_price and spy_price_history:
-                    spy_entry = spy_price_history.get(decision_date_str)
-                    if spy_entry and float(spy_entry) > 0:
-                        spy_ret = (spy_current_price / float(spy_entry)) - 1.0
+                # VS-SPY comparison over the SAME window as `ret`
+                if spy_price_history:
+                    spy_entry = _price_at(spy_price_history, decision_date)
+                    spy_exit = (
+                        spy_current_price
+                        if used_today
+                        else _price_at(spy_price_history, target_date)
+                    )
+                    if spy_entry and spy_exit and float(spy_entry) > 0:
+                        spy_ret = (float(spy_exit) / float(spy_entry)) - 1.0
                         df.at[idx, spy_col] = round(ret - spy_ret, 5)
 
         # ── Summary outcome booleans (need 30d) ───────────────────────────────

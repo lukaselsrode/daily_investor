@@ -289,7 +289,15 @@ sell_rules:
   # -20%: pct-beat 50%->56%, excess +2.3%->+3.1%, Sharpe 1.28->1.42,
   # drawdown even improves (-25.6%->-24.9%) — wider stop reduces false exits
   # on names that would have recovered and compounded.
-  stop_loss_pct: -0.3
+  # 2026-12-23: -0.30 -> -0.25. The 2026-05 sweep predates the profit-armed
+  # trail (2026-09-09); with trails armed only at +30%, the stop is the ONLY
+  # pre-arm loss-cutter, so the old "give recoverers room" logic weakened.
+  # Post-PIT-slicer-fix 3-seed random-window test (16x120d x seeds 42/1337/7,
+  # 730d survivorship-free+PIT): robust-score gain +0.012/+0.027/-0.001 alone,
+  # never materially harmful; adopted with the min_momentum entry floor (the
+  # pair gained +0.028/+0.007/+0.013 and improved median active excess on all
+  # three seeds). A WIDER -0.40 stop and arm_gain 0.40 both tested ~neutral.
+  stop_loss_pct: -0.25
   # 2026-06-11: -0.39 -> -0.4405 (bear-validated candidate; rode winners looser).
   # NOTE: with archetype_management enabled every position takes its archetype's
   # trailing_stop_pct instead (live AND sim) — this global value is the fallback only.
@@ -300,8 +308,12 @@ sell_rules:
   # evidence (46 trailing-stop exits since 2026-05-25): only 7 were winners at exit,
   # 39 fired on names merely 1-13% below cost, and 61% of the sold names were higher
   # 90 days later. The archetype trails below are all <= -0.20, so
-  # (1 + 0.30) x (1 - 0.22) >= 1.0: an armed trail can never realise a loss.
-  # Simulator mirrors this (backtesting.simulator._TRAIL_ARM_GAIN). 0.0 = legacy.
+  # (1 + 0.30) x (1 - 0.22) >= 1.0: an armed trail cannot realise a loss at the
+  # trigger PRICE — but with weekly exit checks a gap can carry through it
+  # (2026-10: IONQ armed at +30.3% peak, fell -29.8% between checks, realised
+  # -8.6%). Raising arm_gain does not fix this (tested 0.40, sim-neutral — it
+  # just delays arming and can expose deeper). 0.0 = legacy.
+  # Simulator mirrors this (backtesting.simulator._TRAIL_ARM_GAIN).
   trailing_stop_arm_gain: 0.30
   # take_profit_pct raised to 1.50 (2026-05): with harvest now at +50%,
   # full-exit threshold raised to +150% to avoid collision and let true
@@ -446,7 +458,15 @@ regime:
     # 1.0 = fully track the benchmark while defensive. lag=1 is the realistic
     # execution default (observe regime at close d, act at d+1); lag=0 is same-bar
     # and mildly optimistic. See .session_tmp/overlay_lag_sweep.py for sensitivity.
-    backtest_derisk_frac: 1.0
+    # 2026-12-24: 1.0 -> 0.0 (SIM-FIDELITY FIX). Live NEVER rotates the held stock
+    # book — it only routes NEW capital defensively (index_pct_override) — so 1.0
+    # made the sim sell and rebuy the whole book around VIX>=30 spikes that live
+    # would simply hold through (2024-08-05: a single defensive day churned the
+    # entire book; defensive-containing windows ran median turnover 0.48 vs 0.16
+    # and median excess -3.4pp vs +0.2pp). Turning it off gained +0.045/+0.051/
+    # +0.029 robust on seeds 42/1337/7 (20x120d, 730d, warm-up windows excluded)
+    # and removes a fake-turnover bias from every future backtest comparison.
+    backtest_derisk_frac: 0.0
     backtest_derisk_switch_bps: 20.0
     backtest_derisk_lag: 1
     # Contrarian mean-reversion blend in fear regimes (0.0 = off; validated lever,
@@ -1034,7 +1054,18 @@ candidate_selection:
   # pool. 0.01 preserves the old liquid-name pass count (~2050) and keeps
   # no-fundamentals neutrals (quality exactly 0.0) out of the candidate pool.
   min_quality_score: 0.01
-  min_momentum_score: 0.0
+  # 2026-12-23: 0.0 -> 0.10 entry floor — don't buy unconfirmed trends. Ledger
+  # evidence: bought names lagged SPY -1.8%/-4.0% at 30/90d; a momentum-bottom
+  # veto was positive in 36/36 research cells. Post-PIT-fix 3-seed random-window
+  # test: +0.008/+0.009/+0.014 robust gain alone — small but positive on EVERY
+  # seed. NOTE 0.15 was REJECTED: bigger on seed 42 (+0.059) but harmful on
+  # seed 7 (-0.018, 4-12 paired — lags V-bottom re-entries) and antagonistic
+  # with the tighter stop (stopout re-buys blocked by an emptier pool). A
+  # quality floor of 0.10 added nothing and dragged replication; left at 0.01.
+  # 2026-12-25: this floor (and min_quality_score) now gates LIVE buys too —
+  # portfolio/manager.py _apply_factor_floors, sim-parity semantics (>=, NaN
+  # fails closed). Before that these keys were sim/tuning-only.
+  min_momentum_score: 0.10
   min_conditional_momentum_score: 0.0
   allow_income_defensive_exception: false
   # Live entry gate, decoupled from metric_threshold (which anchors the EXIT ladder

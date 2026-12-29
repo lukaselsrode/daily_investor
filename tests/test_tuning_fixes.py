@@ -87,7 +87,7 @@ def _perturbed_full_vector(tc):
         # candidate-filter slots 40-42
         "candidate_selection.top_percentile":     0.25,
         "candidate_selection.min_quality_score":  0.50,
-        "candidate_selection.min_momentum_score": 0.10,
+        "candidate_selection.min_momentum_score": 0.20,
         # position-sizing slots 43-45 (counts are ints)
         "risk.max_single_position_pct":       0.13,
         "risk.max_buys_per_rebalance":        6.0,

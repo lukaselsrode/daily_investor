@@ -1,22 +1,22 @@
 Consumer Services:
   default:
-  - 24.42
-  - 4.19
+  - 24.28
+  - 4.17
   Other Consumer Services:
   - 20
   - 5.5
   Broadcasting:
-  - 21.71
-  - 1.25
+  - 22.08
+  - 1.27
   Casinos:
   - 18
   - 11
   Entertainment:
-  - 26.21
-  - 3.01
+  - 26.12
+  - 3.0
   Restaurants:
-  - 25.01
-  - 18.14
+  - 25.06
+  - 21.33
   Resorts:
   - 15
   - 11
@@ -25,21 +25,21 @@ Consumer Services:
   - null
 Technology Services:
   default:
-  - 25.4
+  - 25.37
   - 8.8
   Software:
   - 37
   - 9
   Information Technology Services:
-  - 18.37
+  - 18.02
   - 3.56
 Retail Trade:
   default:
-  - 24.42
-  - 4.19
+  - 24.28
+  - 4.17
   Discount Stores:
-  - 40.09
-  - 9.94
+  - 40.43
+  - 10.03
   Specialty Stores:
   - null
   - 7.4
@@ -57,31 +57,31 @@ Retail Trade:
   - 2.92
 Health Technology:
   default:
-  - 32.95
-  - 4.99
+  - 33.11
+  - 5.0
   Pharmaceuticals:
   - 80
   - 5.2
   Biotechnology:
-  - 52.33
-  - 5.17
+  - 51.91
+  - 5.01
   Medical:
   - 35
   - 5.12
 Communications:
   default:
-  - 16.86
-  - 4.29
+  - 16.74
+  - 4.26
   Wireless Telecommunications:
   - 36
   - 5
 Electronic Technology:
   default:
-  - 25.4
+  - 25.37
   - 8.8
   Semiconductors:
-  - 17.55
-  - 8.04
+  - 17.32
+  - 7.93
   Telecommunications Equipment:
   - 48
   - 5.14
@@ -102,15 +102,15 @@ Electronic Technology:
   - 5.08
 Consumer Durables:
   default:
-  - 24.42
-  - 4.19
+  - 24.28
+  - 4.17
   Motor Vehicles:
   - 12.3
   - 4.6
 Transportation:
   default:
-  - 34.12
-  - 5.75
+  - 34.26
+  - 5.78
 Basic Materials:
   default:
   - 16.5
@@ -119,11 +119,11 @@ Basic Materials:
   - 28.0
   - 2.0
   Steel:
-  - 18.95
-  - 1.23
+  - 19.11
+  - 1.24
   Chemicals:
-  - 34.09
-  - 1.08
+  - 35.09
+  - 1.12
   Construction Materials:
   - 19.0
   - 2.8
@@ -135,8 +135,8 @@ Financial:
   - 12.0
   - 1.2
   Asset Management:
-  - 22.48
-  - 2.92
+  - 22.54
+  - 2.95
   Insurance:
   - 14.0
   - 1.5
@@ -144,12 +144,12 @@ Financial:
   - 11.0
   - 1.8
   Capital Markets:
-  - 14.49
-  - 2.48
+  - 14.42
+  - 2.46
 Real Estate:
   default:
-  - 36.67
-  - 2.38
+  - 36.84
+  - 2.39
   Diversified REITs:
   - 34.0
   - 1.6
@@ -173,17 +173,17 @@ Real Estate:
   - 1.9
 Energy:
   default:
-  - 10.97
-  - 2.0
+  - 11.28
+  - 2.05
   Oil & Gas Exploration & Production:
   - 12.0
   - 1.5
   Oil & Gas Integrated:
-  - 9.55
-  - 1.74
+  - 9.95
+  - 1.8
   Oil & Gas Midstream:
-  - 15.34
-  - 3.15
+  - 15.54
+  - 3.19
   Oil & Gas Services:
   - 18.0
   - 1.6
@@ -192,38 +192,38 @@ Energy:
   - 2.2
 Industrials:
   default:
-  - 34.12
-  - 5.75
+  - 34.26
+  - 5.78
   Aerospace Defense:
   - 26.0
   - 4.5
   Airlines:
-  - 14.51
-  - 2.44
+  - 14.37
+  - 2.42
   Railroads:
-  - 24.74
-  - 4.72
+  - 25.0
+  - 4.77
   Trucking:
-  - 37.76
+  - 37.77
   - 3.47
   Waste Management:
-  - 36.52
-  - 5.69
+  - 37.07
+  - 5.78
   Engineering & Construction:
-  - 34.03
-  - 5.53
+  - 33.82
+  - 5.51
 Utilities:
   default:
-  - 18.58
+  - 18.59
   - 2.0
 Health Services:
   default:
-  - 32.95
-  - 4.99
+  - 33.11
+  - 5.0
 Consumer Non-Durables:
   default:
-  - 25.69
-  - 5.25
+  - 25.77
+  - 5.26
 Miscellaneous:
   default:
   - 20.0
