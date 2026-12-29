@@ -167,11 +167,21 @@ def _check(task, today, window):
         fmp.defer_auto_retry(key, today + dt.timedelta(days=7))
         return "no data"
     except fmp.FMPNetworkError as exc:
-        if str(exc) != "HTTP 402":
-            window.stop.set()
-            raise
-        fmp.defer_auto_retry(key, today + dt.timedelta(days=30))
-        return "HTTP 402"
+        msg = str(exc)
+        if msg == "HTTP 402":
+            fmp.defer_auto_retry(key, today + dt.timedelta(days=30))
+            return "HTTP 402"
+        # Symbol-specific client errors (renamed/delisted ticker → 400/404): cool
+        # the SYMBOL down and keep draining. Before 2026-12-29 these stopped the
+        # whole window WITHOUT a cooldown for the offender, which then sat at the
+        # same deterministic queue position and wedged every subsequent run
+        # (observed: ~35 due items deferred run after run, oldest ~200 days).
+        # 429/5xx/provider-wide errors still stop the window: those are global.
+        if msg.startswith("HTTP 4") and msg != "HTTP 429":
+            fmp.defer_auto_retry(key, today + dt.timedelta(days=7))
+            return "failed"
+        window.stop.set()
+        raise
     except (ValueError, KeyError, TypeError) as exc:
         logger.warning("FMP rejected %s %s (%s)", symbol, kind, type(exc).__name__)
         fmp.defer_auto_retry(key, today + dt.timedelta(days=2))

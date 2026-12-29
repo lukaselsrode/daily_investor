@@ -112,6 +112,41 @@ def _price_path(symbol: str) -> str:
     return os.path.join(_PRICE_DIR, f"{_safe(symbol)}.parquet")
 
 
+# A new dividend re-bases the whole adjusted series by a fraction of a percent, so
+# small overlap drift is normal; a split re-bases it 2x+. 5% separates the two.
+_BASIS_TOLERANCE = 0.05
+
+
+def _basis_break(prior: pd.DataFrame, new: pd.DataFrame) -> bool:
+    """True when `new` is on a different adjustment basis than the cached bars.
+
+    Compares closes on the overlapping dates; the median ratio is ~1.0 when both
+    are on the same split/dividend basis. Returns False when there is no usable
+    overlap (nothing to verify) or on any comparison error (fail-open: the merge
+    then behaves exactly as before this guard existed).
+    """
+    try:
+        overlap = prior.index.intersection(new.index)
+        if not len(overlap) or "close" not in prior.columns or "close" not in new.columns:
+            return False
+        old_c = pd.to_numeric(prior.loc[overlap, "close"], errors="coerce")
+        new_c = pd.to_numeric(new.loc[overlap, "close"], errors="coerce")
+        ratio = (new_c / old_c).replace([float("inf"), -float("inf")], float("nan"))
+        if not ratio.notna().any():
+            return False
+        med = float(ratio.median())
+        if abs(med - 1.0) <= _BASIS_TOLERANCE:
+            return False
+        logger.warning(
+            "adjustment basis changed since last fetch (overlap ratio %.4f) — "
+            "re-fetching full history to avoid splicing bases",
+            med,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def _read_meta(symbol: str) -> dict | None:
     try:
         with open(_meta_path(symbol)) as fh:
@@ -316,7 +351,18 @@ def eod_prices(
         if fs and fe:
             cover_start, cover_end = min(start, fs), max(end, fe)
             if start >= fs and end > fe:  # only the tail (recent days) is missing
-                fetch_start = fe
+                # Overlap the stored bars by ~3 weeks instead of starting exactly at
+                # the old coverage end: the overlap lets the merge below verify that
+                # the response is on the SAME adjustment basis as the cache. A split
+                # or dividend between fetches re-bases FMP's whole adjusted series,
+                # and splicing the new tail onto old-basis bars created fake price
+                # jumps (2026-12-29 audit: 1,129 cached symbols seamed, 951 on the
+                # first trading day after the 2026-07-03 bulk fetch; worst 80x).
+                fetch_start = (
+                    datetime.date.fromisoformat(fe) - datetime.timedelta(days=21)
+                ).isoformat()
+                if fetch_start < fs:
+                    fetch_start = fs
             elif end <= fe and start < fs:  # only the head (deeper history) is missing
                 fetch_end = fs
 
@@ -386,14 +432,48 @@ def eod_prices(
     # MERGE with the existing cache so the deep history PERSISTS. FMP serves a rolling
     # most-recent ~5000 bars, so a plain overwrite erodes the deep floor on every refresh.
     # Union old+new; new wins on overlapping dates (its dividend adjustments are current).
+    # BASIS GUARD: before merging, compare closes on the overlapping dates. Small drift
+    # (<5%) is normal — every new dividend re-bases the adjusted series slightly — but a
+    # split re-bases it 2x+; concatenating across that break splices two adjustment bases
+    # into one series. On a detected break, re-fetch the WHOLE covered range once and
+    # OVERWRITE (bars older than FMP's ~5000-bar rolling window are lost, which is the
+    # price of a coherent series; backtests read far less history than that).
     if os.path.exists(cached):
+        prior = None
         try:
             prior = pd.read_parquet(cached)
-            df = pd.concat([prior, df])
-            df = df[~df.index.duplicated(keep="last")].sort_index()
         except Exception:
             if refresh:
                 raise  # never truncate deep history to just a top-up
+        if prior is not None and _basis_break(prior, df):
+            # Re-fetch the whole covered range once and OVERWRITE with a single
+            # coherent basis. On any failure, keep the cache as it was (coherent,
+            # stale) rather than splicing; the next run retries.
+            url_full = (
+                f"{_BASE}/historical-price-eod/{_endpoint}?symbol={symbol}"
+                f"&from={cover_start}&to={fetch_end}&apikey={_api_key()}"
+            )
+            f_status, f_payload = _get(url_full)
+            if f_status == 200 and isinstance(f_payload, list) and f_payload:
+                full = pd.DataFrame(f_payload)
+                full["date"] = pd.to_datetime(full["date"]).dt.strftime("%Y-%m-%d")
+                full = full.set_index("date").sort_index()
+                if adjusted:
+                    full = full.rename(
+                        columns={
+                            "adjOpen": "open",
+                            "adjHigh": "high",
+                            "adjLow": "low",
+                            "adjClose": "close",
+                        }
+                    )
+                keep_f = [c for c in ("open", "high", "low", "close", "volume") if c in full.columns]
+                df, prior = full[keep_f], None  # overwrite: single coherent basis
+            else:
+                return prior.loc[(prior.index >= start) & (prior.index <= end)]
+        if prior is not None:
+            df = pd.concat([prior, df])
+            df = df[~df.index.duplicated(keep="last")].sort_index()
     _ensure_dirs()
     with tempfile.NamedTemporaryFile(dir=_PRICE_DIR, suffix=".tmp", delete=False) as tmp:
         tmp_name = tmp.name

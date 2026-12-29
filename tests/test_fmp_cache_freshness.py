@@ -85,7 +85,10 @@ def test_future_dated_meta_is_stale_and_tops_up(cache, monkeypatch):
     df = fmp.eod_prices("AAPL", "2020-01-01", today, allow_fetch=True)
 
     assert len(calls) == 1, "stale cache must trigger a live top-up"
-    assert f"from={stale}" in calls[0], "only the missing tail should be fetched"
+    # The tail fetch starts ~3 weeks BEFORE the old coverage end (basis-verification
+    # overlap, see eod_prices) — but never re-pulls the deep history.
+    expected_from = (datetime.date.fromisoformat(stale) - datetime.timedelta(days=21)).isoformat()
+    assert f"from={expected_from}" in calls[0], "tail + overlap window should be fetched"
     assert df is not None and today in df.index
     # New meta records honest coverage and now satisfies covers() for today.
     meta = fmp._read_meta("AAPL")
@@ -175,7 +178,7 @@ def test_auto_refresh_resumes_and_merges_without_destroying_history(cache, monke
     def get(url):
         calls.append(url.split("?")[0].split("/")[-1])
         if calls[-1] == "dividend-adjusted":
-            assert f"from={old}" in url
+            assert f"from={_days_ago(221)}" in url  # coverage end − 21d overlap window
             return 200, _rows([_days_ago(1)])
         if calls[-1] == "dividends":
             return 200, [{"date": _days_ago(7), "adjDividend": 1.1}]
