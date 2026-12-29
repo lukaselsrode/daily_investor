@@ -1,10 +1,23 @@
-# Auto-detect venv; fall back to system tools if no venv present
+# Auto-detect venv; fall back to system tools if no venv present.
+# A BROKEN venv (e.g. Homebrew upgraded/removed the Python it symlinks — happened
+# 2026-12-29) is caught here and fails loud instead of dying mid-pipeline:
 ifneq ($(wildcard .venv/bin/python),)
-  PYTHON       := .venv/bin/python
-  DI           := .venv/bin/daily-investor
-  STREAMLIT    := .venv/bin/streamlit
-  LINT_IMPORTS := PYTHONPATH=$(SRC) .venv/bin/lint-imports
-  RADON        := .venv/bin/radon
+  ifeq ($(shell .venv/bin/python -c 'print("ok")' 2>/dev/null),ok)
+    PYTHON       := .venv/bin/python
+    DI           := .venv/bin/daily-investor
+    STREAMLIT    := .venv/bin/streamlit
+    LINT_IMPORTS := PYTHONPATH=$(SRC) .venv/bin/lint-imports
+    RADON        := .venv/bin/radon
+  else
+    ifneq ($(filter-out help venv,$(MAKECMDGOALS)),)
+      $(error .venv exists but its Python no longer runs (interpreter upgraded or removed). Fix it with: make venv)
+    endif
+    PYTHON       := python3
+    DI           := daily-investor
+    STREAMLIT    := streamlit
+    LINT_IMPORTS := PYTHONPATH=$(SRC) lint-imports
+    RADON        := radon
+  endif
 else
   PYTHON       := python3
   DI           := daily-investor
@@ -31,8 +44,10 @@ HERMES ?= hermes
 TELEGRAM_TARGET ?= telegram
 
 .PHONY: data-status cache-status
-data-status cache-status:    ## Data Freshness inventory; offline, no login or notifications
+data-status:                 ## Data Freshness inventory — offline, no login or notifications
 	$(DI) data-status
+
+cache-status: data-status    # alias
 
 export REFRESH_ONLY
 .PHONY: fetch-data
@@ -101,19 +116,18 @@ run:                         ## Live trading run (OP_MODE=safe|automated|no-sent
 
 # ── Backtesting ───────────────────────────────────────────────────────────────
 ##@ Backtesting
-##: BT_MODE / MODE values: liquid_universe_full (default) · walk_forward_price_only_test · current_universe_stress_test
 
 DAYS    ?= 365
 BT_MODE ?= liquid_universe_full
+SCOPE   ?=
 COMPARE ?=
 
 .PHONY: backtest
-backtest:                    ## Backtest (DAYS=N  BT_MODE=...  COMPARE=1). Walk-forward: BT_MODE=walk_forward_price_only_test
-	$(DI) backtest $(DAYS) --mode $(BT_MODE) $(if $(COMPARE),--compare,)
+backtest:                    ## Run a backtest — judge the active sleeve with SCOPE=active_sleeve_compounding
+	$(DI) backtest $(DAYS) --mode $(BT_MODE) $(if $(SCOPE),--scope $(SCOPE),) $(if $(COMPARE),--compare,)
 
 # ── Parameter tuning ──────────────────────────────────────────────────────────
 ##@ Parameter tuning
-##: MODE = backtest universe mode (see Backtesting above; empty = engine default)
 
 OBJ       ?= sharpe
 TUNE_DAYS ?= 120
@@ -186,6 +200,25 @@ ic:                          ## Print IC summary across default horizons  (needs
 # ── Development ───────────────────────────────────────────────────────────────
 ##@ Development
 
+# The interpreter version the venv is built with (uv downloads it if missing).
+VENV_PYTHON ?= 3.14
+
+.PHONY: venv
+venv:                        ## (Re)create .venv + install deps — run after a Homebrew Python upgrade breaks it
+	@if [ -d .venv ]; then \
+		backup=".venv.broken_$$(date +%Y%m%d_%H%M%S)"; \
+		mv .venv "$$backup"; \
+		echo "Old .venv moved to $$backup (delete it once the new env works)"; \
+	fi
+	@if command -v uv >/dev/null 2>&1; then \
+		uv venv --python $(VENV_PYTHON) .venv && \
+		uv pip install -e ".[ui,dev]" --python .venv/bin/python; \
+	else \
+		python3 -m venv .venv && \
+		.venv/bin/pip install -q -e ".[ui,dev]"; \
+	fi
+	@.venv/bin/python -c "import pandas, scipy, pyarrow; print('venv OK:', __import__('sys').version.split()[0])"
+
 .PHONY: install
 install:                     ## Install / reinstall package in editable mode
 	$(PYTHON) -m pip install -e ".[ui,dev]" -q
@@ -241,9 +274,24 @@ hygiene: lint arch-check             ## Blocking hygiene suite  (lint + architec
 help:                        ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} \
 		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5); next } \
-		/^##:/ { printf "    \033[2m%s\033[0m\n", substr($$0, 5); next } \
 		/^[a-zA-Z_-]+:.*?## / { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } \
 		END { print "" }' $(MAKEFILE_LIST)
-	@printf "\nUsage: \033[36mmake <target> [VAR=val ...]\033[0m   e.g. make run OP_MODE=automated\n\n"
+	@printf "\033[1mVariables\033[0m (make <target> VAR=value ...)\n"
+	@printf "  \033[36m%-20s\033[0m %s\n" \
+		"fetch-data" "FORCE_REFRESH=1 · REFRESH_ONLY=prices|fundamentals · SKIP_NEWS=1 · SKIP_ACCOUNT_DATA=1" \
+		"run" "OP_MODE=safe|automated|no-sentiment · SKIP_DATA=1 · SKIP_NEWS=1" \
+		"backtest" "DAYS=365 · SCOPE=active_sleeve_compounding · COMPARE=1" \
+		"" "BT_MODE=liquid_universe_full|walk_forward_price_only_test|current_universe_stress_test" \
+		"tune / auto-tune*" "TUNE_DAYS/AUTO_DAYS=N · OBJ=sharpe|calmar · PRESET=<see list-presets> · APPLY=1 · LLM=1" \
+		"" "MODE=<universe, as BT_MODE> · PROFILE=quick|standard|deep (auto-tune-all)" \
+		"prepare-data/fmp" "FMP_SYMBOLS=current · FMP_START/FMP_END=YYYY-MM-DD · FMP_KINDS=... · FMP_MAX=N"
+	@printf "\n\033[1mExamples\033[0m\n"
+	@printf "  %s\n" \
+		"make fetch-data SKIP_NEWS=1            # refresh data, reuse the last news scrape" \
+		"make backtest DAYS=365 SCOPE=active_sleeve_compounding" \
+		"make run OP_MODE=automated SKIP_DATA=1 # trade on already-fetched data" \
+		"make auto-tune AUTO_DAYS=180 PRESET=active_core_weights" \
+		"make venv                              # rebuild .venv after a Python upgrade breaks it"
+	@printf "\nMore CLI commands (snapshots, experiment, factor-map, fmp <action>): \033[36mdaily-investor help\033[0m\n\n"
 
 .DEFAULT_GOAL := help

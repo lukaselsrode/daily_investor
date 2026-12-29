@@ -10,8 +10,9 @@ A systematic investment platform built on Robinhood. Combines multi-factor funda
 # 1. Clone and install
 git clone https://github.com/lukaselsrode/daily_investor.git
 cd daily_investor
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[ui,dev]"
+make venv   # creates .venv (uv if installed, else python3 -m venv) + installs [ui,dev]
+# ...or manually: python -m venv .venv && source .venv/bin/activate && pip install -e ".[ui,dev]"
+# If a Homebrew Python upgrade ever breaks .venv, `make venv` rebuilds it.
 
 # 2. Add credentials (.env at project root)
 cat > .env <<EOF
