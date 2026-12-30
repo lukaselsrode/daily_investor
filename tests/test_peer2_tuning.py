@@ -7,8 +7,7 @@ Covers:
      tuning import cycle — this test is the pin that keeps them in sync).
   2. Pre-existing named slots keep their historical indices (no shift).
   3. _current_params seeds the add-on slots from live config and stays inside BOUNDS.
-  4. Default-frozen: the slots are inactive under every scope without a preset;
-     the presets that list them unfreeze exactly them.
+  4. Both default frozen; only relative volume has sim/live parity and can open.
   5. Simulator weight helper: legacy/short vectors degrade to rel_volume weight 0.
 """
 
@@ -61,7 +60,7 @@ def test_current_params_seeds_addon_slots_within_bounds():
         assert lo <= cur[slot] <= hi
 
 
-def test_addon_slots_frozen_by_default_and_preset_unfrozen():
+def test_addon_slots_frozen_by_default_only_rel_volume_can_open():
     for scope in ("overall_strategy", "active_sleeve_compounding"):
         active = set(_get_active_indices(scope))
         assert _REL_VOLUME_SLOT not in active
@@ -69,11 +68,11 @@ def test_addon_slots_frozen_by_default_and_preset_unfrozen():
 
     all_frozen = set(range(len(PARAM_NAMES)))
     after_vb = apply_preset_to_frozen(set(all_frozen), "active_value_benchmark")
-    assert _VALUE_BENCH_SLOT not in after_vb
-    assert _REL_VOLUME_SLOT in after_vb
+    assert after_vb == all_frozen
 
     after_fi = apply_preset_to_frozen(set(all_frozen), "active_factor_internals")
     assert _REL_VOLUME_SLOT not in after_fi
+    assert _VALUE_BENCH_SLOT in after_fi
 
 
 def test_mom_weight_helper_degrades_on_short_vectors():

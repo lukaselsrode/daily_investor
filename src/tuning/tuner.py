@@ -21,6 +21,7 @@ from util import BACKTEST_PARAMS
 
 from . import telemetry
 from .constants import (
+    _NON_PROMOTABLE_SLOTS,
     PARAM_NAMES,
     _current_params,
     _get_active_indices,
@@ -414,6 +415,11 @@ def assemble_candidate_pool(
             if cid in pool:
                 cid = f"{source}:{cid}"
             pool[cid] = {"params": fitted, "source": source}
+    # Saved leads and manual candidates bypass preset resolution. Pin the same
+    # slots on every pool-owned copy before evaluation, including legacy vectors.
+    pinned = [i for i in _NON_PROMOTABLE_SLOTS if i < len(incumbent_params)]
+    for entry in pool.values():
+        entry["params"][pinned] = incumbent_params[pinned]
     return pool
 
 
@@ -515,6 +521,7 @@ def _post_selection_gates(
                 backtest_cfg,
                 mode=mode,
                 scope=scope,
+                oc_enabled_override=oc_enabled_override,
             )
             print_gauntlet_table(sg_rows)
             validation_passed = sg_passed
@@ -531,6 +538,7 @@ def _source_random_candidates(
     scope: BacktestScope,
     preset: str | None,
     train_days: int,
+    oc_enabled_override: bool | None = None,
 ) -> dict[str, np.ndarray]:
     """Top-K vectors from the robust-score random search (shared-window ranking
     vs the incumbent baseline) for the tournament. Empty dict when disabled or
@@ -553,6 +561,7 @@ def _source_random_candidates(
             rebalance_frequency_days=backtest_cfg["rebalance_frequency_days"],
             scope=scope,
             preset=preset,
+            oc_enabled_override=oc_enabled_override,
         )
         for rank, cand in enumerate(rs.candidates[:random_topk], 1):
             out[f"random_top{rank}"] = cand.full_params
@@ -1019,6 +1028,7 @@ def run_auto_tune(
         scope,
         preset,
         train_days,
+        oc_enabled_override=_oc_ov,
     )
     lead_vectors = _load_lead_vectors(lead_vector_paths or [])
     candidate_pool = assemble_candidate_pool(

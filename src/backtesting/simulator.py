@@ -3411,6 +3411,7 @@ def run_backtest_report(
         run_timestamp=_ts,
         scoring_engine_version=SCORING_MODEL_VERSION,
         peer_config=dict(SCORING_PARAMS.get("peer_standardization", {})),
+        oc_enabled_override=oc_enabled_override,
     )
 
 

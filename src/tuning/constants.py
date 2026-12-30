@@ -229,7 +229,7 @@ _CONFIG_PATH_TO_PARAM_IDX["regime.bullish.momentum_tilt"] = _REGIME_TILT_SLOT
 # ── Append regime-conditional mean-reversion blend slot 47 ─────────────────
 # In NON-bull regimes, blend an 'oversold' (below-25d-MA) contrarian score into the
 # composite. Mirror of momentum: contrarian works in fear regimes (+2-3% fwd edge),
-# momentum works in bull. Frozen by default (0.0). Unfrozen via active_alpha_engine.
+# momentum works in bull. Simulator only; never a promotable search dimension.
 # Scoring-only lever — changes which stocks rank high, never cash/share accounting.
 _MEANREV_SLOT = len(PARAM_NAMES)  # 47
 PARAM_NAMES.append("regime_defensive_mean_reversion_blend")
@@ -256,8 +256,8 @@ _CONFIG_PATH_TO_PARAM_IDX["scoring.quality_low_vol_blend"] = _LOWVOL_SLOT
 # (+0.069@63d / t+3.3, +0.095 in bull / t+5.3), beats raw rs_6m, and is only ~0.56
 # correlated with it (additive, not a duplicate). A 0.2-0.7 blend beats rs_6m-alone
 # in the top-quintile PoC across every weight and horizon; its edge is regime-shaped
-# (cushions momentum's weak era — the crash-resistance Blitz documents). Frozen by
-# default (0.0 = pure configured momentum). Scoring-only lever — never accounting.
+# (cushions momentum's weak era — the crash-resistance Blitz documents). Simulator
+# only; never a promotable search dimension.
 _RESIDMOM_SLOT = len(PARAM_NAMES)  # 49
 PARAM_NAMES.append("momentum_residual_blend")
 BOUNDS.append((0.0, 1.0))
@@ -505,8 +505,8 @@ for _r in _ETF_REGIMES:
 
 # ── peer-2 scoring add-on slots ──────────────────────────────────────────────
 # Appended strictly LAST: the simulator hardcodes params[10:16] and several
-# _*_SLOT constants, so new slots must never shift existing indices. Both are
-# frozen-by-default (0.0 = off) and unfrozen only via presets.
+# _*_SLOT constants, so new slots must never shift existing indices. Only relative
+# volume is tunable; the value benchmark blend has no simulator consumer.
 _REL_VOLUME_SLOT = len(PARAM_NAMES)  # 102
 PARAM_NAMES.append("mom_rel_volume")
 BOUNDS.append((0.0, 0.40))
@@ -517,9 +517,13 @@ PARAM_NAMES.append("value_benchmark_blend")
 BOUNDS.append((0.0, 0.60))
 _CONFIG_PATH_TO_PARAM_IDX["scoring.factors.value.benchmark_blend"] = _VALUE_BENCH_SLOT
 
+# Keep these slots in the vector for config fidelity and offline experiments, but
+# never promote a difference that only the simulator (47/49) or live (103) sees.
+_NON_PROMOTABLE_SLOTS = frozenset({_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT})
+
 
 def _scoring_addon_default_frozen_indices() -> set[int]:
-    """peer-2 add-on slots default to frozen — unfrozen via presets."""
+    """Both peer-2 add-on slots default to frozen."""
     return {_REL_VOLUME_SLOT, _VALUE_BENCH_SLOT}
 
 

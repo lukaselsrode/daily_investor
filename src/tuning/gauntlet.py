@@ -65,6 +65,7 @@ def stress_gauntlet(
     mode: str | None = None,
     scope: BacktestScope = "overall_strategy",
     precomp=None,
+    oc_enabled_override: bool | None = None,
 ) -> tuple[bool, list[str], list[dict]]:
     """Run selected vs incumbent through each configured stress episode.
 
@@ -133,8 +134,12 @@ def stress_gauntlet(
             continue
 
         pc = slice_precomp(precomp, slice(i0, i1))
-        sel = gate_simulation(pc, selected_params, backtest_cfg, scope)
-        inc = gate_simulation(pc, incumbent_params, backtest_cfg, scope)
+        sel = gate_simulation(
+            pc, selected_params, backtest_cfg, scope, oc_enabled_override=oc_enabled_override
+        )
+        inc = gate_simulation(
+            pc, incumbent_params, backtest_cfg, scope, oc_enabled_override=oc_enabled_override
+        )
         sel_exc = sel.total_return - sel.benchmark_twr
         inc_exc = inc.total_return - inc.benchmark_twr
         delta = sel_exc - inc_exc

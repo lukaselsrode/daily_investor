@@ -1,10 +1,7 @@
 """
 tuning/random_tune.py — Random parameter sampling + ranking by robustness.
 
-Default behaviour (no preset): samples N random (value/quality/income/momentum)
-score-weight combinations from the 4-simplex.
-
-Preset behaviour: determines which params are active via _get_active_indices(), then:
+Determines which params are active via _get_active_indices(), then:
   - If active set == {0,1,2,3} (score weights only): Dirichlet simplex sampling.
   - Otherwise: independent uniform sampling within each param's effective bounds.
 
@@ -305,6 +302,7 @@ def run_random_weight_tune(
     preset: str | None = None,
     run_matrix: list[dict] | None = None,
     regime_scope: str = "all",
+    oc_enabled_override: bool | None = None,
 ) -> RandomTuneResult:
     """
     Sample n_samples random parameter combinations, evaluate each on either:
@@ -315,32 +313,37 @@ def run_random_weight_tune(
     RobustScanResult.overall_robust_score, and the best_candidate carries
     the full RobustScanResult for downstream heatmap display.
 
-    When preset is None or active set is exactly {0,1,2,3}: Dirichlet simplex.
-    Otherwise: independent uniform within effective bounds.
+    The tournament can supply its OC setting. Standalone searches derive it
+    from the effective active slots, once for all samples and the baseline.
     """
-    from backtesting.simulator import get_default_params
     from tuning.constants import (
         PARAM_NAMES,
         _current_params,
         _effective_bounds,
         _get_active_indices,
+        oc_force_enable_for,
     )
     from tuning.robust_scan import run_robust_scan
 
-    if base_params is None:
-        base_params = get_default_params()
-
-    # Ensure the seed vector spans every appended slot (archetype/cs/sizing/regime
-    # tails). get_default_params() returns only the 16-element base; tuning presets
-    # may activate higher slots (e.g. slot 46 regime tilt), so pad from the
-    # full-length _current_params() to keep base_params[active_idxs] in-bounds.
     active_idxs = _get_active_indices(scope=scope, preset=preset)
-    if active_idxs and max(active_idxs) >= len(base_params):
-        full = _current_params()
-        if len(full) > len(base_params):
-            padded = full.copy()
-            padded[: len(base_params)] = base_params
-            base_params = padded
+    if not active_idxs:
+        return RandomTuneResult(
+            n_samples=0,
+            n_windows=n_windows,
+            window_days=window_days,
+            seed=seed,
+            warnings=[f"No tunable slots for preset {preset!r} under scope {scope!r}."],
+        )
+    if oc_enabled_override is None:
+        oc_enabled_override = oc_force_enable_for(active_idxs)
+
+    # A short seed must not drop frozen config values beyond the active subset.
+    if base_params is None:
+        base_params = _current_params()
+    elif len(base_params) < len(PARAM_NAMES):
+        padded = _current_params()
+        padded[: len(base_params)] = base_params
+        base_params = padded
 
     eff_bounds = _effective_bounds(scope=scope, preset=preset)
     active_names = [PARAM_NAMES[i] for i in active_idxs]
@@ -374,7 +377,12 @@ def run_random_weight_tune(
         """Evaluate params_i via run_matrix scan or single window_backtest."""
         if run_matrix is not None:
             scan = run_robust_scan(
-                precomp, params_i, run_matrix, scope=scope, regime_scope=regime_scope
+                precomp,
+                params_i,
+                run_matrix,
+                scope=scope,
+                regime_scope=regime_scope,
+                oc_enabled_override=oc_enabled_override,
             )
             rep_summary = scan.aggregate_summary()
             if rep_summary is None:
@@ -394,6 +402,7 @@ def run_random_weight_tune(
                 rebalance_frequency_days=rebalance_frequency_days,
                 scope=scope,
                 regime_scope=regime_scope,
+                oc_enabled_override=oc_enabled_override,
                 _scan=_new_window_scan(),
             )
             rank_score = (

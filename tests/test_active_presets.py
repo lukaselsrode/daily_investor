@@ -60,7 +60,7 @@ def test_interaction_cluster_presets_slots():
     expected = {
         "active_buy_gate":         {0, 1, 2, 3, 5, 40, 41, 42},
         # peer-2: momentum engine carries the appended rel_volume slot too.
-        "active_momentum_engine":  {3, 10, 11, 12, 13, 14, 15, 46, 49, _REL_VOLUME_SLOT},
+        "active_momentum_engine":  {3, 10, 11, 12, 13, 14, 15, 46, _REL_VOLUME_SLOT},
         "active_exit_ladder":      {6, 7, 8, 50, 51, 52, 53, 54, 55, 56},
         "active_breadth_turnover": {8, 40, 41, 42, 43, 44, 45, 57, 58, 59},
         "active_quality_stack":    {1, 41, 48, 52},
@@ -188,9 +188,7 @@ def test_new_menu_presets_validate_and_unfreeze():
     for name in ("active_legacy_turnaround", "active_core_default", "active_scoring_blends"):
         validate_preset(name)
         assert _PRESETS[name]["unfreeze"], f"{name} must unfreeze something"
-    # scoring_blends opens exactly slots 48/49, less any operator freeze (slot 49
-    # momentum_residual_blend is sim-only and frozen in the live config).
-    assert set(_active(preset="active_scoring_blends")) == {48, 49} - _config_frozen_slots()
+    assert _active(preset="active_scoring_blends") == {48} - _config_frozen_slots()
     # regularized regime_tilt_plus_weights = momentum_tilt (46) + 4 weights + 4 exits.
     assert set(_active(preset="active_regime_tilt_plus_weights")) == {0, 1, 2, 3, 5, 6, 7, 8, 46}
 
@@ -355,6 +353,18 @@ def test_price_blend_knobs_are_permanently_frozen():
         for preset in _PRESETS:
             active = _active(scope="active_sleeve_compounding", preset=preset)
             assert slot not in active, f"{preset} unfroze {path}"
+
+
+@pytest.mark.parametrize("scope", ["overall_strategy", "active_sleeve_compounding"])
+def test_nonportable_slots_never_open_even_without_operator_freezes(monkeypatch, scope):
+    import tuning.constants as tc
+    from tuning.presets import _PRESETS
+
+    monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
+    composed = "active_alpha_engine+active_momentum_engine,active_scoring_blends+active_value_benchmark"
+    for preset in (None, *_PRESETS, composed):
+        assert _active(scope, preset).isdisjoint({47, 49, 103}), preset
+    assert {46, 48, 102} <= _active(scope, composed)
 
 
 def test_operator_freeze_is_honored_for_any_preset(monkeypatch):

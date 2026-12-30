@@ -254,6 +254,7 @@ class BacktestReport:
     # scoring engine metadata (populated whenever a backtest runs)
     scoring_engine_version: str = "peer-1"  # scoring model identity; see SCORING_MODEL_VERSION
     peer_config: dict = field(default_factory=dict)  # SCORING_PARAMS["peer_standardization"]
+    oc_enabled_override: bool | None = None  # Run-local policy for paired incumbent replays
 
 
 @dataclass

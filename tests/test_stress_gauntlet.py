@@ -74,6 +74,29 @@ EP = {"ep_2007": {"start": "2007-06-01", "end": "2007-12-31"}}
 
 class TestStressGauntlet:
 
+    @pytest.mark.parametrize("override", [True, False, None])
+    def test_post_selection_keeps_oc_setting_on_both_arms(self, monkeypatch, override):
+        from tuning import objective, tuner
+
+        g = _wire(monkeypatch, _sim(0), _sim(0))
+        monkeypatch.setattr(g, "load_and_precompute", lambda *a, **kw: _precomp())
+        monkeypatch.setattr(g, "gate_simulation", objective.gate_simulation)
+        calls = []
+
+        def simulate(pc, params, capital, **kw):
+            calls.append((params is SEL, kw["scope"], kw["oc_enabled_override"]))
+            return _sim(0)
+
+        monkeypatch.setattr(objective, "run_simulation", simulate)
+        bp = _bp(EP)
+        bp.update(random_window_gate={"enabled": False}, multi_horizon_confirm={"enabled": False})
+        scope = "active_sleeve_compounding"
+        assert tuner._post_selection_gates(
+            {"gates_passed": True, "reasons": []}, SEL, INC, bp, None, scope,
+            oc_enabled_override=override,
+        ) == (True, [])
+        assert calls == [(True, scope, override), (False, scope, override)]
+
     def test_disabled_defers_to_prior_gates(self):
         from tuning.gauntlet import stress_gauntlet
         bp = _bp(EP)

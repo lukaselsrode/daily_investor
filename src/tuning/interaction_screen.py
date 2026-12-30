@@ -316,14 +316,33 @@ def screen_interactions(
     regime_scope: str = "all",
 ) -> InteractionResult:
     """Screen all cluster pairs for interaction. progress_callback(done, total)."""
+    from .constants import _get_active_indices, oc_force_enable_for
+
     names = list(cluster_names)
+    # Compare every marginal and joint score under the same exit policy, even
+    # when only one of the groups being compared contains OC thresholds.
+    active = _get_active_indices(scope, preset="+".join(names)) if names else []
+    oc_override = oc_force_enable_for(active)
+
+    def evaluate(preset):
+        return _tune_subset(
+            precomp,
+            preset,
+            run_matrix,
+            scope,
+            maxiter,
+            popsize,
+            regime_scope=regime_scope,
+            oc_enabled_override=oc_override,
+        )
+
     pairs = list(combinations(names, 2))
     total = len(names) + len(pairs)
     done = 0
 
     out = InteractionResult(scope=scope)
     for n in names:
-        m = _tune_subset(precomp, n, run_matrix, scope, maxiter, popsize, regime_scope=regime_scope)
+        m = evaluate(n)
         if m is not None:
             out.marginals[n] = m
         done += 1
@@ -337,9 +356,7 @@ def screen_interactions(
             if progress_callback:
                 progress_callback(done, total)
             continue
-        joint = _tune_subset(
-            precomp, f"{a}+{b}", run_matrix, scope, maxiter, popsize, regime_scope=regime_scope
-        )
+        joint = evaluate(f"{a}+{b}")
         if joint is not None:
             interaction = joint.score - max(ma.score, mb.score)
             disp = _displacement(joint, ma, mb, scope)

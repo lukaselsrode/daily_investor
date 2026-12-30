@@ -12,8 +12,8 @@ Core scoring/exits (base slots 0-15):
   active_exits             — metric_threshold + 3 sell rules
   active_factor_internals  — value PE weight + 6 momentum-input weights
   active_full_safe         — score weights + core exits (core_weights ∪ exits)
-  active_alpha_engine      — weights + momentum internals + exits + both regime slots
-  active_scoring_blends    — low-vol quality + residual-momentum blends (slots 48/49)
+  active_alpha_engine      — weights + momentum internals + exits + bull tilt
+  active_scoring_blends    — low-vol quality blend (slot 48, subject to config freeze)
 
 Selection / sizing / cadence (extended slots):
   active_candidate_filters — top_percentile, min_quality, min_momentum (40-42)
@@ -116,38 +116,25 @@ _PRESETS: dict[str, dict] = {
     },
     "active_alpha_engine": {
         "summary": "High-risk momentum, regimes and exits",
-        "description": "Full high-risk alpha engine: momentum-led selection in bull "
-        "(regime momentum tilt) + contrarian mean-reversion in fear regimes "
-        "(regime mean_reversion_blend), with ride-winners exits. Unfreezes "
-        "score weights, all momentum sub-weights, exits, and both regime "
-        "slots (46+47). Highest DOF — rolling/non-overlapping windows are "
-        "the overfit guard. This is the 'chase alpha, convert to beta' sleeve.",
+        "description": "Score weights, momentum inputs, exits and bullish momentum tilt. "
+        "Defensive mean reversion stays frozen because it is simulator-only.",
         "unfreeze": [
             *_CORE_WEIGHTS,
             *_CORE_EXITS,
             *_MOMENTUM_INPUTS,
             "regime.bullish.momentum_tilt",
-            "regime.defensive.mean_reversion_blend",
         ],
     },
     "active_scoring_blends": {
-        "summary": "Experimental quality and momentum blends",
-        "description": "Price-derived factor blends: scoring.quality_low_vol_blend (48) + "
-        "scoring.momentum_residual_blend (49). NOTE: both are frozen OFF in "
-        "config by design — they have genuine forward-IC but FAILED prior "
-        "multi-seed backtests on the concentrated sleeve. This preset exists "
-        "to RE-TEST them on the full universe; adopt only if OOS-robust.",
-        "unfreeze": [
-            "scoring.quality_low_vol_blend",
-            "scoring.momentum_residual_blend",
-        ],
+        "summary": "Experimental low-volatility quality blend",
+        "description": "Low-volatility quality blend (48), subject to operator freezes. "
+        "Residual momentum stays frozen because it is simulator-only.",
+        "unfreeze": ["scoring.quality_low_vol_blend"],
     },
     "active_value_benchmark": {
-        "summary": "Peer vs. sector valuation weights",
-        "description": "peer-2 value sector-benchmark blend (scoring.factors.value."
-        "benchmark_blend): rank of pe_comp/pb_comp vs the cfg/ratios.yaml "
-        "sector norms blended into value_score. Frozen OFF in config; "
-        "adopt only on forward-IC + OOS evidence.",
+        "summary": "Sector valuation blend (live only, frozen)",
+        "description": "Retained for preset compatibility. The simulator does not use "
+        "the sector-benchmark blend, so this preset adds no tunable dimensions.",
         "unfreeze": ["scoring.factors.value.benchmark_blend"],
     },
     # ── Selection / sizing / cadence ──────────────────────────────────────────
@@ -351,14 +338,13 @@ _PRESETS: dict[str, dict] = {
     },
     "active_momentum_engine": {
         "summary": "Momentum signals and their weight",
-        "description": "Momentum-emphasis cluster: momentum score weight + all 6 momentum "
-        "sub-weights + regime bull momentum_tilt + residual-momentum blend. The "
+        "description": "Momentum-emphasis cluster: momentum score weight, momentum "
+        "sub-weights and bullish momentum tilt. The "
         "tilt re-weights momentum, so these co-load it (double-counting risk).",
         "unfreeze": [
             "score_weights.momentum",
             *_MOMENTUM_INPUTS,
             "regime.bullish.momentum_tilt",
-            "scoring.momentum_residual_blend",
         ],
     },
     "active_exit_ladder": {
@@ -484,13 +470,13 @@ def apply_preset_to_frozen(base_frozen: set[int], preset_name: str) -> set[int]:
     preset's `unfreeze` surface is opened — this is how interacting parameter groups
     are co-tuned in one run.
 
-    Self-contained semantics: each preset's `unfreeze` list is the AUTHORITATIVE
-    definition of its tunable surface. We seed the frozen set with the full base
+    Each preset's `unfreeze` list requests a surface, subject to the hard
+    sim/live parity constraint. We seed the frozen set with the full base
     tunable space (all _NON_ARCHETYPE_PATHS) plus whatever was already frozen, then
     unfreeze exactly what the listed presets union to. OOS validation gates catch
     overfitting; the DOF advisory warns on large composed surfaces.
     """
-    from .constants import _CONFIG_PATH_TO_PARAM_IDX
+    from .constants import _CONFIG_PATH_TO_PARAM_IDX, _NON_PROMOTABLE_SLOTS
 
     validate_preset(preset_name)
     names = split_preset_names(preset_name)
@@ -509,7 +495,7 @@ def apply_preset_to_frozen(base_frozen: set[int], preset_name: str) -> set[int]:
             if idx is not None:
                 result.discard(idx)
 
-    return result
+    return result | _NON_PROMOTABLE_SLOTS
 
 
 def list_presets(*, brief: bool = False) -> list[tuple[str, str]]:

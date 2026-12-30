@@ -512,11 +512,15 @@ def _run_full_history_weight_search(
         _current_params,
         _effective_bounds,
         _get_active_indices,
+        oc_force_enable_for,
     )
     from tuning.random_tune import _weight_bounds_from_config, sample_weight_simplex
 
     base = _current_params()  # full-length vector — supports any active slot index
     active_idxs = _get_active_indices(scope=scope, preset=preset)
+    if not active_idxs:
+        return []
+    oc_override = oc_force_enable_for(active_idxs)
     eff_bounds = _effective_bounds(scope=scope, preset=preset)
 
     _SCORE_WEIGHT_IDXS = {0, 1, 2, 3}
@@ -544,7 +548,7 @@ def _run_full_history_weight_search(
         for j, aidx in enumerate(active_idxs):
             params[aidx] = float(active_vals[j])
         try:
-            sim = run_simulation(precomp, params, scope=scope)
+            sim = run_simulation(precomp, params, scope=scope, oc_enabled_override=oc_override)
             sharpe_val = (
                 sim.active_sharpe
                 if scope == "active_sleeve_compounding" and sim.active_sharpe is not None

@@ -89,6 +89,16 @@ def auto_tune(monkeypatch):
     return reports, rerun
 
 
+def test_random_topk_inherits_tournament_override(auto_tune, monkeypatch):
+    from tuning import random_tune
+
+    search = Mock(return_value=SimpleNamespace(candidates=[]))
+    monkeypatch.setattr(random_tune, "run_random_weight_tune", search)
+    tuner.run_auto_tune(scope=SCOPE, starting_capital=5000, random_topk=1)
+    search.assert_called_once()
+    assert search.call_args.kwargs.get("oc_enabled_override") is True
+
+
 def test_auto_tune_reuses_incumbent_and_matching_train_result(auto_tune):
     reports, rerun = auto_tune
     result = tuner.run_auto_tune(scope=SCOPE, starting_capital=5000)

@@ -48,11 +48,12 @@ def test_slot47_meanrev_layout_and_frozen_by_default():
     assert 47 not in _get_active_indices(scope="active_sleeve_compounding", preset=None)
 
 
-def test_active_alpha_engine_preset_unfreezes_regime_slots():
+def test_active_alpha_engine_keeps_sim_only_mean_reversion_frozen():
     from tuning.constants import _get_active_indices
-    active = _get_active_indices(scope="active_sleeve_compounding", preset="active_alpha_engine")
-    assert 46 in active  # momentum tilt
-    assert 47 in active  # mean-reversion blend
+    for preset in ("active_alpha_engine", "active_alpha_engine+active_exits"):
+        active = _get_active_indices(scope="active_sleeve_compounding", preset=preset)
+        assert 46 in active  # momentum tilt
+        assert 47 not in active  # mean reversion has no live consumer
 
 
 def test_meanrev_blend_only_affects_nonbull_scoring():

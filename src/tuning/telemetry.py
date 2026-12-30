@@ -170,7 +170,9 @@ class Study:
             why.append(note)
         self.cases.append(Case(name, base.copy(), proposed.copy(), windows, verdict, why))
 
-    def report(self, data, proposed, report, name, passed, reasons, **kwargs):
+    def report(
+        self, data, proposed, report, name, passed, reasons, *, oc_enabled_override=None, note=""
+    ):
         """Match a scan's existing challenger to the same simulator and split."""
         from backtesting.simulator import run_backtest_report
 
@@ -179,5 +181,14 @@ class Study:
         base = _current_params()
         n = report.n_days
         val = slice(n, len(data.prices)) if report.validation_result is not None else None
-        old = run_backtest_report(data, base, slice(0, n), val, scope=report.train_result.scope)
-        self.compare(name, base, proposed, data, old, report, passed, reasons, **kwargs)
+        if oc_enabled_override is None:
+            oc_enabled_override = getattr(report, "oc_enabled_override", None)
+        old = run_backtest_report(
+            data,
+            base,
+            slice(0, n),
+            val,
+            scope=report.train_result.scope,
+            oc_enabled_override=oc_enabled_override,
+        )
+        self.compare(name, base, proposed, data, old, report, passed, reasons, note=note)
