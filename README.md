@@ -99,7 +99,7 @@ daily_investor/
 │   │   ├── valuation.py              # Industry ratio fetching (FinViz)
 │   │   └── sentiment.py              # Async Claude batch sentiment
 │   ├── strategy/
-│   │   ├── factor_interactions.py    # Cross-factor interaction adjustments
+│   │   ├── factor_interactions.py    # Research-only interaction variants (IC engine + UI; not in live scoring or the sim)
 │   │   ├── snapshots.py              # Parquet snapshot store: save, load, prune, backfill, rescore
 │   │   ├── scoring/                  # Unified peer-relative factor scoring engine (peer-3)
 │   │   │   ├── composite.py          # compute_metric: blends factors → value_metric

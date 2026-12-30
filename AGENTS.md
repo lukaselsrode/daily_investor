@@ -16,7 +16,7 @@ Daily Investor is a portfolio research, scoring, backtesting, and validation sys
 |---------|------|
 | `core/` | Shared types (`TradeRecord`, `SellDecision`), path constants, logging setup, generic utilities (`safe_float`, `run_async`) |
 | `config/` | Config schema (frozen dataclasses), config loading, singleton `ConfigManager`, validation |
-| `strategy/` | Production factor scoring: value, quality, income, momentum, composite, regimes, factor interactions, snapshots |
+| `strategy/` | Production factor scoring: value, quality, income, momentum, composite, regimes, snapshots. (`factor_interactions.py` is RESEARCH-ONLY — consumed by `research/ic_engine` and one UI page, never by live scoring or the simulator) |
 | `portfolio/` | Portfolio state, sleeves, risk rules, buy/sell/trim/harvest decisions, position rationale, exposure analysis |
 | `backtesting/` | Historical simulation engine, random-window walk-forward testing, cluster tracking (walk-forward only), backtest artifacts/results/types, validation |
 | `tuning/` | Parameter search, objective functions, tuning results/reports, stability summaries. Calls `backtesting/`, never duplicates its logic |
