@@ -74,6 +74,9 @@ class WindowResult:
     active_drawdown: float | None = None
     active_equity_curve: np.ndarray | None = None
     wins_benchmark_active: bool | None = None
+    # Active-sleeve turnover (trade notional / avg sleeve value); None when the
+    # simulator does not expose it.
+    active_turnover: float | None = None
 
 
 @dataclass
@@ -104,6 +107,16 @@ class RandomWindowSummary:
     pct_active_beating_benchmark: float | None = None
     worst_decile_active_drawdown: float | None = None
     active_robust_score: float | None = None
+    # Provenance + methodology disclosure: which config produced this, how many
+    # windows were requested vs failed, and how overlapped/independent the sampled
+    # windows actually are (windows are drawn with replacement-free STARTS but may
+    # overlap in DAYS — stats below quantify it; treat sign tests accordingly).
+    config_hash: str = ""
+    n_total_days: int = 0
+    requested_windows: int = 0
+    n_failed_windows: int = 0
+    mean_window_overlap: float = 0.0
+    distinct_day_coverage: float = 1.0
 
     def to_dataframe(self) -> pd.DataFrame:
         if not self.window_results:
@@ -142,6 +155,11 @@ class RandomWindowSummary:
             "worst_decile_dd": f"{self.worst_decile_drawdown:.1%}",
             "std_excess": f"{self.std_excess_return:.3f}",
             "robust_score": f"{self.robust_score:.4f}",
+            "config_hash": self.config_hash,
+            "requested_windows": self.requested_windows,
+            "n_failed_windows": self.n_failed_windows,
+            "mean_window_overlap": f"{self.mean_window_overlap:.2f}",
+            "distinct_day_coverage": f"{self.distinct_day_coverage:.2f}",
         }
 
 
@@ -209,12 +227,13 @@ def random_window_backtest(
     seed: int = 42,
     starting_capital: float | None = None,
     weekly_contribution: float | None = None,
-    slippage_bps: float = 10.0,
-    commission_per_trade: float = 0.0,
-    rebalance_frequency_days: int = 5,
+    slippage_bps: float | None = None,
+    commission_per_trade: float | None = None,
+    rebalance_frequency_days: int | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
     scope: BacktestScope = "overall_strategy",
     regime_scope: str = "all",
+    on_window_error: str = "raise",
 ) -> RandomWindowSummary:
     """
     Sample n_windows random sub-windows of window_days each from precomp and
@@ -258,6 +277,15 @@ def random_window_backtest(
         starting_capital = float(BACKTEST_PARAMS.get("starting_capital", 10_000.0))
     if weekly_contribution is None:
         weekly_contribution = float(BACKTEST_PARAMS.get("weekly_contribution", 0.0))
+    # Cost/cadence defaults follow config like capital does, so robust scores and
+    # the tuning gates (tuning/objective.gate_simulation, config-sourced) can never
+    # drift apart when cfg changes — the old hardcoded 10bps/5d only matched by luck.
+    if slippage_bps is None:
+        slippage_bps = float(BACKTEST_PARAMS.get("slippage_bps", 10.0))
+    if commission_per_trade is None:
+        commission_per_trade = float(BACKTEST_PARAMS.get("commission_per_trade", 0.0))
+    if rebalance_frequency_days is None:
+        rebalance_frequency_days = int(BACKTEST_PARAMS.get("rebalance_frequency_days", 5))
 
     if n_total < window_days + 1:
         raise ValueError(
@@ -296,7 +324,11 @@ def random_window_backtest(
         :actual_n
     ]
 
+    if on_window_error not in ("raise", "skip"):
+        raise ValueError(f"on_window_error must be 'raise' or 'skip', got {on_window_error!r}")
+
     results: list[WindowResult] = []
+    n_failed = 0
 
     for wid, start in enumerate(start_indices):
         if progress_callback is not None:
@@ -324,7 +356,13 @@ def random_window_backtest(
             if len(bench_arr) >= 2 and np.isfinite(bench_arr).all() and bench_arr[0] > 0:
                 bench_ret = float(bench_arr[-1] / bench_arr[0]) - 1.0
             else:
-                bench_ret = 0.0
+                # A broken benchmark is a FAILED window, not a 0% benchmark: the old
+                # fallback scored the window's excess as its raw return — silent and
+                # flattering in exactly one direction.
+                raise ValueError(
+                    f"benchmark prices invalid in window days {start}-{end} "
+                    "(NaN or non-positive start)"
+                )
 
             excess = sim.total_return - bench_ret
 
@@ -347,7 +385,15 @@ def random_window_backtest(
                     trades=sim.trades_made,
                     avg_positions=sim.average_positions,
                     wins_benchmark=excess > 0,
-                    equity_curve=sim.equity_curve.copy() if len(sim.equity_curve) > 0 else None,
+                    # Contribution-adjusted curve when the sim exposes it: the raw
+                    # daily_values include deposits, which inflated the fan chart vs
+                    # the pure-price benchmark overlay (~$400/week looked like alpha).
+                    equity_curve=(
+                        _ca.copy()
+                        if (_ca := getattr(sim, "ca_equity_curve", None)) is not None
+                        and len(_ca) > 0
+                        else (sim.equity_curve.copy() if len(sim.equity_curve) > 0 else None)
+                    ),
                     benchmark_equity=bench_eq,
                     active_return=sim.active_total_return,
                     active_excess_return=sim.active_excess_return,
@@ -363,15 +409,34 @@ def random_window_backtest(
                         if sim.active_excess_return is not None
                         else None
                     ),
+                    active_turnover=getattr(sim, "active_turnover_estimate", None),
                 )
             )
         except Exception as exc:
+            if on_window_error == "raise":
+                # Silently dropping failed windows scored configs on SURVIVOR windows:
+                # a challenger that crashes on exactly its stress windows would be
+                # judged on the easy remainder, unpaired from the incumbent's set.
+                # The DE objective catches this and ranks the vector as a crash-score.
+                raise RuntimeError(
+                    f"Random window {wid} (days {start}-{end}) failed; refusing to "
+                    f"score on a partial window set. Pass on_window_error='skip' only "
+                    f"for exploratory runs."
+                ) from exc
+            n_failed += 1
             logger.warning("Window %d (days %d–%d) failed: %s", wid, start, end, exc)
             continue
 
     if not results:
         raise RuntimeError(
             "All random windows failed. Check data quality and window_days vs n_total."
+        )
+    if n_failed:
+        logger.error(
+            "%d of %d windows FAILED and were skipped — metrics cover a reduced window "
+            "set; do NOT compare this summary against a run with a different set.",
+            n_failed,
+            len(start_indices),
         )
 
     returns = np.array([r.strategy_return for r in results])
@@ -382,10 +447,14 @@ def random_window_backtest(
     turns = np.array([r.turnover for r in results])
     benches = np.array([r.benchmark_return for r in results])
 
-    worst_decile_ret = float(np.percentile(returns, 10))
-    worst_decile_dd = float(np.percentile(dds, 10))
+    # method="lower": at n=20 the default linear interpolation of the 10th percentile
+    # (index 1.9) put ZERO weight on the single worst window — the robust score's only
+    # tail term was blind to a catastrophic outlier. "lower" always selects an actual
+    # observed window at or below the decile.
+    worst_decile_ret = float(np.percentile(returns, 10, method="lower"))
+    worst_decile_dd = float(np.percentile(dds, 10, method="lower"))
     pct_beating = float(np.mean([r.wins_benchmark for r in results]))
-    std_excess = float(np.std(excess_arr)) if len(excess_arr) > 1 else 0.0
+    std_excess = float(np.std(excess_arr, ddof=1)) if len(excess_arr) > 1 else 0.0
 
     med_excess = float(np.median(excess_arr))
     med_sharpe = float(np.median(sharpes))
@@ -413,20 +482,52 @@ def random_window_backtest(
         a_sh = [r.active_sharpe for r in results if r.active_sharpe is not None]
         a_dd = [r.active_drawdown for r in results if r.active_drawdown is not None]
         a_beat = [r.wins_benchmark_active for r in results if r.wins_benchmark_active is not None]
+        a_turn = [r.active_turnover for r in results if r.active_turnover is not None]
         if a_exc:
             _active_median_excess = float(np.median(a_exc))
             _active_median_sharpe = float(np.median(a_sh)) if a_sh else 0.0
             _active_pct_beating = float(np.mean(a_beat)) if a_beat else 0.0
-            _active_worst_dd = float(np.percentile(a_dd, 10)) if a_dd else 0.0
-            # Same excess-dominant weighting as the overall robust score.
+            _active_worst_dd = float(np.percentile(a_dd, 10, method="lower")) if a_dd else 0.0
+            # Same excess-dominant weighting as the overall robust score. Turnover must
+            # be the ACTIVE sleeve's own (the overall figure divides by the TOTAL
+            # portfolio, ~10x the sleeve, so the penalty was denominator-diluted and
+            # unit-inconsistent); 0.0 (no penalty) when the sim doesn't expose it.
             _active_robust = compute_robust_score(
                 _active_median_excess,
                 _active_median_sharpe,
                 _active_pct_beating,
                 _active_worst_dd,
-                med_turnover,
-                float(np.std(a_exc)) if len(a_exc) > 1 else 0.0,
+                float(np.median(a_turn)) if a_turn else 0.0,
+                float(np.std(a_exc, ddof=1)) if len(a_exc) > 1 else 0.0,
             )
+
+    # Overlap disclosure: starts are drawn without replacement but windows can share
+    # days; distinct-day coverage says how much of the nominal window-days are unique.
+    _starts_run = sorted(r.start_day for r in results)
+    _cov: set[int] = set()
+    for _st in _starts_run:
+        _cov.update(range(_st, _st + window_days))
+    _distinct_cov = (
+        len(_cov) / float(len(_starts_run) * window_days) if _starts_run else 1.0
+    )
+    _ovs = [
+        max(0, _starts_run[i] + window_days - _starts_run[j]) / window_days
+        for i in range(len(_starts_run))
+        for j in range(i + 1, len(_starts_run))
+    ]
+    _mean_overlap = float(np.mean(_ovs)) if _ovs else 0.0
+
+    try:
+        import hashlib as _hashlib
+        import json as _json
+
+        from util import _app as _cfg_dict
+
+        _cfg_hash = _hashlib.sha256(
+            _json.dumps(_cfg_dict, sort_keys=True, default=str).encode()
+        ).hexdigest()[:12]
+    except Exception:
+        _cfg_hash = ""
 
     return RandomWindowSummary(
         n_windows=len(results),
@@ -434,6 +535,12 @@ def random_window_backtest(
         params_used=params.copy(),
         scope=scope,
         window_results=results,
+        config_hash=_cfg_hash,
+        n_total_days=n_total,
+        requested_windows=n_windows,
+        n_failed_windows=n_failed,
+        mean_window_overlap=_mean_overlap,
+        distinct_day_coverage=_distinct_cov,
         median_strategy_return=float(np.median(returns)),
         median_benchmark_return=float(np.median(benches)),
         median_excess_return=med_excess,

@@ -52,6 +52,52 @@ def normalize_regime_scope(regime_scope: str | None) -> str:
 # Warn only once per process about the day<200 bullish fallback in fresh label computation.
 _warned_warmup_bullish = False
 
+# The longest rolling-feature window the loader computes (200-day MA / above_200dma).
+# Window starts before this are feature-blind: ret_3m/rs/vol are NaN and the trend
+# term scores every stock in the worst bucket, so early windows behave like cash
+# tapes and dilute every random-window comparison.
+FEATURE_WARMUP_DAYS = 200
+
+
+def _frozen_regime_labels(precomp: PrecomputedData) -> np.ndarray:
+    """Regime labels for WINDOW ELIGIBILITY only, computed with the schema-default
+    RegimeConfig — never the live/challenger config.
+
+    Window selection must be identical across the two arms of a config A/B at the
+    same seed. The simulator's own labels (regime_labels / regime_labels_daily)
+    rightly follow the active config, so using them for eligibility would let a
+    config that moves VIX thresholds change WHICH windows are drawn — silently
+    unpairing the comparison. Eligibility freezes the classifier's defaults; the
+    sim inside each window still runs the active config's labels.
+    """
+    from config.schema import RegimeConfig
+    from strategy.regimes.classifier import classify_regime
+
+    frozen = RegimeConfig()
+    bench = precomp.benchmark_prices
+    vix_arr = getattr(precomp, "vix_prices", None)
+    n = int(precomp.prices.shape[0])
+    labels = np.empty(n, dtype=object)
+    for d in range(n):
+        if d < 200 or not (np.isfinite(bench[d]) and bench[d] > 0):
+            labels[d] = "bullish"
+            continue
+        ma200 = float(np.nanmean(bench[max(0, d - 199) : d + 1]))
+        vix = (
+            float(vix_arr[d])
+            if vix_arr is not None and d < len(vix_arr) and np.isfinite(vix_arr[d])
+            else None
+        )
+        if vix is not None:
+            labels[d] = classify_regime(float(bench[d]), ma200, vix, regime_config=frozen)
+        elif bench[d] < ma200 * 0.95:
+            labels[d] = "defensive"
+        elif bench[d] < ma200:
+            labels[d] = "neutral"
+        else:
+            labels[d] = "bullish"
+    return labels
+
 
 def regime_labels(precomp: PrecomputedData) -> np.ndarray:
     """Return the simulator's point-in-time regime label for every day.
@@ -209,20 +255,36 @@ def eligible_window_starts(
             "start_day": None,
             "end_day": None,
         }
+    # Exclude the feature warm-up region from window starts when the load is long
+    # enough: before FEATURE_WARMUP_DAYS the rolling features are NaN/zero-initialized
+    # and the momentum trend term marks every stock in the worst bucket, so those
+    # windows trade near-nothing and dilute every comparison with cash tapes.
+    min_start = 0
+    if max_start >= FEATURE_WARMUP_DAYS:
+        min_start = FEATURE_WARMUP_DAYS
+    elif max_start > 0:
+        logger.warning(
+            "Window starts include the %d-day feature warm-up region (load too short "
+            "to exclude it): early windows are feature-blind and trade little.",
+            FEATURE_WARMUP_DAYS,
+        )
     if effective == "all":
-        starts = np.arange(max_start + 1, dtype=int)
+        starts = np.arange(min_start, max_start + 1, dtype=int)
         return starts, {
             "requested": regime_scope or "all",
             "effective": "all",
             "total_days": n_total,
-            "selected_days": n_total,
-            "start_day": 0 if n_total else None,
+            "selected_days": n_total - min_start,
+            "start_day": min_start if n_total else None,
             "end_day": n_total if n_total else None,
         }
 
-    labels = regime_labels(precomp)
+    # Eligibility uses FROZEN default-config labels so the window draw cannot differ
+    # between the arms of a config A/B at the same seed (the sim itself still runs
+    # the active config's labels).
+    labels = _frozen_regime_labels(precomp)
     wanted = labels == effective
-    starts = [s for s in range(max_start + 1) if bool(np.all(wanted[s : s + window_days]))]
+    starts = [s for s in range(min_start, max_start + 1) if bool(np.all(wanted[s : s + window_days]))]
     if not starts:
         raise ValueError(
             f"No {window_days}d windows fully inside regime_scope={regime_scope!r} ({effective})"
