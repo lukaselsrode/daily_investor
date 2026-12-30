@@ -827,10 +827,12 @@ def select_candidates(
     cs_params: dict | None = None,
     *,
     mom_scores: np.ndarray | None = None,
-) -> tuple[np.ndarray, CandidatePoolDiagnostics]:
+    include_diagnostics: bool = True,
+) -> tuple[np.ndarray, CandidatePoolDiagnostics | None]:
     """
     Choose the buy-eligible candidate mask.
-    Returns (candidate_mask, diagnostics).
+    Returns (candidate_mask, diagnostics). Rebalances can opt out of the
+    day-zero report and receive None in the second slot.
     """
     if cs_params is None:
         cs_params = CANDIDATE_SELECTION_PARAMS
@@ -884,7 +886,8 @@ def select_candidates(
     if cs_params.get("use_absolute_score_floor", True):
         floor = cs_params["absolute_score_floor"]
         floor_gate = composite_scores >= floor
-        floor_excluded = int((score_mask & ~floor_gate).sum())
+        if include_diagnostics:
+            floor_excluded = int((score_mask & ~floor_gate).sum())
         score_mask = score_mask & floor_gate
 
     # Live-parity floor semantics (manager._apply_factor_floors): a floor <= 0.0
@@ -899,7 +902,6 @@ def select_candidates(
         quality_gate = np.ones(n, dtype=bool)
     else:
         quality_gate = _qual_c >= min_qual
-    qual_excluded = int((score_mask & ~quality_gate).sum())
 
     if mom_scores is None:
         mom_scores = _momentum_score_at_day(precomp, params, day)
@@ -907,24 +909,17 @@ def select_candidates(
         mom_gate = np.ones(n, dtype=bool)
     else:
         mom_gate = mom_scores >= min_mom
-    mom_excluded = int((score_mask & quality_gate & ~mom_gate).sum())
 
     has_income = _inc_c > 0.0
     cond_mom_weak = mom_scores < min_cond_mom
     income_at_risk = has_income & cond_mom_weak & ~_yield_traps_at_day(precomp, day)
     income_trap_gate = ~income_at_risk | (allow_def & is_defensive)
-    income_trap_excluded = int((score_mask & quality_gate & mom_gate & ~income_trap_gate).sum())
 
     # Discretionary NEVER-BUY exclusions (industry/sector) — mirrors the live gate in
     # data/fundamentals.py so the backtest evaluates the same investable universe. Applied
     # as a candidate gate: excluded names never get bought (existing holds still managed).
     _disc_mask = getattr(precomp, "excluded_mask", None)
     disc_gate = ~_disc_mask if _disc_mask is not None else np.ones(n, dtype=bool)
-
-    # Per-day tradeability (survivorship-free loads): dead names' prices are ffilled past
-    # their delist date so held positions can mark, but they must never be BOUGHT there.
-    _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
-    alive_gate = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
 
     # Live liquidity gate (risk.min_dollar_volume). Applied BEFORE the max_candidates
     # truncation below, like the live pre-filter, so thin names cannot occupy slots.
@@ -934,17 +929,23 @@ def select_candidates(
         score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & alive_gate & liq_gate
     )
 
-    n_sel = int(final_mask.sum())
-    if n_sel > max_cands:
-        top_indices = sorted(np.where(final_mask)[0], key=lambda i: -composite_scores[i])[
-            :max_cands
-        ]
+    if np.count_nonzero(final_mask) > max_cands:
+        eligible = np.where(final_mask)[0]
+        # Negate rather than reverse: equal scores retain ascending universe index.
+        order = np.argsort(-composite_scores[eligible], kind="stable")
         final_mask = np.zeros(n, dtype=bool)
-        for i in top_indices:
-            final_mask[i] = True
+        final_mask[eligible[order[:max_cands]]] = True
 
+    if not include_diagnostics:
+        return final_mask, None
+
+    # Keep reductions and sector insertion in index order, not score order.
     selected = np.where(final_mask)[0]
     n_sel = len(selected)
+    qual_excluded = int((score_mask & ~quality_gate).sum())
+    mom_excluded = int((score_mask & quality_gate & ~mom_gate).sum())
+    excl_mask = score_mask & quality_gate & mom_gate & ~income_trap_gate
+    income_trap_excluded = int(excl_mask.sum())
 
     value_pe_w = float(params[9])
     # Diagnostics mirror the value factor actually scored (score_stocks_at_day):
@@ -964,7 +965,6 @@ def select_candidates(
         sector_counts[s] = sector_counts.get(s, 0) + 1
 
     excl_names: list[str] = []
-    excl_mask = score_mask & quality_gate & mom_gate & ~income_trap_gate
     for i in np.where(excl_mask)[0][:10]:
         if i < len(precomp.symbols):
             excl_names.append(precomp.symbols[i])
@@ -2770,7 +2770,13 @@ def run_simulation(
             current_mom = _momentum_score_at_day(precomp, params, d)
             current_scores = score_stocks_at_day(precomp, params, d, momentum_score=current_mom)
             candidate_mask, _ = select_candidates(
-                d, current_scores, precomp, params, _cs_params, mom_scores=current_mom
+                d,
+                current_scores,
+                precomp,
+                params,
+                _cs_params,
+                mom_scores=current_mom,
+                include_diagnostics=False,
             )
             _rank01 = None
             cash += contrib_today
