@@ -915,9 +915,15 @@ tuning:
   #   the active_quality_stack cluster. A knob already measured as harmful should
   #   not be re-searched every run; unfreeze only with a multi-seed result that
   #   clears the promotion ladder.
+  #
+  # scoring.factors.value.benchmark_blend (slot 103, frozen 2026-12-29): the LIVE-only
+  #   mirror of slot 49's problem — consumed by live scoring, invisible to every
+  #   simulation. Tuning it optimizes a flat dimension and would write an
+  #   unvalidated value into production scoring via --apply.
   frozen_parameters:
   - scoring.momentum_residual_blend
   - scoring.quality_low_vol_blend
+  - scoring.factors.value.benchmark_blend
 reliability:
   enabled: false
   min_reliability_score: 0.7

@@ -15,7 +15,6 @@ All section properties are cached after first access.
 
 from __future__ import annotations
 
-import os
 from dataclasses import fields
 from functools import cached_property
 from typing import Any, ClassVar
@@ -53,9 +52,6 @@ from .schema import (
     from_mapping,
 )
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_DEFAULT_CONFIG = os.path.join(_ROOT, "cfg", "config.yaml")
-
 
 class ConfigManager:
     """
@@ -69,13 +65,22 @@ class ConfigManager:
 
     def __init__(
         self,
-        config_path: str = _DEFAULT_CONFIG,
+        config_path: str | None = None,
         _data: dict | None = None,
     ) -> None:
         self._raw: dict[str, Any]
         if _data is not None:
             self._raw = _data
         else:
+            if config_path is None:
+                # The SAME file every other consumer uses (util, tuning, the
+                # backtest loaders): core.paths.CONFIG_FILE honors the
+                # DAILY_INVESTOR_CONFIG override. Hardcoding cfg/config.yaml
+                # here gave challenger-YAML runs incumbent regime labels while
+                # every other knob followed the challenger (split-brain).
+                from core.paths import CONFIG_FILE
+
+                config_path = CONFIG_FILE
             with open(config_path) as f:
                 self._raw = yaml.safe_load(f) or {}
 

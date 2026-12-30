@@ -624,6 +624,11 @@ SELL_RULES: dict = {
     "sell_low_quality_below": float(_sr.get("sell_low_quality_below", -0.25)),
     "min_days_held_before_value_exit": int(_sr.get("min_days_held_before_value_exit", 7)),
     "minimum_days_before_take_profit": int(_sr.get("minimum_days_before_take_profit", 0)),
+    # Consumed by portfolio/sell_engine and the simulator's DAE mirror. These two
+    # were read via SELL_RULES.get(...) but never populated here, so a YAML value
+    # was silently dropped and the reader-side defaults always won.
+    "allow_deeper_drawdown_factor": float(_sr.get("allow_deeper_drawdown_factor", 1.5)),
+    "thesis_exit_confirm_evals": int(_sr.get("thesis_exit_confirm_evals", 2)),
 }
 
 MAX_ITERATIONS: int = int(_app.get("max_iterations", 10))
