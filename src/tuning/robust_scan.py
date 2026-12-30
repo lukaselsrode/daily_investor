@@ -175,6 +175,9 @@ def run_robust_scan(
     starting_capital / weekly_contribution : None → the config backtest values (the
         same schedule gate_simulation uses); pass a number to override.
     """
+    if on_cell_error not in ("raise", "skip"):
+        # A typo must not silently become "skip" — the survivor-scoring mode.
+        raise ValueError(f"on_cell_error must be 'raise' or 'skip', got {on_cell_error!r}")
     from backtesting.random_walk import random_window_backtest
     from util import BACKTEST_PARAMS as _bp
 

@@ -104,10 +104,16 @@ def run_robust_scan(
     mode: str | None = None,
     params=None,
     scope: str = "overall_strategy",
+    on_cell_error: str = "skip",
     regime_scope: str = "all",
     progress_callback=None,
 ):
-    """Load precomp for n_days then run the multi-cell robust scan. Returns RobustScanResult."""
+    """Load precomp for n_days then run the multi-cell robust scan. Returns RobustScanResult.
+
+    Default on_cell_error="skip": UI pages are display-only exploration — show the
+    surviving cells (failed_cells is surfaced) rather than aborting the whole scan.
+    Gate/DE paths call tuning.robust_scan directly and keep its raise default.
+    """
     from tuning.robust_scan import run_robust_scan as _run
 
     precomp = load_precomp(n_days, mode=mode)
@@ -118,4 +124,5 @@ def run_robust_scan(
         scope=scope,
         regime_scope=regime_scope,
         progress_callback=progress_callback,
+        on_cell_error=on_cell_error,
     )

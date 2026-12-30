@@ -612,7 +612,11 @@ def validate_full_windowed(
         out["horizon_df"] = scan.horizon_heatmap_df()
         out["scan"] = scan
     except Exception as exc:
-        out["robust_score"] = 0.0
+        # Crash penalty, NOT 0.0: robust scores are routinely negative, and a 0.0
+        # here let a candidate whose confirmation scan crashed outrank a valid
+        # negative-scoring incumbent in mechanical consumers (gauntlet_compare
+        # ranks on robust_score; `confirmed` alone guards only the CLI/UI paths).
+        out["robust_score"] = -1e6
         out["overfit_score"] = 1.0
         out["scan_error"] = str(exc)
 
@@ -654,8 +658,12 @@ def validate_full_windowed(
                     ctrl,
                 )
         except Exception as exc:
+            # Fail CLOSED: the ladder says a non-uniform weighting must BEAT the
+            # equal-weight control; an unmeasurable control cannot be beaten. The
+            # old vacuous pass let one failed cell (now raise-by-default) waive
+            # Tier 5 entirely.
             out["weight_control"] = f"control scan failed: {exc}"
-            out["weight_control_passed"] = True  # never fail a candidate on our own error
+            out["weight_control_passed"] = False
 
     # Overall confirmation: OOS gate passes, not strongly overfit across horizons, AND
     # (when it proposes one) its weighting beats the equal-weight control.

@@ -493,6 +493,11 @@ def render() -> None:
             st.session_state["rw_scan_result"] = scan
             n_done = len(scan.cells)
             st.success(f"Completed {n_done}/{n_cells} cells — {n_sims} simulations total.")
+            if scan.failed_cells:
+                st.warning(
+                    f"{scan.failed_cells} cell(s) FAILED and are excluded from every "
+                    "aggregate — the scores describe only the surviving cells."
+                )
         except Exception as exc:
             progress_bar.empty()
             st.error(f"Robust Window Scan failed: {exc}")
