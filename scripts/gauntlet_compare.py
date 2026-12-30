@@ -80,6 +80,15 @@ def main() -> None:
     ri, rc = vi.get("robust_score", 0.0), vc.get("robust_score", 0.0)
     print("\n" + "=" * 64)
     print("VERDICT (active-sleeve robust score, index_pct=0.90):")
+    if "scan_error" in vi or "scan_error" in vc:
+        # A crashed arm scores -1e6; comparing it mechanically would hand the
+        # verdict to whichever arm happened to survive. No verdict on a crash.
+        for label, v in (("incumbent", vi), ("candidate", vc)):
+            if "scan_error" in v:
+                print(f"  {label} confirmation scan FAILED: {v['scan_error']}")
+        print("  → INCOMPLETE — fix the failing arm and rerun; no verdict.")
+        print("=" * 64)
+        return
     print(f"  incumbent={ri:.4f}  candidate={rc:.4f}  Δ={rc - ri:+.4f}")
     better = rc > ri and vc.get("oos_passed")
     print(f"  → {'CANDIDATE wins the gauntlet' if better else 'INCUMBENT holds — candidate does NOT clear it'}")

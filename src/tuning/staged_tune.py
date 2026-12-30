@@ -664,6 +664,11 @@ def validate_full_windowed(
             # Tier 5 entirely.
             out["weight_control"] = f"control scan failed: {exc}"
             out["weight_control_passed"] = False
+            # Surface the reason where the UI verdict reads it — otherwise the
+            # panel blames a passing overfit score for the NOT CONFIRMED.
+            out.setdefault("oos_reasons", []).append(
+                f"equal-weight control scan failed: {exc}"
+            )
 
     # Overall confirmation: OOS gate passes, not strongly overfit across horizons, AND
     # (when it proposes one) its weighting beats the equal-weight control.

@@ -1114,3 +1114,66 @@ def test_config_written_flag_true_on_force_apply_despite_failed_validation(monke
     res = tt.ParameterTuner().auto_tune(n_days=90, apply=False, force_apply=True)
     assert res.validation_passed is False
     assert res.config_written is True, "force_apply writes unconditionally"
+
+
+# ---------------------------------------------------------------------------
+# Wave-3/4 — crash policy at the CONFIRMATION tier (906bd64 + follow-ups):
+#   a) a crashed confirmation scan scores the crash penalty, never 0.0 (which
+#      outranked valid negative-scoring incumbents in gauntlet_compare);
+#   b) a crashed equal-weight CONTROL fails Tier 5 closed, with the reason
+#      surfaced in oos_reasons (the UI verdict reads only that list);
+#   c) an invalid on_cell_error mode raises instead of silently survivor-scoring.
+# ---------------------------------------------------------------------------
+
+def test_validate_full_windowed_crash_scores_crash_penalty_not_zero(monkeypatch):
+    import tuning.robust_scan as rs
+
+    st, _holdout, _slices, _calls = _patch_validate_scan(monkeypatch)
+    monkeypatch.setattr(
+        rs, "run_robust_scan",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("cell failed")),
+    )
+    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    out = st.validate_full_windowed(
+        precomp, np.zeros(16), run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}]
+    )
+    assert out["robust_score"] == -1e6, "crash must rank below any valid negative score"
+    assert out["overfit_score"] == 1.0
+    assert "scan_error" in out
+    assert out["confirmed"] is False
+
+
+def test_control_scan_crash_fails_tier5_closed_with_visible_reason(monkeypatch):
+    import tuning.robust_scan as rs
+
+    st, _holdout, _slices, _calls = _patch_validate_scan(monkeypatch)
+    n_calls = {"n": 0}
+
+    def scan_then_crash(*a, **kw):
+        n_calls["n"] += 1
+        if n_calls["n"] == 1:  # candidate confirmation scan succeeds
+            return SimpleNamespace(
+                overall_robust_score=0.2,
+                overfit_warning_score=lambda: 0.0,
+                horizon_heatmap_df=lambda: None,
+            )
+        raise RuntimeError("control cell failed")  # equal-weight control crashes
+
+    monkeypatch.setattr(rs, "run_robust_scan", scan_then_crash)
+    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    params = np.zeros(16)
+    params[:4] = [0.4, 0.3, 0.2, 0.1]  # non-uniform weights -> the control must run
+    out = st.validate_full_windowed(
+        precomp, params, run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}]
+    )
+    assert n_calls["n"] == 2, "the equal-weight control scan must have been attempted"
+    assert out["weight_control_passed"] is False, "an unmeasurable control cannot be beaten"
+    assert any("control scan failed" in r for r in out.get("oos_reasons", []))
+    assert out["confirmed"] is False
+
+
+def test_invalid_on_cell_error_mode_raises():
+    from tuning.robust_scan import run_robust_scan
+
+    with pytest.raises(ValueError, match="on_cell_error"):
+        run_robust_scan(None, params=None, run_matrix=[], on_cell_error="skp")
