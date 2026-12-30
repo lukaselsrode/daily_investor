@@ -73,6 +73,21 @@ summary = run_random_windows(n_days=..., n_windows=..., window_days=..., mode=..
 1. **No lookahead bias.** All rolling features (`rs_3m`, `vol_3m`, `return_1m`, etc.) must be computed from data available only up to day `d`. Cross-sectional percentile ranking at one point in time is not lookahead.
 2. **Walk-forward cluster fitting only.** When `cluster_tracker.py` is used in backtests, PCA+KMeans must be fitted only from data available at each rebalance date — never from future data.
 3. **Backtest modes:** `liquid_universe_full` (MEDIUM lookahead), `walk_forward_price_only_test` (LOW lookahead), `current_universe_stress_test` (HIGH — not predictive, stress test only).
+4. **Random-window methodology (2026-12-29).** Window starts exclude the 200-day feature warm-up; regime-scoped window ELIGIBILITY is classified with FROZEN default regime thresholds (never the active config), so both arms of a config A/B draw identical windows at the same seed; a failed window RAISES by default (`on_window_error="skip"` is for exploration only — never score a comparison on survivor windows); a broken benchmark is a failed window, not a 0% benchmark; summaries carry `config_hash`, requested-vs-failed window counts and overlap stats.
+5. **Full-load runs have a warm-up artifact.** Day-0-anchored runs (standard matrix, gauntlet train splits) trade almost nothing for the first ~63 days (rolling momentum features are NaN and the trend term bottoms every name) and regime labels default to bullish for the first 200 days. The handicap is equal across arms, but never read absolute excess off the head of a full run.
+
+### Sim-invisible / live-only knobs — backtest A/B of these is theater
+
+| Knob | Side that honors it |
+|------|---------------------|
+| `candidate_selection.entry_threshold_override` + `fallback_thresholds`, `min_candidates`, `min_post_cooldown_candidates` | LIVE only (sim entry = `top_percentile` + `metric_threshold`) |
+| `candidate_rotation.*` | LIVE only (sim cooldowns = `backtest.cooldown_days_*`, slots 57-59) |
+| `regime.defensive.falling_knife_guard` / `falling_knife_top_frac` | LIVE only (currently off) |
+| `scoring.factors.value.benchmark_blend` (slot 103) | LIVE only — FROZEN in `tuning.frozen_parameters` 2026-12-29 |
+| `regime.defensive.mean_reversion_blend` (slot 47) | SIM only (no live consumer) |
+| `exit_decision.opportunity_cost.*` thresholds (slots 54-56) | Honored only when `exit_decision.opportunity_cost.enabled: true` — the sim does NOT force-enable |
+| `risk.min_liquidity_volume` (share floor) | LIVE pre-filter; the sim's universe filter reads `backtest.min_volume` — keep the two aligned |
+| yield-trap entry gate | Sim uses the ETL-stamped static flag (time-constant); PIT income scores move, the gate does not |
 
 ---
 
@@ -151,7 +166,7 @@ entry gate and get sized. Treat every IC study as a Tier 0 generator.
 
 ## Long-Running Tune Rules
 
-- **Announce the cost before spending it.** `tuning.profiles.projected_tune_cost` multiplies `n_windows × weight_samples` (the real driver — `total_simulations` alone undercounts by up to 40×) by the DE evaluation budget. `auto-tune-all` prints it before loading data. For reference: `--profile standard --days 730` is ~2.4M sim-runs *per cluster*, ~14M across six stages — a multi-day job, not an overnight one. A 2026-08-06 run was killed at 39 hours having not finished its first cluster.
+- **Announce the cost before spending it.** `tuning.profiles.projected_tune_cost` = run-matrix simulations (`n_windows × cells`) × the DE evaluation budget; `auto-tune-all` prints it before loading data. (The pre-2026-12-29 projection multiplied in `weight_samples` — a UI-only knob — and overstated the DE cost 20-150×; the "~2.4M per cluster" figure that used to live here was that bug.) For reference: `--profile standard` is ~180 sims per objective call, ~59k per cluster. Still a long job at real sim costs: a 2026-08-06 standard run was killed at 39 hours having not finished its first cluster.
 - **Any tune that can outlive a coffee break takes `--checkpoint`.** State persists per stage AND per DE generation (`tuning/checkpoint.py`, atomic writes via `core.paths.atomic_write_text`); `--resume` skips completed stages and warm-starts the in-flight one. Checkpoints from a different code revision or run configuration RAISE — `tuning.constants` appends param slots at import time, so stale indices silently describe different parameters.
 - **Prefer `--max-seconds` over `kill`.** It stops DE cleanly through the scipy callback with the checkpoint intact.
 - **`workers=1` at every `differential_evolution` call site is deliberate.** Parallel DE would pickle the closure — and the multi-hundred-MB `precomp` — to each worker, and every child would spawn its own Accelerate BLAS thread pool and oversubscribe the machine. The multi-core usage you see is numpy/Accelerate inside a single process, not DE parallelism.
