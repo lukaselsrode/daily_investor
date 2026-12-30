@@ -2238,52 +2238,8 @@ def run_simulation(
         np.copyto(stock_last_price, prices, where=valid_price)
         stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
-        with np.errstate(invalid="ignore", divide="ignore"):
-            pct_from_avg = np.where(
-                held & (stock_avg_cost > 0) & valid_price,
-                prices / stock_avg_cost - 1.0,
-                0.0,
-            )
-            pct_from_peak = np.where(
-                held & (stock_peak > 0) & valid_price,
-                prices / stock_peak - 1.0,
-                0.0,
-            )
-
-        days_held = np.where(stock_day_bought >= 0, d - stock_day_bought, 0)
-        take_profit_ok = current_scores < metric_threshold * _TAKE_PROFIT_FLOOR_MULTIPLIER
-
-        # Exits fire only on exit-check days (live sells happen on the weekly
-        # run; a mid-week breach waits). The final day always evaluates so the
-        # terminal mark is never an artificial hold. Observational state (peaks,
-        # stall clocks, streaks) still updates daily above/below.
-        _exits_today = (
-            exit_check_frequency_days <= 1 or d % exit_check_frequency_days == 0 or d == n_days - 1
-        )
-        _exit_held = held & _exits_today
-
-        _eff_tp = _arch_take_profit_arr if _arch_take_profit_arr is not None else take_profit_pct
-        _eff_stop = (
-            _arch_trailing_stop_arr if _arch_trailing_stop_arr is not None else trailing_stop
-        )
-        _eff_harvest = (
-            _arch_harvest_arr if _arch_harvest_arr is not None else _HARVEST_PROFIT_THRESHOLD
-        )
-        _eff_trim_gain = _arch_trim_gain_arr if _arch_trim_gain_arr is not None else _trim_min_gain
-        _eff_minhold = _arch_min_hold_arr if _arch_min_hold_arr is not None else _MIN_HOLD_DAYS
-        # Weak-value/thesis-exit hold gate — mirrors live sell_engine: min_days =
-        # max(sell_rules.min_days_held_before_value_exit, archetype minimum_hold_days)
-        # per name when archetype management is active; the flat config value otherwise.
-        _eff_value_min_days = (
-            np.maximum(_MIN_DAYS_HELD_BEFORE_VALUE_EXIT, _arch_min_hold_arr)
-            if _arch_min_hold_arr is not None
-            else _MIN_DAYS_HELD_BEFORE_VALUE_EXIT
-        )
-
-        # Opportunity-cost stall clock: a position making progress today (fresh high
-        # within band OR momentum >= floor) resets its clock; the rest accrue stall
-        # days. _progress_vec mirrors the live exit_analysis.is_progress exactly.
-        # stock_peak already includes today's price, so a fresh high counts as progress.
+        # Observe progress DAILY using today's peak and the pre-rebalance momentum.
+        # Only the decision to exit a stalled position waits for the next check.
         if _oc_enabled:
             progress_mask = held & _progress_vec(
                 prices,
@@ -2293,108 +2249,146 @@ def run_simulation(
                 _oc_mom_floor,
             )
             stock_last_progress_day = np.where(progress_mask, d, stock_last_progress_day)
-            stall_days = np.where(stock_last_progress_day >= 0, d - stock_last_progress_day, 0)
-            oc_mask = (
-                _exit_held
-                & ~progress_mask
-                & (stall_days >= _oc_stall_max_days)
-                & (days_held >= _eff_minhold)
-            )
-        else:
-            oc_mask = np.zeros(len(held), dtype=bool)
 
-        # Archetype allow_deeper_drawdown: widen the catastrophic hard stop for flagged
-        # archetypes so high-conviction names get room before a failure exit.
-        _eff_stoploss: np.ndarray | float
-        if _arch_deepdd_arr is not None:
-            _eff_stoploss = np.where(
-                _arch_deepdd_arr, _STOP_LOSS_PCT * _DEEPER_DD_FACTOR, _STOP_LOSS_PCT
+        # A mid-week breach waits for the next check, except on the final day.
+        # Gate only the exit ladder: overlays, contributions and marks still run.
+        _exits_today = (
+            exit_check_frequency_days <= 1 or d % exit_check_frequency_days == 0 or d == n_days - 1
+        )
+        _confirm_checkpoint = (
+            _arch_confirm_arr is not None and d > 0 and d % rebalance_frequency_days == 0
+        )
+        if _exits_today:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                pct_from_avg = np.where(
+                    held & (stock_avg_cost > 0) & valid_price,
+                    prices / stock_avg_cost - 1.0,
+                    0.0,
+                )
+                pct_from_peak = np.where(
+                    held & (stock_peak > 0) & valid_price,
+                    prices / stock_peak - 1.0,
+                    0.0,
+                )
+
+            days_held = np.where(stock_day_bought >= 0, d - stock_day_bought, 0)
+            take_profit_ok = current_scores < metric_threshold * _TAKE_PROFIT_FLOOR_MULTIPLIER
+            _eff_tp = _arch_take_profit_arr if _arch_take_profit_arr is not None else take_profit_pct
+            _eff_stop = (
+                _arch_trailing_stop_arr if _arch_trailing_stop_arr is not None else trailing_stop
             )
-        else:
-            _eff_stoploss = _STOP_LOSS_PCT
-        # Defensive-regime stop tightening — same knob the live SellDecisionEngine
-        # applies (regime.defensive.stop_loss_tighten), e.g. -0.30 → -0.25.
-        if _STOP_TIGHTEN > 0 and _detect_regime(precomp, d) == "defensive":
-            _eff_stoploss = _eff_stoploss + _STOP_TIGHTEN
-        stop_loss_mask = _exit_held & (pct_from_avg <= _eff_stoploss)
-        # Profit-armed trail: inert until the peak has cleared cost * (1 + arm_gain).
-        if _TRAIL_ARM_GAIN > 0:
-            trail_armed = (
-                held
-                & (stock_avg_cost > 0)
-                & (stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN))
+            _eff_minhold = _arch_min_hold_arr if _arch_min_hold_arr is not None else _MIN_HOLD_DAYS
+            # Weak-value/thesis-exit hold gate — mirrors live sell_engine: min_days =
+            # max(sell_rules.min_days_held_before_value_exit, archetype minimum_hold_days)
+            # per name when archetype management is active; the flat config value otherwise.
+            _eff_value_min_days = (
+                np.maximum(_MIN_DAYS_HELD_BEFORE_VALUE_EXIT, _arch_min_hold_arr)
+                if _arch_min_hold_arr is not None
+                else _MIN_DAYS_HELD_BEFORE_VALUE_EXIT
             )
-        else:
-            trail_armed = held
-        # An ARMED trail fires with NO hold-day gate — live sell_engine checks the
-        # trailing stop before any min-days logic (the arm gate is the only delay).
-        trail_mask = _exit_held & trail_armed & (pct_from_peak <= _eff_stop)
-        # Live-parity hard exits (sentiment cannot override, no hold-day gate):
-        # (a) quality floor breach — day-d PIT quality < sell_low_quality_below
-        #     (NaN quality → no exit, matching live's None-skip);
-        # (b) yield trap flagged AND composite below sell_weak (sell_yield_trap-gated).
-        _qual_d = _pit_or_static(precomp, d)[3]  # day-d quality (PIT or static)
-        with np.errstate(invalid="ignore"):
-            quality_floor_mask = (
-                _exit_held & np.isfinite(_qual_d) & (_qual_d < _SELL_LOW_QUALITY_BELOW)
-            )
-            if _SELL_YIELD_TRAP:
-                yield_trap_mask = (
-                    _exit_held & _yield_traps_at_day(precomp, d) & (current_scores < sell_weak_below)
+
+            if _oc_enabled:
+                stall_days = np.where(stock_last_progress_day >= 0, d - stock_last_progress_day, 0)
+                oc_mask = (
+                    held
+                    & ~progress_mask
+                    & (stall_days >= _oc_stall_max_days)
+                    & (days_held >= _eff_minhold)
                 )
             else:
-                yield_trap_mask = np.zeros(len(held), dtype=bool)
-        # No day gate on take-profit: the live SellDecisionEngine fires TP whenever
-        # pct >= take_profit and the name is no longer fundamentally cheap
-        # (sell_rules.minimum_days_before_take_profit is config/UI-only, never
-        # consulted by the live sell path).
-        tp_mask = _exit_held & (pct_from_avg >= _eff_tp) & take_profit_ok
-        # Score-below-threshold soft-exit candidates. The live SellDecisionEngine
-        # raises a soft EXIT here; the DecisionAdjustmentEngine then runs its full
-        # tree (confirmed-breakdown / harvest / trim / review / watch / exit) before
-        # anything is sold. We replicate that tree faithfully so the exit floors
-        # (hard_exit_score_below, positive_momentum/strong_quality/thesis_intact
-        # review floors) are load-bearing — a weak score alone never forces an exit.
-        _weak_cand = (
-            _exit_held & (current_scores < sell_weak_below) & (days_held >= _eff_value_min_days)
-        )
-        if _weak_cand.any():
-            if _rank01 is None:
-                _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
-            _tis = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
-            weak_val_mask = _dae_soft_exit_full_exit(
-                _weak_cand,
-                snw=current_scores,
-                pnl=pct_from_avg,
-                mom=current_mom,
-                qual=_qual_d,
-                tis=_tis,
-                floors=_dae_floors,
-            )
-        else:
-            weak_val_mask = np.zeros(len(held), dtype=bool)
-        # Archetype thesis_exit_requires_confirmation: a flagged position must show the
-        # soft weak-value exit across _THESIS_CONFIRM_EVALS consecutive rebalance
-        # evaluations before it fires — a single weak reading never dumps a compounder.
-        # The streak advances once per rebalance cycle (scores are piecewise-constant
-        # between them) and resets to 0 whenever the weak signal clears at a checkpoint.
-        # Hard sells (stop-loss / trailing) are unaffected.
-        if _arch_confirm_arr is not None:
-            if d > 0 and d % rebalance_frequency_days == 0:
-                stock_weak_streak = np.where(weak_val_mask, stock_weak_streak + 1, 0)
-            _confirmed_exit = (~_arch_confirm_arr) | (stock_weak_streak >= _THESIS_CONFIRM_EVALS)
-            weak_val_mask = weak_val_mask & _confirmed_exit
-        sell_mask = (
-            stop_loss_mask
-            | trail_mask
-            | yield_trap_mask
-            | quality_floor_mask
-            | tp_mask
-            | weak_val_mask
-            | oc_mask
-        )
+                oc_mask = np.zeros(len(held), dtype=bool)
 
-        if sell_mask.any():
+            # Archetype allow_deeper_drawdown: widen the catastrophic hard stop for flagged
+            # archetypes so high-conviction names get room before a failure exit.
+            _eff_stoploss: np.ndarray | float
+            if _arch_deepdd_arr is not None:
+                _eff_stoploss = np.where(
+                    _arch_deepdd_arr, _STOP_LOSS_PCT * _DEEPER_DD_FACTOR, _STOP_LOSS_PCT
+                )
+            else:
+                _eff_stoploss = _STOP_LOSS_PCT
+            # Defensive-regime stop tightening — same knob the live SellDecisionEngine
+            # applies (regime.defensive.stop_loss_tighten), e.g. -0.30 → -0.25.
+            if _STOP_TIGHTEN > 0 and _detect_regime(precomp, d) == "defensive":
+                _eff_stoploss = _eff_stoploss + _STOP_TIGHTEN
+            stop_loss_mask = held & (pct_from_avg <= _eff_stoploss)
+            # Profit-armed trail: inert until the peak has cleared cost * (1 + arm_gain).
+            if _TRAIL_ARM_GAIN > 0:
+                trail_armed = (
+                    held
+                    & (stock_avg_cost > 0)
+                    & (stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN))
+                )
+            else:
+                trail_armed = held
+            # An ARMED trail fires with NO hold-day gate — live sell_engine checks the
+            # trailing stop before any min-days logic (the arm gate is the only delay).
+            trail_mask = trail_armed & (pct_from_peak <= _eff_stop)
+            # Live-parity hard exits (sentiment cannot override, no hold-day gate):
+            # (a) quality floor breach — day-d PIT quality < sell_low_quality_below
+            #     (NaN quality → no exit, matching live's None-skip);
+            # (b) yield trap flagged AND composite below sell_weak (sell_yield_trap-gated).
+            _qual_d = _pit_or_static(precomp, d)[3]  # day-d quality (PIT or static)
+            with np.errstate(invalid="ignore"):
+                quality_floor_mask = (
+                    held & np.isfinite(_qual_d) & (_qual_d < _SELL_LOW_QUALITY_BELOW)
+                )
+                if _SELL_YIELD_TRAP:
+                    yield_trap_mask = (
+                        held & _yield_traps_at_day(precomp, d) & (current_scores < sell_weak_below)
+                    )
+                else:
+                    yield_trap_mask = np.zeros(len(held), dtype=bool)
+            # No day gate on take-profit: the live SellDecisionEngine fires TP whenever
+            # pct >= take_profit and the name is no longer fundamentally cheap
+            # (sell_rules.minimum_days_before_take_profit is config/UI-only, never
+            # consulted by the live sell path).
+            tp_mask = held & (pct_from_avg >= _eff_tp) & take_profit_ok
+            # Score-below-threshold soft-exit candidates. The live SellDecisionEngine
+            # raises a soft EXIT here; the DecisionAdjustmentEngine then runs its full
+            # tree (confirmed-breakdown / harvest / trim / review / watch / exit) before
+            # anything is sold. We replicate that tree faithfully so the exit floors
+            # (hard_exit_score_below, positive_momentum/strong_quality/thesis_intact
+            # review floors) are load-bearing — a weak score alone never forces an exit.
+            _weak_cand = (
+                held & (current_scores < sell_weak_below) & (days_held >= _eff_value_min_days)
+            )
+            if _weak_cand.any():
+                if _rank01 is None:
+                    _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
+                _tis = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
+                weak_val_mask = _dae_soft_exit_full_exit(
+                    _weak_cand,
+                    snw=current_scores,
+                    pnl=pct_from_avg,
+                    mom=current_mom,
+                    qual=_qual_d,
+                    tis=_tis,
+                    floors=_dae_floors,
+                )
+            else:
+                weak_val_mask = np.zeros(len(held), dtype=bool)
+            # Confirmation requires consecutive weak rebalance evaluations. Exit
+            # checks between rebalances may use the streak but never advance it.
+            if _arch_confirm_arr is not None:
+                if _confirm_checkpoint:
+                    stock_weak_streak = np.where(weak_val_mask, stock_weak_streak + 1, 0)
+                _confirmed_exit = (~_arch_confirm_arr) | (stock_weak_streak >= _THESIS_CONFIRM_EVALS)
+                weak_val_mask = weak_val_mask & _confirmed_exit
+            sell_mask = (
+                stop_loss_mask
+                | trail_mask
+                | yield_trap_mask
+                | quality_floor_mask
+                | tp_mask
+                | weak_val_mask
+                | oc_mask
+            )
+        elif _confirm_checkpoint:
+            # A rebalance without an exit check had an all-false weak mask.
+            stock_weak_streak.fill(0)
+
+        if _exits_today and sell_mask.any():
             sell_prices = _mark_prices(prices, valid_price)
             sell_notional = float(np.sum(stock_shares[sell_mask] * sell_prices[sell_mask]))
             sell_indices = np.where(sell_mask)[0]
@@ -2528,14 +2522,18 @@ def run_simulation(
         # HOLD — so what tp_mask spared above must be HELD here, not trimmed down.
         # Sells harvest_fraction (default 40%) of the position and routes
         # proceeds to ETFs, matching the live HarvestManager behaviour.
-        harvest_mask = (
-            _exit_held
-            & ~sell_mask
-            & (pct_from_avg >= _eff_harvest)
-            & take_profit_ok
-            & (days_held >= _eff_minhold)
-        )
-        if harvest_mask.any():
+        if _exits_today:
+            _eff_harvest = (
+                _arch_harvest_arr if _arch_harvest_arr is not None else _HARVEST_PROFIT_THRESHOLD
+            )
+            harvest_mask = (
+                held
+                & ~sell_mask
+                & (pct_from_avg >= _eff_harvest)
+                & take_profit_ok
+                & (days_held >= _eff_minhold)
+            )
+        if _exits_today and harvest_mask.any():
             harv_prices = _mark_prices(prices, valid_price)
             harv_indices = np.where(harvest_mask)[0]
             harv_notional = 0.0
@@ -2602,12 +2600,13 @@ def run_simulation(
                 cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
 
         # ── Trim exits (partial position reduction) ──────────────────────────
-        if _trim_enabled:
+        if _exits_today and _trim_enabled:
             # Trim gain threshold is PER-ARCHETYPE when archetype management is on
             # (policy.trim_profit_threshold — mirrors live sell_engine), else the
             # global exit_decision.trim_min_gain_pct.
+            _eff_trim_gain = _arch_trim_gain_arr if _arch_trim_gain_arr is not None else _trim_min_gain
             trim_mask = (
-                _exit_held
+                held
                 & ~sell_mask
                 & ~harvest_mask
                 & (pct_from_avg >= _eff_trim_gain)
