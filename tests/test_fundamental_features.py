@@ -149,8 +149,12 @@ def test_restatement_dedup_keeps_latest_filing(stmt_dir):
     _write(stmt_dir, "income-statement", "RST", rows)
 
     tl = FundamentalsCache().timeline("RST")
-    # One row per fiscal quarter — the restated one, not both.
-    assert len(tl) == 8
+    # Both vintages survive, but each TTM includes the quarter only once.
+    assert len(tl) == 9
+    on = ff._timeline_row_asof(tl, pd.Timestamp(restated_fd))
+    after = ff._timeline_row_asof(tl, pd.Timestamp(restated_fd) + pd.Timedelta(days=1))
+    assert (on["ttm_ni"], on["ttm_eps"]) == (400, 4)
+    assert (after["ttm_ni"], after["ttm_eps"]) == (500, 5)
     assert pd.Timestamp(tl["_fd"].iloc[-1]).strftime("%Y-%m-%d") == restated_fd
 
 

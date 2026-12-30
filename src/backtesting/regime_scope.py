@@ -165,6 +165,8 @@ def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:
         pb_comp_daily=_opt(precomp.pb_comp_daily),
         quality_scores_daily=_opt(precomp.quality_scores_daily),
         income_scores_daily=_opt(precomp.income_scores_daily),
+        yield_trap_mask_daily=_opt(precomp.yield_trap_mask_daily),
+        market_caps_daily=_opt(precomp.market_caps_daily),
         value_penalty_daily=_opt(precomp.value_penalty_daily),
         rel_volume_daily=_opt(precomp.rel_volume_daily),
         dollar_vol_21d_daily=_opt(precomp.dollar_vol_21d_daily),

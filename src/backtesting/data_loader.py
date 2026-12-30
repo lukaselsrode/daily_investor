@@ -235,6 +235,17 @@ def load_and_precompute(
             "Run the strategy without --tune first to generate data."
         )
 
+    pit = _pit_enabled_for(mode, survivorship_free)
+    need_snapshot = not pit or bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False))
+    if pit and universe_selection == "top_current_scores" and max_symbols > 0:
+        raise ValueError("PIT cannot select a capped universe by today's scores; use liquid_all")
+    if not need_snapshot:
+        # The current roster and classification labels still lack historical vintages.
+        # Keep the static slots inert; no live scoring, latest ADV, or ratio backfill.
+        agg_df = agg_df.filter(items=["symbol", "sector", "industry", "instrument_type"]).copy()
+        agg_df["volume"] = 0.0
+        agg_df["value_metric"] = 0.0
+
     for col in [
         "value_metric",
         "volume",
@@ -255,7 +266,7 @@ def load_and_precompute(
     # Transition guard (peer-2): an agg_data CSV written before the dollar-volume
     # ETL carries no liquidity features — backfill once from the FMP cache so the
     # static scoring path uses the same quality inputs as live. Cache-only, seconds.
-    if "dollar_vol_63d" not in agg_df.columns:
+    if need_snapshot and "dollar_vol_63d" not in agg_df.columns:
         try:
             import datetime as _dt
 
@@ -274,7 +285,7 @@ def load_and_precompute(
     agg_df["value_metric"] = agg_df["value_metric"].fillna(0)
 
     agg_df, lookahead_bias = select_backtest_universe(
-        agg_df, mode, universe_selection, max_symbols, min_volume, random_seed
+        agg_df, mode, universe_selection, max_symbols, 0 if pit else min_volume, random_seed
     )
 
     symbols = agg_df["symbol"].tolist()
@@ -351,13 +362,15 @@ def load_and_precompute(
     closes = closes.iloc[-n_days:]
 
     stock_cols = [s for s in symbols if s in closes.columns and closes[s].notna().any()]
-    # ETFs back the index sleeve and are routed into from day 0, so a sparse ETF that is NaN at the
-    # window start (e.g. a recently-listed ETF in a survivorship-free load) would poison the portfolio
-    # mark-to-market into NaN. Require ETFs to have a valid price for most of the window AND at day 0.
+    # ETF allocation starts on day 0. Require a valid first print, but do not use
+    # future quote coverage to decide PIT membership. Later gaps are ffilled below.
     etf_cols = [
         e
         for e in etf_list
-        if e in closes.columns and pd.notna(closes[e].iloc[0]) and closes[e].notna().mean() > 0.8
+        if e in closes.columns
+        and np.isfinite(closes[e].iloc[0])
+        and closes[e].iloc[0] > 0
+        and (pit or closes[e].notna().mean() > 0.8)
     ]
 
     if not stock_cols:
@@ -426,7 +439,8 @@ def load_and_precompute(
 
         dollar_vol_21d_daily = trailing_dollar_volume_panel(dollar_volume_daily)
     # Per-day tradeability aligned to the final stock order (survivorship-free path only):
-    # True through each symbol's last NATIVE print — blocks buys past the delist date.
+    # True only on native prints. PIT gates both survivors and delistings on share
+    # ADV through d-1, on the same trailing window as the dollar-volume gate.
     tradeable_mask_daily = None
     if _sf_tradeable is not None:
         tradeable_mask_daily = (
@@ -434,6 +448,11 @@ def load_and_precompute(
             .fillna(False)
             .values.astype(bool)
         )
+        if pit and min_volume > 0:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                shares = np.where(tradeable_mask_daily, dollar_volume_daily / stock_prices, np.nan)
+            tradeable_mask_daily &= trailing_dollar_volume_panel(shares) >= min_volume
+            del shares
     # ffill ETF columns: the SF loader only ffills dead STOCKS, and the simulator's
     # ETF valuation line (sum of shares x price) has no per-day valid-mask — a single
     # missing ETF print would NaN the portfolio value and poison every chained metric
@@ -449,7 +468,8 @@ def load_and_precompute(
     # downstream array extraction reflects current scores.
     from strategy.scoring.composite import compute_metric
 
-    compute_metric(agg_df, SCORE_WEIGHTS, SCORING_PARAMS)
+    if need_snapshot:
+        compute_metric(agg_df, SCORE_WEIGHTS, SCORING_PARAMS)
 
     # Static value = the LIVE value_score (peer ranks + anchor blend + distress
     # penalties, on the same [-1, 1.5] scale as quality/income). The raw 0-5-scale
@@ -462,11 +482,8 @@ def load_and_precompute(
     pb_comp = value_scores
     quality_scores = _col_arr(agg_df, "quality_score")
     income_scores = _col_arr(agg_df, "income_score")
-    volume_arr = _col_arr(agg_df, "volume")
-    logger.info(
-        "static value path: pe_comp/pb_comp = live value_score (slot 9 inert; "
-        "PIT path keeps per-ratio tunability)"
-    )
+    # Dead names also have a static (whole-window) ADV in the legacy assembly.
+    volume_arr = _col_arr(agg_df, "volume") if need_snapshot else np.zeros(len(agg_df))
 
     sector_labels = (
         agg_df["sector"].fillna("Unknown").tolist()
@@ -698,7 +715,7 @@ def load_and_precompute(
     # arrays with CAUSAL per-day panels (survivorship-free honest path only). Live/current-
     # snapshot scoring is unchanged. Default on; hard-raise on failure unless the config
     # explicitly allows the (look-ahead) static fallback.
-    if _pit_enabled_for(mode, survivorship_free):
+    if pit:
         from backtesting.pit_precompute import build_pit_factor_panels
 
         try:
@@ -709,7 +726,7 @@ def load_and_precompute(
                 sectors=sector_labels,
                 industries=industry_labels,
                 position_52w_daily=pos_52w_daily,
-                volume=volume_arr,
+                volume=None,
                 rebalance_freq=int(BACKTEST_PARAMS.get("rebalance_frequency_days", 5)),
                 scoring_cfg=SCORING_PARAMS,
                 dollar_volume_daily=dollar_volume_daily,
@@ -719,11 +736,7 @@ def load_and_precompute(
                 lookahead_bias_level=lookahead_bias.replace(
                     "static current-snapshot fundamentals", "point-in-time fundamentals"
                 ),
-                pe_comp_daily=_panels["pe_comp_daily"],
-                pb_comp_daily=_panels["pb_comp_daily"],
-                value_penalty_daily=_panels["value_penalty_daily"],
-                quality_scores_daily=_panels["quality_scores_daily"],
-                income_scores_daily=_panels["income_scores_daily"],
+                **_panels,
             )
             print(
                 "PIT fundamentals: per-day value/quality/income panels built (no static-snapshot look-ahead)."

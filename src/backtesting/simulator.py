@@ -666,7 +666,7 @@ def _liquidity_gate(precomp: PrecomputedData, day: int, n: int) -> np.ndarray:
     precomp carries no dollar-volume panel (default yfinance loader).
 
     Where the trailing mean is undefined (the first rows of a full load, or a name with
-    too few prints) it falls back to static ADV x the latest prior close — the same
+    too few prints) PIT fails closed. Only static loads fall back to ADV x the latest prior close — the same
     ADV x price fallback the live ETL applies to a missing dollar_vol_21d. Without it the
     day-0 deployment of starting capital, the largest buy of a run, would go ungated.
     A name with neither figure fails closed, as live does.
@@ -677,9 +677,18 @@ def _liquidity_gate(precomp: PrecomputedData, day: int, n: int) -> np.ndarray:
         return np.ones(n, dtype=bool)
     dv = panel[day]
     missing = ~np.isfinite(dv)
-    if missing.any():
+    if missing.any() and precomp.pe_comp_daily is None:
         dv = np.where(missing, precomp.volume_arr * precomp.prices[max(day - 1, 0)], dv)
     return np.isfinite(dv) & (np.nan_to_num(dv, nan=0.0) >= min_dv)
+
+
+def _yield_traps_at_day(precomp: PrecomputedData, day: int) -> np.ndarray:
+    """Use the same income vintage for entry, archetype policy and hard exits."""
+    if precomp.yield_trap_mask_daily is not None:
+        return precomp.yield_trap_mask_daily[day]
+    if precomp.income_scores_daily is None and precomp.yield_trap_mask is not None:
+        return precomp.yield_trap_mask
+    return np.zeros(precomp.prices.shape[1], dtype=bool)
 
 
 def _pit_or_static(precomp: PrecomputedData, day: int):
@@ -902,7 +911,7 @@ def select_candidates(
 
     has_income = _inc_c > 0.0
     cond_mom_weak = mom_scores < min_cond_mom
-    income_at_risk = has_income & cond_mom_weak & ~precomp.yield_trap_mask
+    income_at_risk = has_income & cond_mom_weak & ~_yield_traps_at_day(precomp, day)
     income_trap_gate = ~income_at_risk | (allow_def & is_defensive)
     income_trap_excluded = int((score_mask & quality_gate & mom_gate & ~income_trap_gate).sum())
 
@@ -1158,9 +1167,7 @@ def _build_archetype_thresholds(
     if arch_cfg is None:
         return arrays
 
-    yt_mask = (
-        precomp.yield_trap_mask if precomp.yield_trap_mask is not None else np.zeros(n, dtype=bool)
-    )
+    yt_mask = _yield_traps_at_day(precomp, 0)
 
     # Archetype classification feeds per-archetype caps / exits / min_score_to_buy — the
     # TRADE path — so it must use the CAUSAL day-0 PIT quality/income when present, not the
@@ -1181,13 +1188,12 @@ def _build_archetype_thresholds(
     # backtest classifier sees ~6 signals instead of 4 (closes most of the
     # live/backtest label-disagreement gap).
     _ind_labels = precomp.industry_labels if precomp.industry_labels else ()
-    _mkt_caps = precomp.market_caps if precomp.market_caps is not None else None
+    pit = precomp.quality_scores_daily is not None
+    _mkt_caps = precomp.market_caps_daily[0] if precomp.market_caps_daily is not None else None
+    if not pit:
+        _mkt_caps = precomp.market_caps
     _sec_labels = precomp.sector_labels if precomp.sector_labels else ()
-    if (
-        params is not None
-        and getattr(precomp, "quality_scores_daily", None) is not None
-        and precomp.ret_3m_daily is not None
-    ):
+    if pit and params is not None and precomp.ret_3m_daily is not None:
         # PIT path: classify with CAUSAL day-0 price-derived momentum, matching the
         # day-0 PIT quality/income above. precomp.momentum_scores comes from the
         # CURRENT snapshot, so using it classified a historical window's archetypes
@@ -1198,7 +1204,7 @@ def _build_archetype_thresholds(
             else _momentum_score_at_day(precomp, params, 0)
         )
     else:
-        _mom_scores = precomp.momentum_scores if precomp.momentum_scores is not None else None
+        _mom_scores = None if pit else precomp.momentum_scores
 
     def classify(i):
         try:
@@ -2332,9 +2338,9 @@ def run_simulation(
             quality_floor_mask = (
                 _exit_held & np.isfinite(_qual_d) & (_qual_d < _SELL_LOW_QUALITY_BELOW)
             )
-            if _SELL_YIELD_TRAP and precomp.yield_trap_mask is not None:
+            if _SELL_YIELD_TRAP:
                 yield_trap_mask = (
-                    _exit_held & precomp.yield_trap_mask & (current_scores < sell_weak_below)
+                    _exit_held & _yield_traps_at_day(precomp, d) & (current_scores < sell_weak_below)
                 )
             else:
                 yield_trap_mask = np.zeros(len(held), dtype=bool)

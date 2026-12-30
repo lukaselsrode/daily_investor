@@ -128,7 +128,7 @@ def precompute_cluster_labels(
     """
     local = _window_labels.get()
     if local is not None and local[0] is precomp and len(rebalance_days):
-        # Each fit reads just this session's features and the static cross-section.
+        # Each fit reads just this session's eligible rows and daily features.
         # Different cadences/windows may thus safely share the same absolute date.
         _, start, rows = local
         keys = [(start + day, n_clusters) for day in rebalance_days]
@@ -173,7 +173,7 @@ def _compute_cluster_labels(
     Returns (n_rebalances, n_stocks) int32 array. Entries are -1 when unassigned.
 
     Feature columns used (any that are available):
-      quality_scores, income_scores, rs_3m_daily[d], rs_6m_daily[d],
+      quality_scores_daily[d], income_scores_daily[d], rs_3m_daily[d], rs_6m_daily[d],
       vol_3m_daily[d], ret_3m_daily[d], ret_6m_daily[d]
     """
     if not _check_sklearn():
@@ -188,32 +188,44 @@ def _compute_cluster_labels(
     n_stocks = precomp.prices.shape[1]
     result = np.full((len(rebalance_days), n_stocks), -1, dtype=np.int32)
 
-    qs = precomp.quality_scores  # (n_stocks,)
-    is_ = precomp.income_scores  # (n_stocks,)
+    # Static scores describe today's snapshot, not a fallback for missing PIT history.
+    features = (
+        "quality_scores_daily",
+        "income_scores_daily",
+        "rs_3m_daily",
+        "rs_6m_daily",
+        "vol_3m_daily",
+        "ret_3m_daily",
+        "ret_6m_daily",
+    )
+    panels = [
+        arr
+        for name in features
+        if (arr := getattr(precomp, name, None)) is not None and arr.shape == precomp.prices.shape
+    ]
+    tradeable = getattr(precomp, "tradeable_mask_daily", None)
+    excluded = getattr(precomp, "excluded_mask", None)
 
     for ri, day in enumerate(rebalance_days):
         try:
-            feat_cols = [qs, is_]
-            feat_names = ["quality", "income"]
-
-            def _day_arr(arr, _day=day):
-                if arr is not None and arr.ndim == 2 and _day < arr.shape[0]:
-                    return arr[_day]
-                return None
-
-            for arr, name in [
-                (precomp.rs_3m_daily, "rs_3m"),
-                (precomp.rs_6m_daily, "rs_6m"),
-                (precomp.vol_3m_daily, "vol_3m"),
-                (precomp.ret_3m_daily, "ret_3m"),
-                (precomp.ret_6m_daily, "ret_6m"),
-            ]:
-                col = _day_arr(arr)
-                if col is not None:
-                    feat_cols.append(col)
-                    feat_names.append(name)
-
-            X = np.column_stack(feat_cols).astype(np.float64)
+            if not panels or not 0 <= day < precomp.prices.shape[0]:
+                continue
+            px = precomp.prices[day]
+            eligible = np.isfinite(px) & (px > 0)
+            if tradeable is not None:
+                eligible &= tradeable[day]
+            if excluded is not None:
+                eligible &= ~excluded
+            # Subset BEFORE imputation, scaling and fitting. Keep the original
+            # indices so pre-IPO/delisted columns stay unassigned in cached rows.
+            idx = np.flatnonzero(eligible)
+            if idx.size < max(n_clusters, 5):
+                continue
+            X = np.column_stack([arr[day, idx] for arr in panels]).astype(np.float64)
+            observed = np.isfinite(X).any(axis=1)
+            idx, X = idx[observed], X[observed]
+            if idx.size < max(n_clusters, 5):
+                continue
 
             # Replace NaN / inf with column medians
             for j in range(X.shape[1]):
@@ -224,23 +236,19 @@ def _compute_cluster_labels(
                 elif mask.any():
                     X[mask, j] = float(np.nanmedian(col_j[~mask]))
 
-            # Need at least n_clusters valid rows
-            valid_rows = np.all(np.isfinite(X), axis=1)
-            if valid_rows.sum() < max(n_clusters, 5):
+            if not np.ptp(X, axis=0).any():
                 continue
 
             scaler = StandardScaler()
             Xs = scaler.fit_transform(X)
 
-            n_comp = min(2, X.shape[1], int(valid_rows.sum()) - 1)
+            n_comp = min(2, X.shape[1])
             pca = PCA(n_components=n_comp, random_state=42)
             Xp = pca.fit_transform(Xs)
 
-            km = KMeans(
-                n_clusters=min(n_clusters, int(valid_rows.sum())), n_init=3, random_state=42
-            )
+            km = KMeans(n_clusters=n_clusters, n_init=3, random_state=42)
             km.fit(Xp)
-            result[ri] = km.labels_
+            result[ri, idx] = km.labels_
         except Exception as exc:
             logger.debug("Cluster fit failed at day %d: %s", day, exc)
 

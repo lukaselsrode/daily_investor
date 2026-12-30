@@ -167,7 +167,8 @@ def _score_rebalance(frame, *, scoring_cfg):
     pe_c, pb_c, pen = _value_components(fr, scoring_cfg)
     apply_quality(fr, scoring_cfg)
     apply_income(fr, scoring_cfg)
-    return idx, pe_c, pb_c, pen, fr["quality_score"].to_numpy(), fr["income_score"].to_numpy()
+    traps = fr["yield_trap_flag"].to_numpy() if "yield_trap_flag" in fr else False
+    return idx, pe_c, pb_c, pen, fr["quality_score"].to_numpy(), fr["income_score"].to_numpy(), traps
 
 
 def build_pit_factor_panels(
@@ -184,7 +185,8 @@ def build_pit_factor_panels(
     tradeable_mask_daily: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
-    income_scores_daily}, each float64 (n_days, n_symbols). Raises RuntimeError if NO
+    income_scores_daily, market_caps_daily, yield_trap_mask_daily}, each (n_days, n_symbols),
+    float64 except for the boolean trap mask. Raises RuntimeError if NO
     symbol has usable PIT data (so the loader can hard-raise rather than silently degrade)."""
     build = partial(
         _build_panels,
@@ -194,7 +196,6 @@ def build_pit_factor_panels(
         sectors,
         industries,
         position_52w_daily,
-        volume,
         rebalance_freq,
         scoring_cfg,
         tradeable_mask_daily,
@@ -223,7 +224,6 @@ def _build_panels(
     sectors,
     industries,
     position_52w_daily,
-    volume,
     rebalance_freq,
     scoring_cfg,
     tradeable_mask_daily,
@@ -266,7 +266,6 @@ def _build_panels(
     for indices, (tl, records) in zip(columns.values(), histories, strict=True):
         j = indices[0]
         if tl is not None:
-            n_with_fund += len(indices)
             fd = tl["_fd"]
             # index of the LATEST filing strictly before each rebalance date (side="left")
             pos = np.searchsorted(fd, rebal_ts, side="left") - 1
@@ -275,7 +274,14 @@ def _build_panels(
             # The live staleness guard applies to the RATIO inputs too: live treats a
             # stale latest filing as uncovered, so PE/PB from arbitrarily old EPS/book
             # (dead or filing-dark names) must go missing here as well, not persist.
-            fresh = valid & ((rebal_ts - fd[safe_pos]) <= max_age)
+            # A cash-flow/balance update or an old-period amendment is an event,
+            # not a fresh income period. Nor can future filings unlock early rows.
+            income_fd = tl.get("_income_fd", fd)
+            fresh = valid & ((rebal_ts - income_fd[safe_pos]) <= max_age)
+            if "_covered" in tl:
+                fresh &= tl["_covered"][safe_pos]
+            if fresh.any():
+                n_with_fund += len(indices)
             for col, panel in (
                 ("ttm_eps", ttm_eps_panel),
                 ("shares", shares_panel),
@@ -322,7 +328,7 @@ def _build_panels(
 
     if n_with_fund == 0:
         raise RuntimeError(
-            "PIT precompute: no symbol had >=4 quarters of cached statements — cannot build "
+            "PIT precompute: no symbol had a fresh public year of statements at rebalance — cannot build "
             "point-in-time factor panels (check data/fmp_cache_adj/statements coverage)."
         )
 
@@ -344,7 +350,6 @@ def _build_panels(
 
     sectors = list(sectors)
     industries = list(industries)
-    vol_col = np.asarray(volume, dtype=np.float64) if volume is not None else np.zeros(n_sym)
 
     # ── Cross-sectional scoring per rebalance date (production peer scorers) ───
     pe_comp_r = np.zeros((n_rebal, n_sym))
@@ -352,6 +357,8 @@ def _build_panels(
     val_pen_r = np.zeros((n_rebal, n_sym))
     qual_r = np.zeros((n_rebal, n_sym))
     inc_r = np.zeros((n_rebal, n_sym))
+    traps_r = np.zeros((n_rebal, n_sym), dtype=bool)
+    caps_r = np.full((n_rebal, n_sym), np.nan)
 
     def _frame(ri, d):
         px = prices[d, :]
@@ -378,7 +385,6 @@ def _build_panels(
                 "pe_ratio": pe_rebal[ri, idx],
                 "pb_ratio": pb_rebal[ri, idx],
                 "dividend_yield": dy_rebal[ri, idx],
-                "volume": vol_col[idx],
                 "position_52w": pos52,
                 "div_growth_1y": div_growth_panel[ri, idx],
                 "div_streak_quarters": div_streak_panel[ri, idx],
@@ -398,23 +404,25 @@ def _build_panels(
     for ri, result in enumerate(scores):
         if result is None:
             continue
-        idx, pe_c, pb_c, pen, quality, income = result
+        idx, pe_c, pb_c, pen, quality, income, traps = result
         pe_comp_r[ri, idx] = np.nan_to_num(pe_c, nan=0.0)
         pb_comp_r[ri, idx] = np.nan_to_num(pb_c, nan=0.0)
         val_pen_r[ri, idx] = pen
         qual_r[ri, idx] = np.nan_to_num(quality, nan=0.0)
         inc_r[ri, idx] = np.nan_to_num(income, nan=0.0)
+        traps_r[ri, idx] = traps
+        caps_r[ri, idx] = np.where(shares_panel[ri, idx] > 0, mcap[ri, idx], np.nan)
 
     # ── Forward-fill rebalance scores to every day ────────────────────────────
     def _ffill_daily(rebal_vals: np.ndarray) -> np.ndarray:
-        out = np.zeros((n_days, n_sym))
+        out = np.empty((n_days, n_sym), dtype=rebal_vals.dtype)
         for ri, d in enumerate(rebal):
             end = rebal[ri + 1] if ri + 1 < len(rebal) else n_days
             out[d:end, :] = rebal_vals[ri, :]
         return out
 
     logger.info(
-        "PIT precompute: %d/%d symbols with >=4q statements; %d rebalance dates scored",
+        "PIT precompute: %d/%d symbols with fresh statements; %d rebalance dates scored",
         n_with_fund,
         n_sym,
         n_rebal,
@@ -425,4 +433,6 @@ def _build_panels(
         "value_penalty_daily": _ffill_daily(val_pen_r),
         "quality_scores_daily": _ffill_daily(qual_r),
         "income_scores_daily": _ffill_daily(inc_r),
+        "yield_trap_mask_daily": _ffill_daily(traps_r),
+        "market_caps_daily": _ffill_daily(caps_r),
     }

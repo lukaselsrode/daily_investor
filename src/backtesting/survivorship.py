@@ -13,7 +13,7 @@ Design choices (v1, documented):
   adjusted price on D; dead names' series naturally end at delisting.
 - Delisting handling = trailing forward-fill to the final price. A held position marks at its last
   traded value (bankruptcy → ~0 captured; acquisition → deal price). A per-day `tradeable` mask
-  (True until the last NATIVE price print) is returned alongside, so the simulator can refuse to
+  (True only on a NATIVE price print) is returned alongside, so the simulator can refuse to
   BUY a name after its delist date even though its ffilled price stays finite.
 - Dead-name fundamentals = cross-sectional MEDIAN of the alive universe (computed at assemble
   time) for quality/income/pe/pb. We don't have point-in-time fundamentals for delisted names;
@@ -93,8 +93,7 @@ def assemble(
                      universe's cross-sectional median (honest neutral; see module docstring).
     dollar_volume:   date×symbol causal Close×Volume (symbol-keyed; the caller aligns columns),
                      for cap-proxy position sizing without the static-market_caps look-ahead.
-    tradeable:       date×symbol bool, True through each symbol's LAST NATIVE price print (i.e.
-                     before the trailing ffill); the simulator must not buy past it.
+    tradeable:       date×symbol bool, True on native positive prints only, before ffill.
     """
     # Calendar from the benchmark series (last n_days of trading days FMP has).
     bench = _load_series(benchmark_symbol)
@@ -162,17 +161,15 @@ def assemble(
             ):  # delisted before the window starts → never tradeable here
                 continue
             s = _load_series(sym)
-            if s is None or len(s) < 30:
+            if s is None or s.empty:
                 continue
             close_cols[sym] = s["close"].astype(float)
             vol_cols[sym] = s["volume"].astype(float) if "volume" in s.columns else s["close"] * 0.0
             dead_added.append(sym)
 
     closes = pd.DataFrame(close_cols).reindex(cal)
-    # Tradeability: True through each symbol's last NATIVE print (captured BEFORE the trailing
-    # ffill below). Post-delist ffilled prices are finite, so the simulator needs this mask to
-    # refuse buys past the delist date. Reverse-cummax marks every day <= the last native print.
-    tradeable = closes.notna().iloc[::-1].cummax().iloc[::-1]
+    # A later quote must not retroactively make a gap (or pre-IPO day) tradeable.
+    tradeable = np.isfinite(closes) & (closes > 0)
     # Trailing forward-fill ONLY for dead names (mark held positions at final price post-delisting).
     if dead_added:
         closes[dead_added] = closes[dead_added].ffill()

@@ -209,8 +209,11 @@ def test_yield_trap_weak_value_hard_exit():
     qd = np.full((n_days, 2), 0.5)
     qd[drop_day:] = 0.0
     assert 0.0 > float(SELL_RULES["sell_low_quality_below"])  # quality floor stays silent
+    traps = np.zeros_like(qd, dtype=bool)
+    traps[drop_day:, 0] = True
     pre = _mk_precomp(
-        n_days=n_days, n_stocks=2, quality_daily=qd, yield_trap=np.array([True, False])
+        n_days=n_days, n_stocks=2, quality_daily=qd, yield_trap=np.array([False, True]),
+        yield_trap_mask_daily=traps,  # Opposite of today's flags; only S0 was a trap then.
     )
     r = _run(pre, _params(sell_weak=0.2), 2000.0)
 

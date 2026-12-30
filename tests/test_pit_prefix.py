@@ -1,0 +1,231 @@
+"""Extending the cache must not rewrite an earlier historical decision."""
+
+from unittest.mock import Mock
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from backtesting import cluster_tracker as ct
+from backtesting import data_loader, simulator, survivorship
+from backtesting.pit_precompute import build_pit_factor_panels
+from backtesting.regime_scope import slice_precomp
+from data import fmp_client
+from data import fundamental_features as ff
+from data.pit_fundamentals import fundamentals_asof
+from tests.test_pit_wiring import _loose_cs, _mk_precomp
+from util import SCORING_PARAMS
+
+
+@pytest.fixture
+def filings(monkeypatch):
+    rows = []
+    for i, end in enumerate(pd.date_range("2022-03-31", periods=8, freq="QE")):
+        rows.append(dict(
+            date=str(end.date()), fiscalYear=end.year, period=f"Q{end.quarter}",
+            filingDate=str((end + pd.Timedelta(days=30)).date()),
+            netIncome=10, epsDiluted=1, revenue=100, grossProfit=50,
+            weightedAverageShsOutDil=100 + i, totalAssets=500,
+            totalStockholdersEquity=200 + i, totalDebt=20,
+            operatingCashFlow=30, freeCashFlow=20, commonDividendsPaid=-5,
+        ))
+    cache = {k: rows.copy() for k in (
+        "income-statement", "balance-sheet-statement", "cash-flow-statement"
+    )}
+
+    def read(symbol, kind, *, allow_fetch):
+        assert not allow_fetch
+        if kind in cache:
+            return pd.DataFrame(cache[kind][::-1])
+        return None
+
+    monkeypatch.setattr(ff, "statement", read)
+    monkeypatch.setattr(fmp_client, "statement", read)
+    return cache
+
+
+def _panels(dates):
+    return build_pit_factor_panels(
+        ["A"], pd.DatetimeIndex(dates), np.full((len(dates), 1), 40.0),
+        ["Tech"], ["Software"], None, None, 1, SCORING_PARAMS,
+    )
+
+
+def test_revisions_are_events_not_new_quarters(filings):
+    dates = ["2024-02-01", "2024-02-05", "2024-02-06", "2024-02-07", "2024-02-08"]
+    before = _panels(dates[:2])
+    original = ff.FundamentalsCache().timeline("A")
+    inc, bal, cf = filings.values()
+    # An old amendment outside the TTM cannot displace a current quarter or balance.
+    inc.append(dict(inc[0], filingDate=dates[1], epsDiluted=100, grossProfit=0))
+    bal.append(dict(bal[0], filingDate=dates[1], totalStockholdersEquity=1))
+    # An amendment inside the TTM replaces just that quarter, not the latest shares.
+    inc.append(dict(inc[5], filingDate=dates[2], epsDiluted=-10, weightedAverageShsOutDil=1))
+    # These arrive independently of any income filing.
+    cf.append(dict(cf[6], filingDate=dates[3], freeCashFlow=0))
+    bal.append(dict(bal[7], filingDate=dates[3], totalStockholdersEquity=400))
+    after = _panels(dates)
+    for name, panel in before.items():
+        np.testing.assert_array_equal(after[name][:2], panel, err_msg=name)
+    assert after["value_penalty_daily"][2, 0] == 0 < after["value_penalty_daily"][3, 0]
+    timeline = ff.FundamentalsCache().timeline("A")
+    pd.testing.assert_frame_equal(timeline.iloc[:len(original)], original)
+    rows = [ff._timeline_row_asof(timeline, pd.Timestamp(d)) for d in dates]
+    assert [r["ttm_eps"] for r in rows] == [4, 4, 4, -7, -7]
+    assert rows[2]["gm_trend_yoy"] == pytest.approx(0.125)
+    assert [r["book"] for r in rows] == [207, 207, 207, 207, 400]
+    assert [r["ttm_fcf"] for r in rows] == [80, 80, 80, 80, 60]
+    for d, row in zip(dates, rows, strict=True):
+        scalar = fundamentals_asof("A", d, 40)
+        assert scalar["ttm_eps"] == row["ttm_eps"]
+        assert scalar["market_cap"] == 40 * row["shares"] == 40 * 107
+        assert scalar["pb"] == pytest.approx(40 * 107 / row["book"])
+
+
+def test_cadence_is_inferred_only_from_public_periods(filings):
+    for kind, rows in filings.items():
+        filings[kind] = [rows[1], rows[3]]
+    cutoff = "2023-04-30"
+    old = ff.FundamentalsCache().timeline("A")
+    before = _panels([cutoff])
+    for rows in filings.values():
+        for i, end in enumerate(pd.date_range("2023-03-31", periods=4, freq="QE")):
+            rows.append(dict(rows[0], date=str(end.date()), fiscalYear=2023, period=f"Q{i+1}",
+                             filingDate=str((end + pd.Timedelta(days=30)).date())))
+    new = ff.FundamentalsCache().timeline("A")
+    pd.testing.assert_frame_equal(old, new.iloc[:2])
+    assert fundamentals_asof("A", cutoff, 40)["ttm_eps"] == 2
+    assert ff._timeline_row_asof(new, pd.Timestamp("2023-05-01")) is None
+    assert new.iloc[-1]["ttm_eps"] == 4
+    for name, panel in _panels([cutoff, "2024-02-01"]).items():
+        np.testing.assert_array_equal(panel[:1], before[name])
+
+
+def test_future_year_of_history_cannot_unlock_early_balance(filings):
+    cutoff = "2022-12-01"
+    assert ff._timeline_row_asof(ff.FundamentalsCache().timeline("A"), pd.Timestamp(cutoff)) is None
+    with pytest.raises(RuntimeError, match="no symbol"):
+        _panels([cutoff])
+
+
+def test_late_correction_does_not_revive_stale_periods(filings):
+    for rows in filings.values():
+        rows.append(dict(rows[1], filingDate="2025-04-01"))
+    assert fundamentals_asof("A", "2025-04-02", 40) is None
+    with pytest.raises(RuntimeError, match="no symbol"):
+        _panels(["2025-04-02"])
+
+
+def test_cluster_fits_only_eligible_daily_rows_and_preserves_indices(monkeypatch):
+    sklearn = pytest.importorskip("sklearn.preprocessing")
+    fit = sklearn.StandardScaler.fit_transform
+    seen = []
+
+    def capture(self, x):
+        seen.append(x.copy())
+        return fit(self, x)
+
+    monkeypatch.setattr(sklearn.StandardScaler, "fit_transform", capture)
+    pc = _mk_precomp(4, 10, with_pit=True)
+    pc.quality_scores_daily[1] = np.arange(10)
+    pc.income_scores_daily[1] = np.arange(10) ** 2
+    pc.prices[1, [1, 7, 9]] = [np.nan, 0, np.inf]
+    mask = np.ones_like(pc.prices, bool)
+    mask[1, 4] = False
+    mask[2] = False
+    pc = pc._replace(tradeable_mask_daily=mask, excluded_mask=np.arange(10) == 5)
+    idx = np.array([0, 2, 3, 6, 8])
+    labels = ct.precompute_cluster_labels(pc, [1, 2], 2)
+    assert labels is ct.precompute_cluster_labels(pc, [1, 2], 2)
+    assert labels.dtype == np.int32 and labels.shape == (2, 10)
+    np.testing.assert_array_equal(np.flatnonzero(labels[0] >= 0), idx)
+    assert (labels[1] == -1).all() and len(seen) == 1
+    np.testing.assert_array_equal(seen[0], np.column_stack([idx, idx**2]))
+    changed = slice_precomp(pc, slice(1, 2))._replace(
+        quality_scores=np.arange(10)[::-1], income_scores=np.arange(10) * 10,
+    )
+    rows = {}
+    with ct.cluster_window(changed, 1, rows):
+        np.testing.assert_array_equal(ct.precompute_cluster_labels(changed, [0], 2), labels[:1])
+    with ct.cluster_window(pc, 0, rows):
+        np.testing.assert_array_equal(ct.precompute_cluster_labels(pc, [1], 2), labels[:1])
+    assert len(seen) == 2
+    np.testing.assert_array_equal(seen[0], seen[1])
+
+
+def test_cluster_without_pit_uses_prices_only():
+    pytest.importorskip("sklearn")
+    pc = _mk_precomp(2, 10)._replace(quality_scores=np.arange(10), income_scores=np.arange(10))
+    assert (ct.precompute_cluster_labels(pc, [0], 2) == -1).all()
+    pc = pc._replace(rs_3m_daily=np.arange(20).reshape(2, 10))
+    assert len(np.unique(ct.precompute_cluster_labels(pc, [0], 2))) == 2
+
+
+def test_native_membership_does_not_look_for_next_quote(monkeypatch):
+    frame = pd.DataFrame({"close": 20.0, "volume": 1e6}, index=["2024-01-01", "2024-01-02", "2024-01-03"])
+    monkeypatch.setattr(survivorship, "_load_series", lambda s: frame if s == "SPY" else frame.iloc[::2])
+    _, _, _, mask = survivorship.assemble(pd.DataFrame(), ["A"], [], "SPY", 3, add_dead=False)
+    assert mask["A"].tolist() == [True, False, True]
+
+
+def test_loader_uses_historical_liquidity_not_snapshot(monkeypatch, tmp_path, filings):
+    (tmp_path / "prices").mkdir()
+    monkeypatch.setenv("FMP_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(fmp_client, "eod_prices", lambda *a, **kw: None)
+    monkeypatch.setattr(data_loader, "ETFS", ["ETF"])
+    monkeypatch.setattr(survivorship, "dead_universe", pd.DataFrame)
+    dates = pd.bdate_range("2024-02-01", periods=24).strftime("%Y-%m-%d")
+    frame = pd.DataFrame({"close": 40.0, "volume": 1e6}, index=dates)
+    thin = frame.copy()
+    thin.iloc[:16, 1] = 100
+    series = {"B": thin, "ETF": frame.iloc[:16]}
+    monkeypatch.setattr(survivorship, "_load_series", lambda s: series.get(s, frame))
+    agg = pd.DataFrame({"symbol": ["A", "B"], "volume": [1, 1e7], "market_cap": 1e12,
+                        "value_metric": 1.0, "dollar_vol_63d": 1e8, "dividend_yield": 0.5})
+    monkeypatch.setattr(data_loader, "read_data_as_pd", lambda _: agg.copy())
+    filings["dividends"] = [{"date": dates[15], "adjDividend": 8.0}]
+    first = data_loader.load_and_precompute(len(dates), survivorship_free=True, min_volume=500_000)
+    agg["volume"] = [1e7, 1]
+    agg["market_cap"] = 1
+    agg["dividend_yield"] = 0
+    agg["value_metric"] = -2
+    series["ETF"] = frame
+    second = data_loader.load_and_precompute(len(dates), survivorship_free=True, min_volume=500_000)
+    assert first.symbols == second.symbols == ["A", "B"]
+    assert first.etf_symbols == second.etf_symbols == ["ETF"]
+    np.testing.assert_array_equal(first.tradeable_mask_daily, second.tradeable_mask_daily)
+    assert not first.tradeable_mask_daily[:12].any()
+    assert first.tradeable_mask_daily[12:].all(axis=0).tolist() == [True, False]
+    for key in ("yield_trap_mask", "market_caps", "volume_arr", "quality_scores_daily", "income_scores_daily",
+                "yield_trap_mask_daily", "market_caps_daily", "baseline_scores"):
+        np.testing.assert_equal(getattr(first, key), getattr(second, key))
+    assert not first.yield_trap_mask_daily[15, 0] and first.yield_trap_mask_daily[20, 0]
+    assert first.market_caps_daily[15, 0] == 40 * 107
+    assert np.isnan(first.market_caps_daily[15, 1])
+
+
+def test_pit_consumers_ignore_poisoned_static_inputs(monkeypatch):
+    from portfolio import position_archetypes as archetypes
+
+    pc = _mk_precomp(4, 2, with_pit=True)._replace(
+        yield_trap_mask=np.ones(2, bool), market_caps=np.full(2, 1e12), momentum_scores=np.ones(2),
+        dollar_vol_21d_daily=np.full((4, 2), np.nan),
+    )
+    cs = dict(_loose_cs(0), min_conditional_momentum_score=0.5)
+    monkeypatch.setitem(simulator.RISK_LIMITS, "min_dollar_volume", 0)
+    mask, _ = simulator.select_candidates(0, np.ones(2), pc, np.zeros(16), cs, mom_scores=np.zeros(2))
+    assert not mask.any()  # No daily trap flag => no exemption from the income gate.
+    monkeypatch.setitem(simulator.RISK_LIMITS, "min_dollar_volume", 1)
+    assert not simulator._liquidity_gate(pc, 0, 2).any()
+    classify = Mock(wraps=archetypes.classify_archetype_full_from_scores)
+    monkeypatch.setattr(archetypes, "classify_archetype_full_from_scores", classify)
+    simulator._build_archetype_thresholds(pc, 1, -1, 0, arch_cfg_override={"enabled": True})
+    call = classify.call_args.kwargs
+    assert not call["yield_trap"] and call["market_cap"] is None and call["momentum_score"] == 0
+    traps = np.zeros_like(pc.prices, bool)
+    traps[2, 0] = True
+    caps = np.arange(8).reshape(pc.prices.shape) * 1e8
+    window = slice_precomp(pc._replace(yield_trap_mask_daily=traps, market_caps_daily=caps), slice(2, 4))
+    simulator._build_archetype_thresholds(window, 1, -1, 0, arch_cfg_override={"enabled": True})
+    call = classify.call_args_list[-2].kwargs
+    assert call["yield_trap"] and call["market_cap"] == caps[2, 0]

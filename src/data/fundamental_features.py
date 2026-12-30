@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+from itertools import pairwise
+from statistics import median
 
 import numpy as np
 import pandas as pd
@@ -60,8 +62,8 @@ _DIV_COVERAGE_CLIP = 5.0
 COVERAGE_WARN_THRESHOLD = 0.60
 
 
-def _dedup_statement(symbol: str, kind: str) -> pd.DataFrame | None:
-    """Statement rows with parseable filingDate, restatement-deduped, ascending by filing."""
+def _statement_events(symbol: str, kind: str) -> pd.DataFrame | None:
+    """Keep every vintage. Even an amended filing was once the public version."""
     try:
         df = statement(symbol, kind, allow_fetch=False)
     except Exception:
@@ -69,17 +71,12 @@ def _dedup_statement(symbol: str, kind: str) -> pd.DataFrame | None:
     if df is None or "filingDate" not in df:
         return None
     df = df.copy()
-    df["_fd"] = pd.to_datetime(df["filingDate"], errors="coerce")
+    df["_fd"] = pd.to_datetime(df["filingDate"], errors="coerce", format="mixed")
     df = df[df["_fd"].notna()]
     if df.empty:
         return None
-    if "fiscalYear" in df.columns and "period" in df.columns:
-        df = df.sort_values("_fd").drop_duplicates(subset=["fiscalYear", "period"], keep="last")
-    return df.sort_values("_fd").reset_index(drop=True)
-
-
-def _num(df: pd.DataFrame, col: str) -> pd.Series:
-    return pd.to_numeric(df.get(col), errors="coerce")
+    df["_end"] = pd.to_datetime(df.get("date"), errors="coerce", format="mixed")
+    return df.sort_values("_fd", kind="stable").reset_index(drop=True)
 
 
 # FMP files half-year reporters (most foreign private issuers: GFI, NDVLY, ...)
@@ -91,25 +88,83 @@ def _num(df: pd.DataFrame, col: str) -> pd.Series:
 _SEMIANNUAL_SPACING_DAYS = (150.0, 270.0)
 
 
-def _periods_per_year(df: pd.DataFrame) -> int:
-    """Statement rows that make up one year for this filer: 4 (quarterly) or 2."""
-    if "date" not in df.columns:
+def _cadence(ends: set[int]) -> int:
+    ordered = sorted(ends)
+    if len(ordered) < 2:
         return 4
-    ends = pd.to_datetime(df["date"], errors="coerce").dropna().drop_duplicates().sort_values()
-    if len(ends) < 2:
-        return 4
-    spacing = float(ends.diff().dt.days.median())
+    spacing = median(b - a for a, b in pairwise(ordered))
     lo, hi = _SEMIANNUAL_SPACING_DAYS
     return 2 if lo < spacing <= hi else 4
 
 
-def _ttm(series: pd.Series, periods: int = 4) -> pd.Series:
-    """Trailing-twelve-month sum: `periods` rows = one year for this filer.
+def _periods_per_year(df: pd.DataFrame) -> int:
+    """Cadence of a single as-of cross-section of distinct fiscal periods."""
+    if "date" not in df:
+        return 4
+    return _cadence({d.toordinal() for d in pd.to_datetime(df["date"], errors="coerce").dropna()})
 
-    Summing 4 rows of a half-year filer gave TWO years of flows labelled TTM
-    (doubling roe_ttm, fcf_to_assets, ttm_eps → halving reconstructed P/E).
+
+def _fiscal_runs(df: pd.DataFrame):
+    """Yield append-only runs of fiscal rows and the filing events they cover.
+
+    Normally the entire history is one vectorized rolling pass. A correction or
+    late period starts a new pass with the corrected fiscal history, but only its
+    NEW outputs are published. Never rebuild a DataFrame per simulation date.
     """
-    return series.rolling(periods).sum()
+    latest: dict[tuple[str, str], int] = {}
+    start = 0
+    last_key = None
+    keys = df.reindex(columns=["fiscalYear", "period", "_end", "_fd"])
+    for i, (fy, period, end, filed) in enumerate(keys.itertuples(index=False, name=None)):
+        if pd.notna(fy) and pd.notna(period):
+            key = (str(fy).removesuffix(".0"), str(period))
+        else:
+            # Without a fiscal identifier, only a matching period end provides
+            # evidence of a revision. Last resort: use the filing date itself.
+            date = end if pd.notna(end) else filed
+            key = (str(date.year), f"Q{date.quarter}-{date.date()}")
+        if last_key is not None and key <= last_key:
+            yield df.iloc[[latest[k] for k in sorted(latest)]], start, i
+            start = i
+        latest[key] = i
+        last_key = max(key, last_key) if last_key is not None else key
+    yield df.iloc[[latest[k] for k in sorted(latest)]], start, len(df)
+
+
+def _history(df: pd.DataFrame, columns: list[str], *, income=False, balance=False) -> pd.DataFrame:
+    """At each filing, retain the latest *fiscal* period and both possible TTM windows."""
+    parts = []
+    numeric = df.reindex(columns=columns).apply(pd.to_numeric, errors="coerce")
+    for rows, start, stop in _fiscal_runs(df):
+        values = numeric.loc[rows.index]
+        out = values.copy()
+        if not balance:
+            for ppy in (2, 4):
+                sums = values.rolling(ppy).sum()
+                if income:
+                    gm = sums["grossProfit"] / sums["revenue"].where(sums["revenue"] > 0)
+                    sums["gm_trend_yoy"] = gm - gm.shift(ppy)
+                    shares = values["weightedAverageShsOutDil"]
+                    prev = shares.shift(ppy)
+                    sums["share_count_shrink_yoy"] = -(shares - prev) / prev.where(prev > 0)
+                out = pd.concat([out, sums.add_suffix(f"_{ppy}")], axis=1)
+        if income:
+            ends = set()
+            cadence = []
+            for end in rows["_end"]:
+                if pd.notna(end):
+                    ends.add(end.toordinal())
+                cadence.append(_cadence(ends))
+            out["_ppy"] = cadence
+            out["_covered"] = np.arange(1, len(rows) + 1) >= cadence
+            out["_income_fd"] = rows["_fd"]
+        # The first event in a run may revise an older period. Its TTM ends
+        # at the newest fiscal row, NOT at the amended quarter.
+        part = out.iloc[-(stop - start) :].copy()
+        part.index = df["_fd"].iloc[start:stop]
+        parts.append(part)
+    events = pd.concat(parts)
+    return events[~events.index.duplicated(keep="last")]
 
 
 def _feature_timeline(symbol: str) -> pd.DataFrame | None:
@@ -119,85 +174,53 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     for valuation reconstruction. None when less than one year of distinct periods
     exists (4 quarters, or 2 halves for a semiannual filer).
     """
-    inc = _dedup_statement(symbol, "income-statement")
+    inc = _statement_events(symbol, "income-statement")
     if inc is None:
         return None
-    ppy = _periods_per_year(inc)
-    if len(inc) < ppy:
-        return None
-
-    ni = _num(inc, "netIncome")
-    rev = _num(inc, "revenue")
-    gp = _num(inc, "grossProfit")
-    eps = _num(inc, "epsDiluted")
-    shs = _num(inc, "weightedAverageShsOutDil")
-
-    ttm_ni = _ttm(ni, ppy)
-    ttm_rev = _ttm(rev, ppy)
-    gm_ttm = (_ttm(gp, ppy) / ttm_rev.where(ttm_rev > 0)).replace([np.inf, -np.inf], np.nan)
-
-    out = pd.DataFrame(
-        {
-            "_fd": inc["_fd"].to_numpy(),
-            "ttm_ni": ttm_ni.to_numpy(),
-            "ttm_eps": _ttm(eps, ppy).to_numpy(),
-            "shares": shs.to_numpy(),
-            "gross_margin_ttm": gm_ttm.to_numpy(),
-            "gm_trend_yoy": (gm_ttm - gm_ttm.shift(ppy)).to_numpy(),
-            # where(>0): a zero prior share count otherwise yields -inf.
-            "share_count_shrink_yoy": (
-                -(shs - shs.shift(ppy)) / shs.shift(ppy).where(shs.shift(ppy) > 0)
-            ).to_numpy(),
-        }
+    history = _history(
+        inc,
+        ["netIncome", "revenue", "grossProfit", "epsDiluted", "weightedAverageShsOutDil"],
+        income=True,
     )
-
-    cf = _dedup_statement(symbol, "cash-flow-statement")
+    if not history["_covered"].any():
+        return None
+    streams = [history]
+    cf = _statement_events(symbol, "cash-flow-statement")
     if cf is not None:
-        # Cash flows use the FILER's cadence (from the income statement), not
-        # their own spacing: cash-flow histories are gappier, and a quarterly
-        # filer with missing cash-flow rows must stay on the 4-row path.
-        # commonDividendsPaid is a negative outflow → negate to get +$ paid.
-        cser = pd.DataFrame(
-            {
-                "_cfd": cf["_fd"].to_numpy(),
-                "ttm_cfo": _ttm(_num(cf, "operatingCashFlow"), ppy).to_numpy(),
-                "ttm_fcf": _ttm(_num(cf, "freeCashFlow"), ppy).to_numpy(),
-                "ttm_divpaid": _ttm(-_num(cf, "commonDividendsPaid"), ppy).to_numpy(),
-            }
-        )
-        out = pd.merge_asof(
-            out.sort_values("_fd"),
-            cser.sort_values("_cfd"),
-            left_on="_fd",
-            right_on="_cfd",
-            direction="backward",
-        ).drop(columns=["_cfd"])
-    else:
-        out["ttm_cfo"] = np.nan
-        out["ttm_fcf"] = np.nan
-        out["ttm_divpaid"] = np.nan
-
-    bal = _dedup_statement(symbol, "balance-sheet-statement")
+        streams.append(_history(cf, ["operatingCashFlow", "freeCashFlow", "commonDividendsPaid"]))
+    bal = _statement_events(symbol, "balance-sheet-statement")
     if bal is not None:
-        bser = pd.DataFrame(
-            {
-                "_bfd": bal["_fd"].to_numpy(),
-                "assets": _num(bal, "totalAssets").to_numpy(),
-                "book": _num(bal, "totalStockholdersEquity").to_numpy(),
-                "debt": _num(bal, "totalDebt").to_numpy(),
-            }
+        streams.append(
+            _history(bal, ["totalAssets", "totalStockholdersEquity", "totalDebt"], balance=True)
         )
-        out = pd.merge_asof(
-            out.sort_values("_fd"),
-            bser.sort_values("_bfd"),
-            left_on="_fd",
-            right_on="_bfd",
-            direction="backward",
-        ).drop(columns=["_bfd"])
-    else:
-        out["assets"] = np.nan
-        out["book"] = np.nan
-        out["debt"] = np.nan
+
+    # Reindex whole rows, not cells: a newly reported NaN must supersede the old value.
+    events = history.index
+    for stream in streams[1:]:
+        events = events.union(stream.index)
+    events = events[events >= history.index[0]]
+    data = pd.concat([s.reindex(events, method="ffill") for s in streams], axis=1)
+    out = data[["_income_fd", "_covered"]].copy()
+
+    def annual(name: str) -> np.ndarray:
+        # Cash flows follow income cadence even when their own history has gaps.
+        return np.where(
+            data["_ppy"] == 2, data.get(name + "_2", np.nan), data.get(name + "_4", np.nan)
+        )
+
+    out["ttm_ni"] = annual("netIncome")
+    out["ttm_eps"] = annual("epsDiluted")
+    out["ttm_rev"] = annual("revenue")
+    out["shares"] = data["weightedAverageShsOutDil"]
+    out["gross_margin_ttm"] = annual("grossProfit") / out["ttm_rev"].where(out["ttm_rev"] > 0)
+    out["gm_trend_yoy"] = annual("gm_trend_yoy")
+    out["share_count_shrink_yoy"] = annual("share_count_shrink_yoy")
+    out["ttm_cfo"] = annual("operatingCashFlow")
+    out["ttm_fcf"] = annual("freeCashFlow")
+    out["ttm_divpaid"] = -annual("commonDividendsPaid")
+    out["assets"] = data.get("totalAssets", np.nan)
+    out["book"] = data.get("totalStockholdersEquity", np.nan)
+    out["debt"] = data.get("totalDebt", np.nan)
 
     assets = out["assets"].where(out["assets"] > 0)
     book = out["book"].where(out["book"] > 0)
@@ -208,7 +231,7 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     out["div_fcf_coverage_ttm"] = (
         out["ttm_fcf"] / out["ttm_divpaid"].where(out["ttm_divpaid"] > 0)
     ).clip(lower=0.0, upper=_DIV_COVERAGE_CLIP)
-    return out
+    return out.reset_index()
 
 
 class FundamentalsCache:
@@ -346,7 +369,9 @@ def _timeline_row_asof(
     if idx == 0:
         return None
     row = tl.iloc[idx - 1]
-    if (a_ts - pd.Timestamp(row["_fd"])).days > max_age_days:
+    if not row.get("_covered", True):
+        return None
+    if (a_ts - pd.Timestamp(row.get("_income_fd", row["_fd"]))).days > max_age_days:
         return None
     return row
 
@@ -470,8 +495,9 @@ def _statement_filing_ages(
             continue
         fd = tl["_fd"].to_numpy()
         idx = int(np.searchsorted(fd, a64, side="left"))
-        if idx:
-            ages.append(float((a64 - fd[idx - 1]) / np.timedelta64(1, "D")))
+        if idx and ("_covered" not in tl or tl["_covered"].iat[idx - 1]):
+            filed = tl.get("_income_fd", tl["_fd"]).to_numpy()[idx - 1]
+            ages.append(float((a64 - filed) / np.timedelta64(1, "D")))
     return np.asarray(ages, dtype=float)
 
 

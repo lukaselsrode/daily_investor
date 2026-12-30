@@ -92,9 +92,13 @@ def test_spawn_matches_serial_panels(tmp_path, monkeypatch):
     assert penalty[0, 0] > 0 and penalty[6, 0] > 0 and penalty[8, 0] == 0
     assert expected["quality_scores_daily"].any()
     assert expected["income_scores_daily"].any()
-    for panel in expected.values():
+    for key, panel in expected.items():
         np.testing.assert_array_equal(panel[0], panel[1])
-        assert not panel[2, -1] and not panel[4:6].any()
+        if key == "market_caps_daily":
+            assert np.isnan(panel[2, -1]) and np.isnan(panel[4:6]).all()
+            assert panel[0, 0] == 12 * 110
+        else:
+            assert not panel[2, -1] and not panel[4:6].any()
 
     def parent_only(*args, **kwargs):
         pytest.fail("parallel test silently ran work in the parent")
@@ -105,7 +109,8 @@ def test_spawn_matches_serial_panels(tmp_path, monkeypatch):
     actual = build()
     assert actual.keys() == expected.keys()
     for key, panel in actual.items():
-        assert panel.dtype == np.float64 and panel.shape == prices.shape
+        dtype = np.bool_ if key == "yield_trap_mask_daily" else np.float64
+        assert panel.dtype == dtype and panel.shape == prices.shape
         assert panel.tobytes() == expected[key].tobytes(), key
 
 

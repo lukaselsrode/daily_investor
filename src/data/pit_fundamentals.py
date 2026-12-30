@@ -7,9 +7,9 @@ date, using only company filings whose `filingDate` was public STRICTLY BEFORE `
 production home (the `data/` layer owns FMP access).
 
 Derivations (all causal):
-  TTM EPS   = Σ epsDiluted over the last 4 DISTINCT fiscal quarters filed before `asof`
+  TTM EPS   = Σ epsDiluted over the last 4 DISTINCT fiscal quarters (or 2 halves) before `asof`
               (deduped by (fiscalYear, period) so restatements/amendments don't double-count)
-  shares    = netIncome / epsDiluted of the latest filed quarter      → market_cap = price × shares
+  shares    = weightedAverageShsOutDil of the latest fiscal period   → market_cap = price × shares
   book      = totalStockholdersEquity of the latest balance filed     → PB = market_cap / book
   quality   = TTM ROE (NI/equity), net & gross margin, leverage (debt/assets)
   income    = TTM cash dividends (ex-date strictly before `asof`) / price   → dividend yield
@@ -56,73 +56,26 @@ def panel_history(
     return columns, cache.dividends(symbol)
 
 
-def _causal_income(symbol: str, asof: str) -> pd.DataFrame | None:
-    """Income-statement rows filed STRICTLY before `asof`, deduped to the most recent
-    filing per (fiscalYear, period), newest first. None if fewer than 4 distinct quarters."""
-    inc = fmp.statement(symbol, "income-statement", allow_fetch=False)
-    if inc is None or "filingDate" not in inc:
-        return None
-    inc = inc.copy()
-    inc["_fd"] = pd.to_datetime(inc["filingDate"], errors="coerce")
-    a = pd.Timestamp(asof)
-    inc = inc[inc["_fd"].notna() & (inc["_fd"] < a)]
-    if inc.empty:
-        return None
-    # Dedup by fiscal period (keep the latest-filed version → handles restatements).
-    if "fiscalYear" in inc.columns and "period" in inc.columns:
-        inc = inc.sort_values("_fd").drop_duplicates(subset=["fiscalYear", "period"], keep="last")
-    inc = inc.sort_values("_fd", ascending=False)
-    if len(inc) < 4:
-        return None
-    return inc
-
-
 def fundamentals_asof(symbol: str, asof: str, price: float) -> dict | None:
     """Causal PE/PB/market_cap/ROE/margins/leverage for `symbol` as-of `asof` (YYYY-MM-DD).
 
-    Returns None when statements are unavailable or fewer than 4 distinct quarters were
-    filed strictly before `asof`. Cache-only.
+    Same vintage, fiscal ordering, coverage and staleness rules as panel_history.
     """
-    inc = _causal_income(symbol, asof)
-    if inc is None:
+    from data.fundamental_features import FundamentalsCache, _timeline_row_asof
+
+    row = _timeline_row_asof(FundamentalsCache().timeline(symbol), pd.Timestamp(asof))
+    if row is None:
         return None
-    l4 = inc.head(4)
-
-    def _sum(col):
-        return float(l4[col].astype(float).sum()) if col in l4 else np.nan
-
-    ttm_eps = _sum("epsDiluted")
-    ttm_ni = _sum("netIncome")
-    ttm_rev = _sum("revenue")
-    ttm_gp = _sum("grossProfit")
-
-    q = l4.iloc[0]
-    eps_q = float(q.get("epsDiluted") or 0.0)
-    shares = (float(q.get("netIncome") or 0.0) / eps_q) if eps_q else np.nan
-    mcap = price * shares if np.isfinite(shares) else np.nan
-
-    equity = debt = assets = np.nan
-    bal = fmp.statement(symbol, "balance-sheet-statement", allow_fetch=False)
-    if bal is not None and "filingDate" in bal:
-        bal = bal.copy()
-        bal["_fd"] = pd.to_datetime(bal["filingDate"], errors="coerce")
-        b = bal[bal["_fd"].notna() & (bal["_fd"] < pd.Timestamp(asof))].sort_values(
-            "_fd", ascending=False
-        )
-        if len(b):
-            equity = float(b.iloc[0].get("totalStockholdersEquity") or np.nan)
-            debt = float(b.iloc[0].get("totalDebt") or np.nan)
-            assets = float(b.iloc[0].get("totalAssets") or np.nan)
-
-    pos = lambda x: x if (np.isfinite(x) and x > 0) else np.nan  # noqa: E731
+    ttm_eps = row["ttm_eps"]
+    mcap = price * row["shares"] if row["shares"] > 0 else np.nan
     return {
         "pe": price / ttm_eps if ttm_eps > 0 else np.nan,
-        "pb": mcap / pos(equity) if np.isfinite(mcap) else np.nan,
+        "pb": mcap / row["book"] if row["book"] > 0 else np.nan,
         "market_cap": mcap,
-        "roe": ttm_ni / pos(equity),
-        "net_margin": ttm_ni / pos(ttm_rev),
-        "gross_margin": ttm_gp / pos(ttm_rev),
-        "leverage": debt / pos(assets) if np.isfinite(debt) else np.nan,
+        "roe": row["roe_ttm"],
+        "net_margin": row["ttm_ni"] / row["ttm_rev"] if row["ttm_rev"] > 0 else np.nan,
+        "gross_margin": row["gross_margin_ttm"],
+        "leverage": row["debt_to_assets"],
         "ttm_eps": ttm_eps,
     }
 
