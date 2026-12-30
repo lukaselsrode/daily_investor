@@ -29,7 +29,7 @@ from util import (
     SLEEVE_VOL_OVERLAY,
 )
 
-from .search_workspace import memoize_rank
+from .search_workspace import memoize_rank, momentum_pool
 from .types import (
     BacktestReport,
     CandidatePoolDiagnostics,
@@ -778,16 +778,73 @@ def score_stocks_at_day(
     return composite
 
 
+def _multifactor_inputs(precomp: PrecomputedData, weights: np.ndarray, day: int) -> tuple:
+    """Exact raw scorer inputs. Day rows, not window offsets, identify overlapping slices."""
+
+    def row(panel):
+        return None if panel is None else panel[day]
+
+    cfg = MOMENTUM_INPUT_PARAMS
+    pen = cfg["penalties"]
+    settings = np.array(
+        [
+            precomp.prices.shape[1],
+            cfg["clamp_low"],
+            cfg["clamp_high"],
+            pen["falling_knife_3m_threshold"],
+            pen["falling_knife_penalty"],
+            pen["overextension_52w_threshold"],
+            pen["overextension_penalty"],
+            pen["high_vol_annual_threshold"],
+            pen["high_vol_penalty"],
+        ]
+    )
+    return (
+        weights,
+        settings,
+        row(precomp.rs_3m_daily),
+        row(precomp.rs_6m_daily),
+        row(precomp.ret_3m_daily),
+        row(precomp.vol_3m_daily),
+        row(precomp.return_1m_daily),
+        row(precomp.ret_5d_daily),
+        row(precomp.position_52w_daily),
+        row(precomp.above_50dma_daily),
+        row(precomp.above_200dma_daily),
+        row(precomp.rel_volume_daily) if weights[-1] != 0.0 else None,
+        row(getattr(precomp, "tradeable_mask_daily", None)),
+    )
+
+
 def _momentum_score_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) -> np.ndarray:
+    pool = momentum_pool.get()
     if precomp.ret_3m_daily is not None:
-        return _momentum_score_multifactor_vec(day, precomp, _mom_weights_with_rel_volume(params))
-    return _momentum_score_warmup_vec(
+        weights = _mom_weights_with_rel_volume(params)
+        if pool is None:
+            return _momentum_score_multifactor_vec(day, precomp, weights)
+        inputs = _multifactor_inputs(precomp, weights, day)
+        return pool.score(inputs, _momentum_score_multifactor_vec, day, precomp, weights)
+
+    args = (
         precomp.bin_indices_daily[day],
         precomp.has_position_52w_daily[day],
         precomp.position_52w_daily[day],
         precomp.return_1m_daily[day],
         _MBIN_SCORES,
     )
+    if pool is None:
+        return _momentum_score_warmup_vec(*args)
+    mp = MOMENTUM_WARMUP_PARAMS
+    settings = np.array(
+        [
+            mp["return_1m_low_position_cutoff"],
+            mp["return_1m_recovery_threshold"],
+            mp["return_1m_falling_knife_threshold"],
+            mp["return_1m_recovery_bonus"],
+            mp["return_1m_falling_knife_penalty"],
+        ]
+    )
+    return pool.score((*args, settings), _momentum_score_warmup_vec, *args)
 
 
 def _detect_regime(precomp: PrecomputedData, day: int) -> str:
