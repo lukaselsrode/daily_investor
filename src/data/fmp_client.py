@@ -104,6 +104,14 @@ def _safe(symbol: str) -> str:
     return symbol.replace("/", "_").replace("\\", "_").replace(":", "_")
 
 
+def _api_symbol(symbol: str) -> str:
+    """FMP's API spells share classes with hyphens (BRK-B, BF-B) where brokers use
+    dots (BRK.B). Cache files and meta keep the broker spelling; only the HTTP
+    query uses the FMP one. Without this, dot-class tickers were never fetched
+    under either spelling and silently vanished from the backtest universe."""
+    return symbol.replace(".", "-")
+
+
 def _meta_path(symbol: str) -> str:
     return os.path.join(_META_DIR, f"{_safe(symbol)}.json")
 
@@ -375,7 +383,7 @@ def eod_prices(
     # SPLIT+DIVIDEND-ADJUSTED prices — mandatory for factor backtests (unadjusted prices turn a
     # 10:1 split into a fake -90% crash, which corrupts momentum on exactly the winners).
     _endpoint = "dividend-adjusted" if adjusted else "full"
-    url = f"{_BASE}/historical-price-eod/{_endpoint}?symbol={symbol}&from={fetch_start}&to={fetch_end}&apikey={_api_key()}"
+    url = f"{_BASE}/historical-price-eod/{_endpoint}?symbol={_api_symbol(symbol)}&from={fetch_start}&to={fetch_end}&apikey={_api_key()}"
     status, payload = _get(url)
     if refresh:
         _check_refresh(status, payload, symbol)
@@ -450,7 +458,7 @@ def eod_prices(
             # coherent basis. On any failure, keep the cache as it was (coherent,
             # stale) rather than splicing; the next run retries.
             url_full = (
-                f"{_BASE}/historical-price-eod/{_endpoint}?symbol={symbol}"
+                f"{_BASE}/historical-price-eod/{_endpoint}?symbol={_api_symbol(symbol)}"
                 f"&from={cover_start}&to={fetch_end}&apikey={_api_key()}"
             )
             f_status, f_payload = _get(url_full)
@@ -585,7 +593,7 @@ def _signal(symbol, kind, path, limit, refresh):
         report(deferred=1)
         return None
     try:
-        status, rows = _get(f"{_BASE}/{kind}?symbol={symbol}&limit={limit}&apikey={_api_key()}")
+        status, rows = _get(f"{_BASE}/{kind}?symbol={_api_symbol(symbol)}&limit={limit}&apikey={_api_key()}")
         _check_refresh(status, rows, symbol)
         if not rows:
             cooldown(3600)
@@ -677,9 +685,9 @@ def statement(
         return None
 
     if kind in _PERIOD_ENDPOINTS:
-        url = f"{_BASE}/{kind}?symbol={symbol}&period={period}&limit={limit}&apikey={_api_key()}"
+        url = f"{_BASE}/{kind}?symbol={_api_symbol(symbol)}&period={period}&limit={limit}&apikey={_api_key()}"
     else:
-        url = f"{_BASE}/{kind}?symbol={symbol}&limit={limit}&apikey={_api_key()}"
+        url = f"{_BASE}/{kind}?symbol={_api_symbol(symbol)}&limit={limit}&apikey={_api_key()}"
     status, payload = _get(url)
     if refresh:
         _check_refresh(status, payload, symbol)
@@ -728,7 +736,7 @@ def company_profile(symbol: str, allow_fetch: bool = False) -> dict | None:
     if not allow_fetch:
         return None
 
-    url = f"{_BASE}/profile?symbol={symbol}&apikey={_api_key()}"
+    url = f"{_BASE}/profile?symbol={_api_symbol(symbol)}&apikey={_api_key()}"
     status, payload = _get(url)
     if status == 402:
         _write_meta(mkey, "premium", "402 paywalled on current plan")

@@ -125,6 +125,7 @@ def build_pit_factor_panels(
     rebalance_freq: int,
     scoring_cfg: dict,
     dollar_volume_daily: np.ndarray | None = None,
+    tradeable_mask_daily: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily}, each float64 (n_days, n_symbols). Raises RuntimeError if NO
@@ -174,6 +175,10 @@ def build_pit_factor_panels(
             pos = np.searchsorted(fd, rebal_ts, side="left") - 1
             valid = pos >= 0
             safe_pos = np.clip(pos, 0, len(fd) - 1)
+            # The live staleness guard applies to the RATIO inputs too: live treats a
+            # stale latest filing as uncovered, so PE/PB from arbitrarily old EPS/book
+            # (dead or filing-dark names) must go missing here as well, not persist.
+            fresh = valid & ((rebal_ts - fd[safe_pos]) <= max_age)
             for col, panel in (
                 ("ttm_eps", ttm_eps_panel),
                 ("shares", shares_panel),
@@ -181,10 +186,7 @@ def build_pit_factor_panels(
             ):
                 if col in tl.columns:
                     arr = tl[col].to_numpy()
-                    panel[valid, j] = arr[safe_pos[valid]]
-            # peer-3 statement features carry the live staleness guard: a filing older
-            # than the max age at the as-of date is uncovered (neutral-scored).
-            fresh = valid & ((rebal_ts - fd[safe_pos]) <= max_age)
+                    panel[fresh, j] = arr[safe_pos[fresh]]
             for col in _TL_FEATURES:
                 if col in tl.columns:
                     arr = tl[col].to_numpy()
@@ -252,6 +254,12 @@ def build_pit_factor_panels(
     for ri, d in enumerate(rebalance_iter):
         px = prices[d, :]
         tradeable = np.isfinite(px) & (px > 0)
+        if tradeable_mask_daily is not None:
+            # Survivorship-free loads trailing-ffill dead names' prices, so a price
+            # alone does not mean alive: without this mask every delisted name stays
+            # in the peer-ranking pool forever (frozen price, stale fundamentals),
+            # distorting live names' percentile ranks more and more over time.
+            tradeable &= tradeable_mask_daily[d]
         if not tradeable.any():
             continue
         idx = np.where(tradeable)[0]

@@ -434,8 +434,13 @@ def load_and_precompute(
             .fillna(False)
             .values.astype(bool)
         )
+    # ffill ETF columns: the SF loader only ffills dead STOCKS, and the simulator's
+    # ETF valuation line (sum of shares x price) has no per-day valid-mask — a single
+    # missing ETF print would NaN the portfolio value and poison every chained metric
+    # for the rest of the run. Index funds trade continuously; trailing ffill is the
+    # same semantics already used for dead names.
     etf_prices_arr = (
-        closes[etf_cols].values.astype(np.float64)
+        closes[etf_cols].ffill().values.astype(np.float64)
         if etf_cols
         else np.zeros((n_days, 0), dtype=np.float64)
     )
@@ -708,6 +713,7 @@ def load_and_precompute(
                 rebalance_freq=int(BACKTEST_PARAMS.get("rebalance_frequency_days", 5)),
                 scoring_cfg=SCORING_PARAMS,
                 dollar_volume_daily=dollar_volume_daily,
+                tradeable_mask_daily=tradeable_mask_daily,
             )
             precomp = precomp._replace(
                 lookahead_bias_level=lookahead_bias.replace(

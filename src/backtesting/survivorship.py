@@ -108,11 +108,41 @@ def assemble(
     want = list(dict.fromkeys(symbols + etf_list + [benchmark_symbol]))
     close_cols: dict[str, pd.Series] = {}
     vol_cols: dict[str, pd.Series] = {}
+    _missing: list[str] = []
+    _stale: list[tuple[str, str]] = []
+    _cal_end = cal[-1] if cal else None
     for sym in want:
         s = _load_series(sym)
         if s is not None:
             close_cols[sym] = s["close"].astype(float)
             vol_cols[sym] = s["volume"].astype(float) if "volume" in s.columns else s["close"] * 0.0
+            # A live-universe series that ends well before the calendar end is silently
+            # treated as a delisting (prices NaN, features decay) — flag it.
+            if _cal_end is not None and len(s.index) and str(s.index[-1]) < str(_cal_end):
+                try:
+                    lag = cal.index(s.index[-1])
+                    if len(cal) - 1 - lag > 21:
+                        _stale.append((sym, str(s.index[-1])))
+                except ValueError:
+                    _stale.append((sym, str(s.index[-1])))
+        else:
+            _missing.append(sym)
+    if _missing:
+        logger.warning(
+            "Survivorship cache is MISSING %d universe symbols (no parquet) — they are "
+            "absent from every backtest: %s%s",
+            len(_missing),
+            ", ".join(sorted(_missing)[:15]),
+            " …" if len(_missing) > 15 else "",
+        )
+    if _stale:
+        logger.warning(
+            "%d universe symbols' series end >21 trading days before the calendar end "
+            "(treated as delisted from there on): %s%s",
+            len(_stale),
+            ", ".join(f"{s}@{d[:10]}" for s, d in sorted(_stale)[:10]),
+            " …" if len(_stale) > 10 else "",
+        )
 
     dead_added: list[str] = []
     if add_dead:
@@ -121,6 +151,11 @@ def assemble(
         for _, row in dead_universe().iterrows():
             sym = str(row["symbol"])
             if sym in have:
+                continue
+            # NASDAQ 5th-char suffix: W = warrant, U = SPAC unit, R = right. These are
+            # not common stock, the live universe never contains them, and the dead
+            # scan admitted 200+ — skip them rather than let them join the sleeve.
+            if len(sym) == 5 and sym.endswith(("W", "U", "R")):
                 continue
             if (
                 str(row["delist_date"]) <= start
@@ -161,7 +196,9 @@ def assemble(
         for sym in dead_added:
             rec = {
                 "symbol": sym,
-                "volume": float(np.nanmax(vol_cols[sym].reindex(cal).values) or 0.0),
+                # MEAN daily volume: survivors' agg `volume` is average daily volume,
+                # so a max here inflated the static ADV fallback of the liquidity gate.
+                "volume": float(np.nan_to_num(np.nanmean(vol_cols[sym].reindex(cal).values))),
                 "sector": "Unknown",
                 "industry": "Unknown",
                 **_NEUTRAL_FUND_COLS,
