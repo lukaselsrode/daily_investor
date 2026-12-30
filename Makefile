@@ -173,11 +173,11 @@ tune:                        ## Tune one objective without changing settings
 	@$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),) $(if $(SCOPE),--scope $(SCOPE),) $(if $(PRESET),--preset $(PRESET),)
 
 .PHONY: auto-tune
-auto-tune:                   ##! Compare and validate settings (no write by default)
-	@printf '%s\n' '$(if $(filter 1,$(RESEARCH_ONLY)),Research only: configuration writes disabled.,$(if $(or $(LLM),$(APPLY)),Configuration update requested. Review validation results.,Comparing settings. Check the final configuration status.))'
+auto-tune:                   ##! Compare and validate settings (research only)
+	@printf '%s\n' 'Research only: configuration writes disabled.'
 	@$(DI) auto-tune $(AUTO_DAYS) $(if $(MODE),--mode $(MODE),) \
 	  $(if $(PRESET),--scope active_sleeve_compounding --preset $(PRESET),$(if $(SCOPE),--scope $(SCOPE),)) \
-	  $(if $(filter 1,$(RESEARCH_ONLY)),--research-only,$(if $(LLM),--apply --llm-review,$(if $(APPLY),--apply,)))
+	  $(if $(filter 1,$(RESEARCH_ONLY)),--research-only,$(if $(APPLY),--apply,$(if $(LLM),--llm-review,)))
 
 .PHONY: list-presets
 list-presets:                ## Show which settings each preset can change
@@ -341,7 +341,7 @@ help:
 		'' 'walk_forward_price_only_test, current_universe_stress_test' \
 		'tune' 'TUNE_DAYS=120  OBJ=sharpe|calmar' \
 		'auto-tune' 'AUTO_DAYS=90  RESEARCH_ONLY=1 blocks config writes' \
-		'' 'APPLY=1 and LLM=1 both request config changes.' \
+		'' 'LLM=1 is advisory only. APPLY=1 is rejected.' \
 		'tune / auto-tune' 'PRESET=name (make list-presets)  MODE=universe' \
 		'list-presets' 'DETAIL=1 shows full descriptions and caveats' \
 		'interaction-screen' 'PROFILE=quick|standard|deep' \

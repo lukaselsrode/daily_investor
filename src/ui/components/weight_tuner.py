@@ -21,7 +21,6 @@ from ui.utils import (
     fmt_horizon_heatmap,
     fmt_seed_stability,
     profile_selectors,
-    ui_config,
 )
 
 # ---------------------------------------------------------------------------
@@ -1015,20 +1014,10 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
                     st.error("Type CONFIRM in the field above to proceed.")
                 else:
                     try:
-                        import os
+                        from tuning.promotion import export_research_weights
 
-                        import yaml
-
-                        from core.paths import CFG_DIRECTORY
-
-                        safe_path = os.path.join(CFG_DIRECTORY, "config_research_safe.yaml")
-                        with open(safe_path) as f:
-                            cfg = yaml.safe_load(f)
-                        bw = result.best_candidate.weights_dict()
-                        cfg["score_weights"] = {k: round(bw[k], 4) for k in _WEIGHT_NAMES}
-                        with open(safe_path, "w") as f:
-                            yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
-                        st.success(f"✅ Wrote best weights to {os.path.basename(safe_path)}")
+                        safe_path = export_research_weights(result.best_candidate.weights_dict())
+                        st.success(f"✅ Wrote best weights to {safe_path.name}")
                     except Exception as exc:
                         st.error(f"Failed to write config: {exc}")
 
@@ -1086,7 +1075,7 @@ def _render_scipy_mode(
     mode = BACKTEST_MODES[0]
     maxiter = 12
     popsize = 8
-    apply_cfg = force_apply = llm_review = False
+    llm_review = False
 
     with st.expander("Advanced options", expanded=False):
         if use_random_windows:
@@ -1135,13 +1124,7 @@ def _render_scipy_mode(
                     )
                 )
         else:
-            ui_cfg = ui_config()
-            allow_write = ui_cfg.get("allow_config_writes", False)
-            allow_force = ui_cfg.get("allow_force_apply", False)
-            apply_cfg = st.checkbox(
-                "Apply if validation passes", disabled=not allow_write, key="sp_apply"
-            )
-            force_apply = st.checkbox("Force apply ⚠️", disabled=not allow_force, key="sp_force")
+            st.caption("Research only. Neither validation nor LLM review writes production config.")
             llm_review = st.checkbox("LLM second-opinion review", key="sp_llm")
 
     # ── Resolve effective run matrix from profile + overrides ─────────────
@@ -1281,8 +1264,6 @@ def _render_scipy_mode(
                     result = ParameterTuner().auto_tune(
                         n_days=n_days_load,
                         mode=mode,
-                        apply=apply_cfg,
-                        force_apply=force_apply,
                         llm_review=llm_review,
                         scope=scope,
                         preset=preset,
@@ -1632,29 +1613,7 @@ def _render_auto_tune_all() -> None:
     pdf["Δ Tuned"] = pdf["Δ Tuned"].map("{:+.4f}".format)
     st.dataframe(pdf, width="stretch", hide_index=True)
 
-    # Apply — gated by config-write permission AND a confirmed result.
-    _allow = ui_config().get("allow_config_writes", False)
-    with st.expander("Apply tuned params to config.yaml (requires confirmation)"):
-        if not validation.get("confirmed"):
-            st.warning("Result is NOT confirmed — applying is blocked.")
-        elif not _allow:
-            st.info("Config writes are disabled in UI settings (allow_config_writes=false).")
-        else:
-            st.markdown(
-                "Writes the tuned active-sleeve params into `config.yaml` (all other slots unchanged)."
-            )
-            confirm = st.text_input("Type CONFIRM to proceed:", key="ata_confirm")
-            if st.button("Apply to config.yaml", key="ata_apply"):
-                if confirm.strip().upper() != "CONFIRM":
-                    st.error("Type CONFIRM to proceed.")
-                else:
-                    try:
-                        from tuning.tuner import ParameterTuner
-
-                        ParameterTuner().apply_params(staged.final_params)
-                        st.success("✅ Applied tuned params to config.yaml.")
-                    except Exception as exc:
-                        st.error(f"Failed to apply: {exc}")
+    st.info("Research only. Production promotion requires separate paired ladder evidence.")
 
 
 # ---------------------------------------------------------------------------

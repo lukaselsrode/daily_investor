@@ -12,7 +12,7 @@ import sys
 
 import streamlit as st
 
-from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, stream_subprocess, ui_config
+from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, stream_subprocess
 
 
 def _build_command(
@@ -22,8 +22,6 @@ def _build_command(
     n_days: int,
     bt_mode: str,
     objective: str,
-    apply: bool,
-    force_apply: bool,
     llm_review: bool,
 ) -> list[str]:
     base = [sys.executable, "-m", "cli"]
@@ -46,10 +44,6 @@ def _build_command(
 
     elif run_type == "Auto-Tune":
         base += ["auto-tune", str(n_days), "--mode", bt_mode]
-        if apply:
-            base.append("--apply")
-        if force_apply:
-            base.append("--force-apply")
         if llm_review:
             base.append("--llm-review")
 
@@ -77,7 +71,6 @@ def render() -> None:
         "Build and execute CLI commands. The equivalent shell command is shown before every run."
     )
 
-    ui_cfg = ui_config()
     live = st.session_state.get("live_enabled", False)
 
     # ---- Run type ---------------------------------------------------------
@@ -127,7 +120,7 @@ def render() -> None:
 
     # ---- Backtest / tune settings -----------------------------------------
     n_days, bt_mode, objective = 90, BACKTEST_MODES[0], "sharpe"
-    apply_cfg = force_apply = llm_review = False
+    llm_review = False
 
     if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
         st.subheader("C. Simulation settings")
@@ -145,24 +138,8 @@ def render() -> None:
 
         if run_type == "Auto-Tune":
             st.subheader("D. Tune options")
-            cc1, cc2, cc3 = st.columns(3)
-            with cc1:
-                apply_cfg = st.checkbox(
-                    "Apply if validation passes",
-                    value=False,
-                    disabled=not ui_cfg.get("allow_config_writes"),
-                )
-            with cc2:
-                force_apply = st.checkbox(
-                    "Force apply (skip validation)", disabled=not ui_cfg.get("allow_force_apply")
-                )
-            with cc3:
-                llm_review = st.checkbox("LLM second-opinion review")
-
-            if not ui_cfg.get("allow_config_writes"):
-                st.info(
-                    "🔒 Config writes are disabled (`ui.allow_config_writes: false`). Results will be shown but not written."
-                )
+            st.caption("Research only. Production promotion requires separate paired evidence.")
+            llm_review = st.checkbox("LLM second-opinion review")
 
     # ---- Command preview --------------------------------------------------
     st.divider()
@@ -174,8 +151,6 @@ def render() -> None:
         n_days,
         bt_mode,
         objective,
-        apply_cfg,
-        force_apply,
         llm_review,
     )
     st.code(_cmd_str(cmd), language="bash")
@@ -193,8 +168,6 @@ def render() -> None:
                 st.markdown(f"- **Operating mode:** {mode_label}")
         with c2:
             if run_type == "Auto-Tune":
-                st.markdown(f"- **Apply config:** {'YES' if apply_cfg else 'no'}")
-                st.markdown(f"- **Force apply:** {'YES ⚠️' if force_apply else 'no'}")
                 st.markdown(f"- **LLM review:** {'yes' if llm_review else 'no'}")
             if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
                 st.markdown(f"- **Days:** {n_days}  |  **Mode:** {bt_mode}")
@@ -202,11 +175,6 @@ def render() -> None:
     if bt_mode == "current_universe_stress_test":
         st.warning(
             "⚠️ `current_universe_stress_test` uses current fundamental scores throughout history — this is a stress test with HIGH lookahead bias. Results are not predictive."
-        )
-
-    if force_apply:
-        st.error(
-            "⚠️ Force-apply bypasses validation gates. Config will be written regardless of out-of-sample performance."
         )
 
     # ---- Run button -------------------------------------------------------

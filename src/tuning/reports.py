@@ -11,7 +11,8 @@ import numpy as np
 import yaml
 
 from backtesting.types import SimResult
-from util import CONFIG_FILE, RISK_LIMITS
+from util import CONFIG_FILE as CONFIG_FILE
+from util import RISK_LIMITS
 
 from .constants import (
     _ARCH_FIELDS,
@@ -80,10 +81,17 @@ def _set_config_path(cfg: dict, path: str, value) -> None:
     node[parts[-1]] = value
 
 
-def apply_config_params(params: np.ndarray) -> None:
-    """Write tuned parameters back to config.yaml, preserving all other keys."""
-    with open(CONFIG_FILE) as f:
-        cfg = yaml.safe_load(f)
+def apply_config_params(params: np.ndarray, *, evidence=None, precomp=None,
+                        calibration=(), enable_oc=False, scope="overall_strategy") -> None:
+    """Only the promotion boundary can publish a rendered candidate."""
+    from .promotion import promote
+
+    promote(params, precomp, evidence, calibration=calibration, enable_oc=enable_oc, scope=scope)
+
+
+def render_config_params(params: np.ndarray, source: str) -> str:
+    """Build the exact YAML for evaluation without changing any file."""
+    cfg = yaml.safe_load(source)
 
     # Score-weight normalization is GATE-EQUIVALENT without rescaling any threshold:
     # the simulator itself normalizes the four score weights before composing the
@@ -185,14 +193,18 @@ def apply_config_params(params: np.ndarray) -> None:
                 else:
                     _dst[_k] = _val
 
-    with open(CONFIG_FILE, "w") as f:
-        yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
-
-    print(f"\nconfig.yaml updated: {CONFIG_FILE}")
+    return yaml.safe_dump(cfg, default_flow_style=False, sort_keys=False)
 
 
-def apply_etf_allocation_params(params: np.ndarray, provenance: dict | None = None) -> None:
-    """Write ONLY the etf_allocation section from the tuned vector's ETF slots.
+def apply_etf_allocation_params(params: np.ndarray, provenance: dict | None = None,
+                                *, evidence=None, precomp=None) -> None:
+    from .promotion import promote
+
+    promote(params, precomp, evidence, etf=True, provenance=provenance)
+
+
+def render_etf_allocation_params(params: np.ndarray, source: str, provenance: dict | None = None) -> str:
+    """Render ONLY the etf_allocation section from the tuned vector's ETF slots.
 
     Surgical block replacement: the rest of config.yaml (including all comments and the
     active-stock parameters) is left byte-for-byte untouched. Sets enabled:true,
@@ -206,27 +218,25 @@ def apply_etf_allocation_params(params: np.ndarray, provenance: dict | None = No
     if slot_p is None:
         raise ValueError("vector lacks ETF slots — cannot write etf_allocation")
 
-    with open(CONFIG_FILE) as f:
-        full = yaml.safe_load(f)
+    full = yaml.safe_load(source)
     base = dict(full.get("etf_allocation", {}) or {})
 
-    # Round + drop ~zero buckets for readability; only non-trivial weights are written.
+    # Missing buckets reload with nonzero defaults in _current_params. Preserve zeros.
     regime_weights: dict[str, dict[str, float]] = {}
     for _r, _bw in slot_p["regime_weights"].items():
-        regime_weights[_r] = {_b: round(float(_w), 4) for _b, _w in _bw.items() if _w and _w > 1e-4}
+        regime_weights[_r] = {_b: round(float(_w), 4) for _b, _w in _bw.items()}
     base["enabled"] = True
     base["mode"] = "regime_weights"
     base["regime_weights"] = regime_weights
 
     # Serialize just the etf_allocation sub-tree and replace the existing block.
-    block_body = yaml.dump({"etf_allocation": base}, default_flow_style=False, sort_keys=False)
+    block_body = yaml.safe_dump({"etf_allocation": base}, default_flow_style=False, sort_keys=False)
     prov_lines = ["# ── etf_allocation written by tune-etf-allocation ──"]
     for k, v in (provenance or {}).items():
-        prov_lines.append(f"#   {k}: {v}")
+        prov_lines.extend(f"#   {line}" for line in f"{k}: {v}".splitlines())
     new_block = "\n".join(prov_lines) + "\n" + block_body
 
-    with open(CONFIG_FILE) as f:
-        lines = f.readlines()
+    lines = source.splitlines(keepends=True)
     start = end = None
     for i, ln in enumerate(lines):
         if ln.startswith("etf_allocation:"):
@@ -248,9 +258,7 @@ def apply_etf_allocation_params(params: np.ndarray, provenance: dict | None = No
         lines.append("\n" + new_block)
     else:
         lines[start:end] = [new_block if new_block.endswith("\n") else new_block + "\n"]
-    with open(CONFIG_FILE, "w") as f:
-        f.writelines(lines)
-    print(f"\netf_allocation section updated: {CONFIG_FILE}")
+    return "".join(lines)
 
 
 def _diff_table(

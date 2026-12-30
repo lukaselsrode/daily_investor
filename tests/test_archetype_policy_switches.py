@@ -249,13 +249,12 @@ def test_apply_config_params_persists_archetype_slots(tmp_path, monkeypatch):
     src_cfg = os.path.join(os.path.dirname(__file__), "..", "cfg", "config.yaml")
     tmp_cfg = tmp_path / "config.yaml"
     shutil.copy(src_cfg, tmp_cfg)
-    monkeypatch.setattr(reports, "CONFIG_FILE", str(tmp_cfg))
 
     params = np.asarray(_current_params(), float).copy()
     qc = _ARCH_KEYS.index("quality_compounder")
     params[_num_slot(qc, "harvest_profit_threshold")] = 0.42
     params[_bool_slot(qc, "thesis_exit_requires_confirmation")] = 0.0   # flip True -> False
-    reports.apply_config_params(params)
+    tmp_cfg.write_text(reports.render_config_params(params, tmp_cfg.read_text()))
 
     written = yaml.safe_load(open(tmp_cfg))["archetype_management"]["quality_compounder"]
     assert written["harvest_profit_threshold"] == 0.42

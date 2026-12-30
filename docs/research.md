@@ -127,10 +127,11 @@ active sleeve. Presets define which parameters can move. `RESEARCH_ONLY=1`
 requests the CLI guard against automatic application or LLM review. The interactive
 launcher uses it for auto-tune as well.
 
-**Configuration writes are separate from research.** `APPLY=1` requests a gated
-write. `LLM=1` also requests application, not just a review. Check configuration
-and the generated command with `make -n auto-tune` before running a job. Never use
-`--force-apply` to turn a failed validation into a passing one.
+**Configuration writes are separate from research.** Tuning commands reject
+`--apply` and `--force-apply` before search. `LLM=1` is advisory only. The random
+tuner can export weights to `cfg/config_research_safe.yaml`. Production requires
+the serialized arms from `tuning.promotion.prepare` and paired ladder measurements
+verified by `tuning.promotion.promote`; tournament verdicts cannot authorize it.
 
 ### Tuning speed and the optimizer display
 

@@ -87,13 +87,12 @@ def test_apply_config_params_persists_sizing(tmp_path, monkeypatch):
     src_cfg = os.path.join(os.path.dirname(__file__), "..", "cfg", "config.yaml")
     tmp_cfg = tmp_path / "config.yaml"
     shutil.copy(src_cfg, tmp_cfg)
-    monkeypatch.setattr(reports, "CONFIG_FILE", str(tmp_cfg))
 
     params = constants._current_params().copy()
     params[constants._PS_SLOT_OFFSET]     = 0.11    # max_single_position_pct
     params[constants._PS_SLOT_OFFSET + 1] = 12.0    # max_buys_per_rebalance
     params[constants._PS_SLOT_OFFSET + 2] = 25.0    # max_candidates
-    reports.apply_config_params(params)
+    tmp_cfg.write_text(reports.render_config_params(params, tmp_cfg.read_text()))
 
     written = yaml.safe_load(open(tmp_cfg))
     assert written["risk"]["max_single_position_pct"] == 0.11

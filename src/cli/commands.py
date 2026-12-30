@@ -485,8 +485,8 @@ def cmd_auto_tune_all(
 ) -> None:
     """
     Auto-tune All — staged coordinate-ascent over interaction clusters, then a full
-    windowed validation confirmation. RESEARCH ONLY — never writes config (review the
-    trace + verdict, then apply via the UI or auto-tune --apply on a chosen preset).
+    windowed validation confirmation. RESEARCH ONLY — review the trace + verdict;
+    production promotion requires separate paired evidence.
 
     Long runs: pass --checkpoint NAME so progress survives a kill (resume with
     --resume), and --max-seconds to bound each stage's DE. The projected cost is

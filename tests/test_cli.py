@@ -395,14 +395,11 @@ class TestCliDispatch:
             random_topk=0, lead_vector_paths=None,
         )
 
-    def test_dispatch_auto_tune_with_apply(self):
+    def test_dispatch_auto_tune_refuses_legacy_apply(self):
         with patch("cli.commands.cmd_auto_tune") as mock_cmd:
-            cli_main(["auto-tune", "120", "--apply"])
-        mock_cmd.assert_called_once_with(
-            n_days=120, mode=None, apply=True, force_apply=False, llm_review=False,
-            scope="overall_strategy", preset=None, regime_scope="all",
-            random_topk=0, lead_vector_paths=None,
-        )
+            with pytest.raises(SystemExit, match="promotion evidence"):
+                cli_main(["auto-tune", "120", "--apply"])
+        mock_cmd.assert_not_called()
 
     def test_dispatch_auto_tune_with_scope(self):
         with patch("cli.commands.cmd_auto_tune") as mock_cmd:

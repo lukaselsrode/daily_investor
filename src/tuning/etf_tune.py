@@ -3,9 +3,9 @@ tuning/etf_tune.py — Gated ETF/core-sleeve allocation tournament.
 
 Brings the active-sleeve research discipline to the ETF sleeve: generate candidate
 regime-aware bucket allocations, evaluate each on a train/val split, then run the
-winner through the SAME six gates that protect active-stock config writes
+winner through the SAME six research checks used for active stocks
 (train/val · incumbent-relative · turnover · paired random-window · multi-horizon ·
-stress gauntlet). Nothing is written unless a candidate clears every gate.
+stress gauntlet). These are not the production promotion ladder.
 
 Candidates are full param vectors with the ETF slots set (enabled=1 for tuned, 0 for
 the incumbent). Because run_simulation reads the ETF slots when scope=="etf_allocation",
@@ -31,11 +31,9 @@ from .constants import (
     _current_params,
 )
 from .gauntlet import stress_gauntlet
-from .reports import apply_etf_allocation_params
 from .tuner import (
     multi_horizon_confirm,
     paired_random_window_gate,
-    should_apply_tuned_config,
     validate_tuned_params,
 )
 
@@ -235,7 +233,7 @@ def run_etf_allocation_tune(
     seed: int = 42,
     mode: str | None = None,
 ) -> dict:
-    """Generate ETF allocation candidates, gate them, and (optionally) write the winner.
+    """Generate ETF allocation candidates and gate them for further research.
 
     Returns a result dict with the candidate table, the selected candidate (or None),
     per-gate outcomes, and whether config was written.
@@ -314,9 +312,8 @@ def run_etf_allocation_tune(
         selected = r
         break
 
-    written = False
     if selected is not None:
-        print(f"\n  ✓ {selected['candidate_id']} PASSED ALL GATES")
+        print(f"\n  ✓ {selected['candidate_id']} PASSED TOURNAMENT CHECKS")
         print(
             format_etf_sleeve_diagnostics(
                 _sim_for_score(selected["report"]),
@@ -324,20 +321,8 @@ def run_etf_allocation_tune(
                 current_weights=(inc_report.train_result.etf_final_weights or {}),
             )
         )
-        if should_apply_tuned_config(apply, True, bcfg, force_apply):
-            apply_etf_allocation_params(
-                selected["vector"],
-                provenance={
-                    "candidate_id": selected["candidate_id"],
-                    "source": selected["source"],
-                    "universe_mode": "configured_only",
-                    "val_excess_vs_spy": f"{selected['val_excess']:+.4f}",
-                    "n_days": n_days,
-                },
-            )
-            written = True
-        else:
-            print("\n  (--apply not set or gates require it — config NOT written)")
+        if apply or force_apply or bcfg.get("auto_apply_if_valid"):
+            print("Config NOT written: ETF tournament results are not promotion evidence.")
     else:
         print("\n  ✗ No candidate passed all gates — config unchanged.")
         _save_etf_leads(rows[:3])
@@ -346,7 +331,7 @@ def run_etf_allocation_tune(
         "rows": rows,
         "selected": selected,
         "gate_log": gate_log,
-        "config_written": written,
+        "config_written": False,
         "incumbent_report": inc_report,
     }
 

@@ -302,8 +302,8 @@ def test_apply_etf_allocation_writes_only_etf_section(tmp_path, monkeypatch):
     for k in range(21):
         vec[_ETF_WEIGHT_SLOT_OFFSET + k] = 0.4 if (k % 7 == 0) else 0.1
 
-    monkeypatch.setattr(reports, "CONFIG_FILE", str(tmp_cfg))
-    reports.apply_etf_allocation_params(vec, provenance={"candidate_id": "test", "n_days": 365})
+    tmp_cfg.write_text(reports.render_etf_allocation_params(
+        vec, tmp_cfg.read_text(), provenance={"candidate_id": "test", "n_days": 365}))
 
     with open(tmp_cfg) as f:
         after = yaml.safe_load(f)

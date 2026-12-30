@@ -4,7 +4,7 @@ cli/main.py — Thin CLI dispatcher.
 New-style invocation:
   python -m cli run
   python -m cli backtest 365
-  python -m cli auto-tune 180 --apply
+  python -m cli auto-tune 180 --research-only
   python -m cli tune 120 --objective calmar
   python -m cli stability-scan
   python -m cli report
@@ -205,7 +205,13 @@ def _etf_sleeve_reports(n_days: int, mode: str | None, *param_sets):
     return [run_backtest_report(_pc, p, _tr, _vl, scope="etf_allocation") for p in param_sets]
 
 
+def _reject_tune_write(rest: list[str]) -> None:
+    if set(rest) & {"--apply", "--force-apply"}:
+        sys.exit("Tuning is research only. Production requires separate promotion evidence.")
+
+
 def _cmd_tune(rest: list[str]) -> None:
+    _reject_tune_write(rest)
     from cli.commands import cmd_tune
 
     if not rest or not rest[0].isdigit():
@@ -224,13 +230,14 @@ def _cmd_tune(rest: list[str]) -> None:
 
 
 def _cmd_auto_tune(rest: list[str]) -> None:
+    _reject_tune_write(rest)
     from cli.commands import cmd_auto_tune
 
     if "--research-only" in rest:
         from util import BACKTEST_PARAMS
 
         if (
-            set(rest) & {"--apply", "--force-apply", "--llm-review"}
+            "--llm-review" in rest
             or BACKTEST_PARAMS.get("auto_apply_if_valid")
             or BACKTEST_PARAMS.get("llm_review_enabled")
         ):
@@ -238,8 +245,8 @@ def _cmd_auto_tune(rest: list[str]) -> None:
     cmd_auto_tune(
         n_days=int(rest[0]) if rest and rest[0].isdigit() else 90,
         mode=_flag_value(rest, "--mode"),
-        apply="--apply" in rest,
-        force_apply="--force-apply" in rest,
+        apply=False,
+        force_apply=False,
         llm_review="--llm-review" in rest,
         scope=_flag_value(rest, "--scope") or "overall_strategy",
         preset=_flag_value(rest, "--preset"),
@@ -250,6 +257,7 @@ def _cmd_auto_tune(rest: list[str]) -> None:
 
 
 def _cmd_tune_etf_allocation(rest: list[str]) -> None:
+    _reject_tune_write(rest)
     n_days = int(_flag_value(rest, "--days") or 1250)
     _mode = _flag_value(rest, "--mode") or "regime"
     if _flag_value(rest, "--universe") == "curated_exploration":
@@ -267,8 +275,6 @@ def _cmd_tune_etf_allocation(rest: list[str]) -> None:
         n_days=n_days,
         preset="etf_defensive_only" if _mode == "defensive" else "etf_allocation",
         random_topk=int(_flag_value(rest, "--random-topk") or 10),
-        apply="--apply" in rest,
-        force_apply="--force-apply" in rest,
         seed=int(_flag_value(rest, "--seed") or 42),
     )
 
@@ -307,6 +313,7 @@ def _cmd_interaction_screen(rest: list[str]) -> None:
 
 
 def _cmd_auto_tune_all(rest: list[str]) -> None:
+    _reject_tune_write(rest)
     from cli.commands import cmd_auto_tune_all
 
     _cl = _flag_value(rest, "--clusters")
@@ -525,7 +532,7 @@ COMMANDS
   fmp <SUB>                FMP cache operations (status, backfill, validate)
   snapshots <SUB>          snapshot maintenance (sub: rescore)
   tune-etf-allocation      Gated ETF/core sleeve allocation tournament (--days, --mode regime|defensive,
-                           --universe configured_only, --random-topk N, --apply)
+                           --universe configured_only, --random-topk N; no writes)
   report-etf-allocation    Print ETF/core sleeve diagnostics for the current config (--days)
 
 TUNING CHARTS (interactive terminals; DAILY_INVESTOR_TUI=0 disables)
@@ -553,9 +560,8 @@ OPTIONS (run / fetch-data)
                            skip local Robinhood login; useful for public-data recovery runs.
 
 OPTIONS (tune / auto-tune)
-  --apply                  Write config.yaml if validation passes
-  --force-apply            Write config.yaml unconditionally
-  --llm-review             Add Claude second-opinion review
+  --apply / --force-apply  Rejected: production requires separate promotion evidence
+  --llm-review             Advisory second opinion only; never writes config
   --scope SCOPE            overall_strategy (default) or active_sleeve_compounding
   --regime-scope SCOPE     all (default), bullish, neutral, or defensive (bearish accepted as an alias for defensive)
   --preset NAME[+NAME...]  Restrict tunable params to a preset; compose several with '+'

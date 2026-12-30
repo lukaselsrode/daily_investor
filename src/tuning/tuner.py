@@ -1,9 +1,8 @@
 """
 tuning/tuner.py — ParameterTuner and module-level run_tuner / run_auto_tune.
 
-Module-level functions (run_tuner, run_auto_tune, validate_tuned_params,
-should_apply_tuned_config) are the canonical implementations. ParameterTuner
-is a thin typed wrapper over them.
+ParameterTuner wraps the research entry points. Production promotion is a
+separate action requiring paired ladder evidence, never a tournament side effect.
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ from .objective import _run_single, gate_simulation
 from .reports import (
     apply_config_params,
     build_llm_review_payload,
-    merge_llm_recommendation_with_config,
     request_llm_tune_review,
     validate_llm_review_response,
 )
@@ -41,8 +39,7 @@ from .results import AutoTuneResult, TuneResult
 logger = logging.getLogger(__name__)
 
 # Gate outcome of the most recent run_auto_tune() call — (passed, reasons).
-# ParameterTuner.auto_tune() consumes this so AutoTuneResult.validation_passed /
-# config_written mirror the EXACT predicate the write used (the gates now include
+# ParameterTuner.auto_tune() consumes this so validation_passed mirrors the gates (including
 # incumbent-relative and random-window checks that a recompute would have to
 # duplicate, including a second multi-day data load).
 _LAST_GATE_OUTCOME: tuple[bool, list[str]] | None = None
@@ -758,17 +755,6 @@ def _print_tournament_table(rows: list[dict], selected_id: str | None) -> None:
         )
 
 
-def should_apply_tuned_config(
-    apply_flag: bool,
-    validation_passed: bool,
-    backtest_cfg: dict,
-    force_apply: bool = False,
-) -> bool:
-    if force_apply:
-        return True
-    return validation_passed and (apply_flag or backtest_cfg.get("auto_apply_if_valid", False))
-
-
 # ---------------------------------------------------------------------------
 # Single-objective public entry point
 # ---------------------------------------------------------------------------
@@ -842,11 +828,7 @@ def _llm_review_step(
     train_report: BacktestReport,
     precomp,
 ) -> None:
-    """Optional advisory LLM review of the tournament outcome (extracted from
-    run_auto_tune). Prints the recommendation; with llm_review_apply set it may
-    merge proposed adjustments into config.yaml. Never raises — the tune's own
-    gate verdict must not depend on a remote model being reachable."""
-    llm_apply = bp.get("llm_review_apply", False)
+    """Advisory only. Adjustments are new, unevaluated candidates, never writes."""
     print(
         f"\n[LLM review] Sending candidates to {bp.get('llm_review_model', 'claude-sonnet-4-6')} …"
     )
@@ -905,21 +887,8 @@ def _llm_review_step(
             if response.get("risk_warnings"):
                 for w in response["risk_warnings"]:
                     print(f"  ⚠ {w}")
-            if (
-                llm_apply
-                and response.get("apply_candidate_as_is")
-                and response.get("proposed_adjustments")
-            ):
-                import yaml as _yaml
-
-                from util import CONFIG_FILE
-
-                with open(CONFIG_FILE) as f:
-                    cfg = _yaml.safe_load(f)
-                merged = merge_llm_recommendation_with_config(cfg, response)
-                with open(CONFIG_FILE, "w") as f:
-                    _yaml.dump(merged, f, default_flow_style=False, sort_keys=False)
-                print("[LLM review] Adjustments applied to config.yaml")
+            if response.get("proposed_adjustments"):
+                print("[LLM review] Advisory only; no adjustments applied.")
     except Exception as e:
         print(f"[LLM review] Failed ({e}) — continuing without LLM input")
 
@@ -944,9 +913,7 @@ def run_auto_tune(
     Run Sharpe + Calmar optimizations, then a candidate TOURNAMENT (the optima,
     sharpe/calmar blends, and incumbent blends — see build_tournament_candidates)
     evaluated on the held-out split; the best gate-passing, Pareto-non-dominated
-    candidate is selected. Writes config.yaml only when the selected candidate
-    passes every gate (split + incumbent-relative + random-window) and
-    apply=True or auto_apply_if_valid=True.
+    candidate is selected. Legacy apply flags do not authorize production writes.
 
     Returns (selected_params, sharpe_result, calmar_result, selected_result,
     sharpe_params, calmar_params) — the first/fourth slots held the blind
@@ -1145,7 +1112,6 @@ def run_auto_tune(
             )
 
     use_llm = llm_review or bp.get("llm_review_enabled", False)
-    final_params = selected_params
 
     if use_llm:
         _llm_review_step(
@@ -1160,14 +1126,8 @@ def run_auto_tune(
             precomp,
         )
 
-    if should_apply_tuned_config(apply, validation_passed, bp, force_apply=force_apply):
-        apply_config_params(final_params)
-    elif apply and not validation_passed:
-        print("Config NOT written: validation gates failed. Use --force-apply to override.")
-    else:
-        print(
-            "Config NOT written (--apply requires validation to pass; use --force-apply to override)."
-        )
+    if apply or force_apply or bp.get("auto_apply_if_valid"):
+        print("Config NOT written: tournament results are not promotion evidence.")
 
     # Tuple shape preserved for callers: slots [0]/[3] carried the blind average
     # before the tournament; they now carry the SELECTED candidate.
@@ -1268,16 +1228,10 @@ class ParameterTuner:
         )
         avg_params, sharpe_result, calmar_result, avg_result, sharpe_params, calmar_params = raw
 
-        # run_auto_tune stashes the exact gate outcome it used for the write decision
+        # run_auto_tune stashes the exact tournament gate outcome
         # (absolute + incumbent-relative + random-window gates) before it returns;
         # consume it rather than recomputing an approximation that could disagree.
         validation_passed, validation_reasons = _LAST_GATE_OUTCOME or (False, [])
-
-        # Mirror the EXACT predicate run_auto_tune uses before writing (it also
-        # writes on auto_apply_if_valid, which the old flag ignored).
-        config_written = should_apply_tuned_config(
-            apply, validation_passed, BACKTEST_PARAMS, force_apply=force_apply
-        )
 
         return AutoTuneResult(
             avg_params=avg_params,
@@ -1289,9 +1243,9 @@ class ParameterTuner:
             n_days=n_days,
             validation_passed=validation_passed,
             validation_reasons=validation_reasons,
-            config_written=config_written,
+            config_written=False,  # Tournament validation is research only.
             active_params=self._active_param_names(scope, preset),
         )
 
-    def apply_params(self, params: np.ndarray) -> None:
-        apply_config_params(params)
+    def apply_params(self, params: np.ndarray, **promotion_inputs) -> None:
+        apply_config_params(params, **promotion_inputs)

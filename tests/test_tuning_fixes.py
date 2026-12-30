@@ -163,12 +163,7 @@ def test_apply_config_params_round_trips_every_slot(tmp_path):
         f"{unperturbed} — adjust _perturbed_full_vector"
     )
 
-    orig_reports_cfg = reports.CONFIG_FILE
-    reports.CONFIG_FILE = str(tmp_cfg)
-    try:
-        reports.apply_config_params(target)
-    finally:
-        reports.CONFIG_FILE = orig_reports_cfg
+    tmp_cfg.write_text(reports.render_config_params(target, tmp_cfg.read_text()))
 
     # Reload the written config through the SAME loader chain the tuner uses to BUILD
     # vectors: util module constants → tuning.constants._current_params().
@@ -266,8 +261,7 @@ def test_score_weight_normalization_is_gate_equivalent(tmp_path, monkeypatch):
     src_cfg = os.path.join(os.path.dirname(__file__), "..", "cfg", "config.yaml")
     tmp_cfg = tmp_path / "config.yaml"
     shutil.copy(src_cfg, tmp_cfg)
-    monkeypatch.setattr(reports, "CONFIG_FILE", str(tmp_cfg))
-    reports.apply_config_params(base)
+    tmp_cfg.write_text(reports.render_config_params(base, tmp_cfg.read_text()))
     with open(tmp_cfg) as f:
         written = yaml.safe_load(f)
     w = written["score_weights"]
@@ -1092,28 +1086,25 @@ def test_effective_bounds_clamps_config_min_and_max(monkeypatch):
 # Fix 6c — config_written mirrors the predicate the write actually uses
 # ---------------------------------------------------------------------------
 
-def test_config_written_flag_matches_write_predicate(monkeypatch):
-    from util import BACKTEST_PARAMS
-
+def test_tournament_pass_is_not_a_production_write(monkeypatch):
     tt, _ = _patch_auto_tune_revalidation(monkeypatch, validator_result=(True, []))
-    auto_apply = bool(BACKTEST_PARAMS.get("auto_apply_if_valid", False))
+    monkeypatch.setitem(tt.BACKTEST_PARAMS, "auto_apply_if_valid", True)
 
     res = tt.ParameterTuner().auto_tune(n_days=90, apply=True)
     assert res.validation_passed is True
-    assert res.config_written is True, "apply + passing validation writes config"
+    assert res.config_written is False
 
     res = tt.ParameterTuner().auto_tune(n_days=90, apply=False)
-    assert res.config_written is auto_apply, (
-        "without --apply the write happens iff backtest.auto_apply_if_valid — the old "
-        "flag ignored that branch"
-    )
+    assert res.validation_passed is True
+    assert res.config_written is False
 
 
-def test_config_written_flag_true_on_force_apply_despite_failed_validation(monkeypatch):
+def test_force_apply_cannot_override_failed_validation(monkeypatch):
     tt, _ = _patch_auto_tune_revalidation(monkeypatch, validator_result=(False, ["nope"]))
     res = tt.ParameterTuner().auto_tune(n_days=90, apply=False, force_apply=True)
     assert res.validation_passed is False
-    assert res.config_written is True, "force_apply writes unconditionally"
+    assert res.validation_reasons == ["nope"]
+    assert res.config_written is False
 
 
 # ---------------------------------------------------------------------------
