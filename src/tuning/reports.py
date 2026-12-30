@@ -428,7 +428,7 @@ def staged_lines(staged, *, compact=False):
     if staged.noise_count:
         yield f"Noise band: {staged.noise_band:.4f} · measured n={staged.noise_count} (max non-replicating gain)"
     else:
-        yield "Noise band: UNMEASURED · no valid non-replicating draws"
+        yield "Noise band: UNMEASURED · promotion blocked (no noise draws)"
     if staged.selection_floor > staged.noise_band + staged.min_improve:
         yield "Failed checks raised the selection floor, not the noise band."
     yield (

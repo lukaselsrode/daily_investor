@@ -166,6 +166,7 @@ def test_staged_cli_and_small_reliability_view(monkeypatch, capsys):
             assert "Holdout gate reason" in frames[-1].splitlines()[-2]
             await pilot.press("home", "2")
             assert "Validation" in app.frame.plain
+            assert "research only" in app.frame.plain
             await pilot.press("q")
 
     asyncio.run(inspect())
@@ -210,6 +211,7 @@ def test_dashboard_replays_staged_evidence_without_search_or_comparison(monkeypa
         async with app.run_test(size=(64, 15)) as pilot:
             await pilot.press("4")
             assert "Noise band: UNMEASURED" in app.frame.plain
+            assert "promotion blocked" in app.frame.plain
             assert "INCONCLUSIVE" in app.frame.plain
             assert "Clearance +0.4000" in app.frame.plain
             await pilot.press("q")

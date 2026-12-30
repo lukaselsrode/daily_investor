@@ -616,7 +616,7 @@ def _print_tune_work(work):
 
 def _print_validation(v, candidate):
     subject = "Proposed settings" if candidate else "Current settings (no replacement selected)"
-    print(f"\n{subject} — VERDICT: {v['verdict']}")
+    print(f"\n{subject} — VERDICT: {v['verdict']} (research only)")
     if "scan_error" in v:
         print(textwrap.fill(f"No reliable comparison. {v['scan_error']}", width=78))
         return
@@ -643,9 +643,11 @@ def _print_validation(v, candidate):
         )
         for period, result in (("train", report.train_result), ("val", report.validation_result)):
             excess = result.active_excess_return
+            sleeve = "active"
             if excess is None:
                 excess = result.total_return - result.benchmark_twr
-            print(f"  {period}: excess-vs-SPY {excess:+.2%}")
+                sleeve = "portfolio"
+            print(f"  {period}: {sleeve} excess-vs-SPY {100 * excess:+.2f} pp")
     if "incumbent_robust_score" in v:
         print(f"Paired robust score change: {v['robust_score'] - v['incumbent_robust_score']:+.6f}")
     frame = v.get("horizon_df")

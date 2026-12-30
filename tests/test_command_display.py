@@ -138,6 +138,22 @@ def test_validation_display_shows_units_and_preserves_source_table(capsys):
     assert frame.at[0, "% beating"] == 0.75
 
 
+def test_research_verdict_labels_which_excess_it_reports(capsys):
+    from types import SimpleNamespace
+
+    report = SimpleNamespace(
+        train_result=SimpleNamespace(active_excess_return=-0.03),
+        validation_result=SimpleNamespace(active_excess_return=None, total_return=0.09, benchmark_twr=0.05),
+    )
+    commands._print_validation(
+        dict(verdict="PASS", report=report, robust_score=0.1, overfit_score=0, oos_passed=True), True
+    )
+    text = capsys.readouterr().out
+    assert "VERDICT: PASS (research only)" in text
+    assert "train: active excess-vs-SPY -3.00 pp" in text
+    assert "val: portfolio excess-vs-SPY +4.00 pp" in text
+
+
 def test_refresh_runtime_compares_like_units():
     report = dict(
         seconds=7210,

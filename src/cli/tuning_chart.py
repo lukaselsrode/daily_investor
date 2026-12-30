@@ -399,6 +399,7 @@ class TuningChart(App):
                         {"PASS": MINT, "REJECT": RED, "INCONCLUSIVE": GOLD}[c.verdict],
                     ),
                     (c.name, "bold"),
+                    (" · research only", DIM),
                     ("   " + (c.reasons[0] if c.reasons else ""), DIM),
                 )
             )
