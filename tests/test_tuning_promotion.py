@@ -175,6 +175,76 @@ def test_scope_is_part_of_confirmation(target, panel, candidate):
                                             precomp=panel, evidence=evidence)
 
 
+def _promote_active(vector, panel, **options):
+    from tuning.promotion import prepare
+
+    scope = "active_sleeve_compounding"
+    proposal = prepare(vector, panel, scope=scope, **options)
+    reports.apply_config_params(vector, precomp=panel, evidence=ladder(proposal), scope=scope, **options)
+    return proposal
+
+
+def test_active_scope_allows_metric_threshold_change(target, panel):
+    vector = constants._current_params()
+    vector[5] = 0.7234
+    proposal = _promote_active(vector, panel)
+    assert target.read_text() == proposal.yaml
+    assert yaml.safe_load(proposal.yaml)["metric_threshold"] == vector[5]
+
+
+@pytest.mark.parametrize("delta", [0.01, 1e-9])  # including a change hidden by YAML rounding
+def test_active_scope_rejects_in_bounds_index_change(target, panel, delta):
+    before = target.read_bytes()
+    vector = constants._current_params()
+    vector[5] = 0.7234
+    idx = constants._CONFIG_PATH_TO_PARAM_IDX["index_pct"]
+    vector[idx] -= delta
+    lo, hi = constants._effective_bounds("active_sleeve_compounding")[idx]
+    assert lo <= vector[idx] <= hi
+    with pytest.raises(PermissionError, match="frozen or out-of-scope parameter: index_pct"):
+        _promote_active(vector, panel)
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("path,remove", [
+    *((path, False) for path in sorted(constants.ACTIVE_SLEEVE_FROZEN)),
+    ("risk.min_index_pct", True),
+])
+def test_active_scope_rechecks_serialized_paths(target, panel, monkeypatch, path, remove):
+    from tuning import promotion as p
+
+    before = target.read_bytes()
+    vector = constants._current_params()
+    vector[5] = 0.7234
+    render = reports.render_config_params
+
+    def drift(params, source):
+        cfg = yaml.safe_load(render(params, source))
+        if remove:
+            del cfg["risk"]["min_index_pct"]
+        else:
+            reports._set_config_path(cfg, path, p._get(cfg, path) - 0.01)
+        return yaml.safe_dump(cfg)
+
+    monkeypatch.setattr(reports, "render_config_params", drift)
+    # Regime overrides trigger the scale gate; supply complete, unchanged distributions.
+    sample = (0.0, 1.0)
+    calibration = tuple(p.Distribution(pop, metric, sample, sample) for pop, metric in p.SCALE_GATES)
+    with pytest.raises(PermissionError, match=f"serialized {path} frozen"):
+        _promote_active(vector, panel, calibration=calibration)
+    assert target.read_bytes() == before
+
+
+def test_overall_scope_allows_index_change(target, panel):
+    from tuning.promotion import prepare
+
+    vector = constants._current_params()
+    vector[constants._CONFIG_PATH_TO_PARAM_IDX["index_pct"]] = 0.89
+    proposal = prepare(vector, panel)
+    reports.apply_config_params(vector, precomp=panel, evidence=ladder(proposal))
+    assert yaml.safe_load(target.read_text())["index_pct"] == 0.89
+
+
 @pytest.mark.parametrize("change", ["payload", "vector", "data", "config", "incumbent", "override",
                                     "evidence", "legacy", "nonfinite", "bounds", "frozen", "exit_config"])
 def test_stale_or_unbound_inputs_refused(target, panel, candidate, change, monkeypatch):

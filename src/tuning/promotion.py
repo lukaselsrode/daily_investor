@@ -169,6 +169,14 @@ def _get(cfg, path):
     return cfg
 
 
+def _frozen_value(cfg, path) -> str | None:
+    """Keep an absent optional path distinct from an explicit YAML null."""
+    try:
+        return _json(_get(cfg, path))
+    except KeyError:
+        return None
+
+
 def _remap(before, after, calibration):
     samples = {(s.population, s.metric): s for s in calibration}
     _require(samples.keys() == SCALE_GATES.keys() and len(samples) == len(calibration),
@@ -232,11 +240,13 @@ def prepare(params, precomp: PrecomputedData, *, etf=False, provenance=None,
     _require(all(lo <= a <= b <= hi for (lo, hi), (a, b) in zip(tc.BOUNDS, bounds, strict=True)),
              "invalid configured bounds")
     frozen = before["tuning"]["frozen_parameters"]
+    scope_frozen = tc.ACTIVE_SLEEVE_FROZEN if scope == "active_sleeve_compounding" else frozenset()
     for path, idx in tc._CONFIG_PATH_TO_PARAM_IDX.items():
         lo, hi = bounds[idx]
         _require(lo <= v[idx] <= hi, f"{path} outside bounds")
         if v[idx] != original[idx]:
-            _require(path not in frozen and path.startswith("etf_allocation.") == etf,
+            _require(path not in frozen and path not in scope_frozen
+                     and path.startswith("etf_allocation.") == etf,
                      f"frozen or out-of-scope parameter: {path}")
     if etf:
         _require(v[tc._ETF_ENABLED_SLOT] == 1 and not enable_oc and not calibration, "invalid ETF bundle")
@@ -270,6 +280,9 @@ def prepare(params, precomp: PrecomputedData, *, etf=False, provenance=None,
             training = _dump(forced)
 
     _require(before != after, "no change after serialization")
+    # Passive allocation paths can exist in YAML without a tunable vector slot.
+    for path in scope_frozen:
+        _require(_frozen_value(after, path) == _frozen_value(before, path), f"serialized {path} frozen")
     for path, idx in tc._CONFIG_PATH_TO_PARAM_IDX.items():
         if not etf and path.startswith("etf_allocation.regime_weights."):
             continue  # stock render never edits the sleeve
