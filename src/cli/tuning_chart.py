@@ -18,7 +18,7 @@ RED = "#ff989c"
 
 
 def load_history(study):
-    from util import STABILITY_PARAMS
+    from util import STABILITY_PARAMS  # the config loader can rebind this after chart import
 
     if study.history:
         return
@@ -211,6 +211,15 @@ class TuningChart(App):
                 DIM,
             )
         )
+        if s.polish is not None and s.de.requested:
+            for phase, budget in ((s.de, f"/{s.budget:,}"), (s.polish, "")):
+                rows.append(
+                    Text(
+                        f" {phase.name} {phase.calls:,}{budget} · {phase.elapsed:.2f}s · "
+                        f"{phase.sims:,}/{phase.requested:,} sims run/requested · {phase.hits:,} hits",
+                        DIM,
+                    )
+                )
         x = np.asarray(s.scores)
         y = (
             np.full(len(x), s.incumbent)

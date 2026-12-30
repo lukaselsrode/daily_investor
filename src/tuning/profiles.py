@@ -108,14 +108,19 @@ def total_simulations(run_matrix: list[dict]) -> int:
 
 
 def sims_per_objective_call(run_matrix: list[dict]) -> int:
-    """Simulation runs behind ONE DE objective evaluation (one robust-scan).
+    """Window requests behind ONE DE objective evaluation (one robust-scan).
 
-    One objective call runs exactly n_windows simulations per matrix cell —
+    One objective call requests n_windows per cell before eligibility caps and reuse —
     `weight_samples` is consumed only by the UI weight tuner, never by the DE
     path, so multiplying it in (as this once did) overstated the DE cost by up
     to 40× on the standard profile.
     """
     return total_simulations(run_matrix)
+
+
+def de_budget(maxiter: int, popsize: int, free_dims: int) -> int:
+    """SciPy's default population, initialization plus generations, before polish."""
+    return (maxiter + 1) * max(5, popsize * max(1, free_dims))
 
 
 def projected_tune_cost(
@@ -125,32 +130,64 @@ def projected_tune_cost(
     popsize: int,
     n_params: int | list[int] | tuple[int, ...] = 5,
     n_stages: int = 1,
+    joint_params: int | None = None,
 ) -> dict:
-    """Rough cost projection for a differential-evolution tune.
+    """Fresh-run budgets in requested windows, not predicted simulator invocations.
 
-    scipy's DE evaluates roughly (maxiter + 1) × popsize × n_params candidates per
-    stage, each costing one full robust-scan. `n_params` may be an int (every stage
-    assumed the same dimensionality) or a sequence with ONE ENTRY PER STAGE — the
-    interaction clusters span 3-10 active dims, so the old flat default of 5
-    misstated real stage costs by up to 2×. When a sequence is given it defines the
-    stage count and `n_stages` is ignored. Returns per-stage (lists) and total
-    sim-run counts so a caller can announce the price BEFORE loading data and
-    committing hours.
+    n_params counts free (unequal-bound) dimensions per launched search. sims_total
+    stays DE-only for single-search callers. For staged runs pass the selected
+    union separately: only multiple promoted marginals trigger that search.
+    Replication and anti-ratchet are upper bounds; polish is data-dependent.
     """
     per_call = sims_per_objective_call(run_matrix)
     if isinstance(n_params, (list, tuple)):
-        dims = [max(1, int(d)) for d in n_params] or [1]
+        dims = list(n_params)
     else:
-        dims = [max(1, int(n_params))] * max(1, int(n_stages))
-    evals = [(int(maxiter) + 1) * int(popsize) * d for d in dims]
+        dims = [n_params] * n_stages
+    evals = [de_budget(maxiter, popsize, d) for d in dims]
     sims = [per_call * e for e in evals]
+    joint = (
+        de_budget(maxiter, popsize, joint_params)
+        if len(dims) > 1 and joint_params is not None
+        else 0
+    )
+    standard = total_simulations(expand_run_matrix("standard", "mixed"))
     return {
         "sims_per_objective_call": per_call,
         "evals_per_stage": evals,
         "sims_per_stage": sims,
         "stages": len(dims),
         "sims_total": sum(sims),
+        "baseline_sims": 2 * per_call,
+        "joint_evals": joint,
+        "joint_sims": joint * per_call,
+        "replication_sims": (len(dims) + bool(joint)) * per_call,
+        "anti_ratchet_sims": per_call if dims else 0,
+        "polish_sims": None,
+        "confirmation_per_arm": standard,
+        "control_per_arm": standard,
     }
+
+
+def staged_cost(clusters, run_matrix, scope, maxiter, popsize):
+    """Budget actual free slots, with a separate worst-case joint search."""
+    from .constants import _effective_bounds, _get_active_indices
+
+    def free_dims(preset):
+        active = _get_active_indices(scope, preset=preset)
+        if not active:  # _tune_subset skips an empty preset, not equal bounds
+            return None
+        bounds = _effective_bounds(scope, preset=preset)
+        return sum(bounds[i][0] != bounds[i][1] for i in active)
+
+    dims = [d for c in clusters if (d := free_dims(c)) is not None]
+    return projected_tune_cost(
+        run_matrix,
+        maxiter=maxiter,
+        popsize=popsize,
+        n_params=dims,
+        joint_params=free_dims("+".join(clusters)) if len(dims) > 1 else None,
+    )
 
 
 def effort_caption(
@@ -182,6 +219,6 @@ def effort_caption(
         f"{_HORIZON_LABELS.get(horizon, horizon)}: "
         f"{n_horizons} horizons × {n_seeds} seeds = "
         f"{n_cells} cells × {matrix[0]['n_windows']} windows = "
-        f"**{n_sims} simulations** "
+        f"**{n_sims} requested simulations** "
         f"(weight_samples={rp['weight_samples']} — used only by the UI weight tuner)"
     )

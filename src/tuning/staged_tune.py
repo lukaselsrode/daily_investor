@@ -344,12 +344,14 @@ def run_staged_tune(
     # Never use stored scores as controls, even for a stage-zero warm start or a
     # completed run. Rebuild telemetry's paired control on the same fresh scan.
     try:
-        orig_score = _robust_score(
+        orig_score = telemetry.measure(
+            "baseline", _robust_score,
             precomp, original, run_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
         )
         if ckpt is None:
             _checked_score(orig_score, "original incumbent")
-        baseline_check = _robust_score(
+        baseline_check = telemetry.measure(
+            "replication baseline", _robust_score,
             precomp,
             original,
             check_matrix,
@@ -414,8 +416,15 @@ def run_staged_tune(
 
     def _replicates(params) -> tuple[bool, float]:
         """Disjoint-seed re-evaluation: does the candidate also beat the incumbent there?"""
-        check = _robust_score(
-            precomp, params, check_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
+        check = telemetry.measure(
+            "replication",
+            _robust_score,
+            precomp,
+            params,
+            check_matrix,
+            scope,
+            regime_scope,
+            oc_enabled_override=_oc_ov,
         )
         _checked_score(check, "candidate replication")
         return bool(check > baseline_check + min_improve), check
@@ -440,7 +449,7 @@ def run_staged_tune(
         return _cb, warm
 
     # ── Phase 1: marginals, every cluster against the FROZEN incumbent ────────────
-    total = len(ordered) + 1  # + final joint pass
+    total = len(ordered)  # marginal stages; the joint pass is conditional
     done = resumed_stages
     t_stage = time.time()
     for idx, c in enumerate(ordered):
@@ -586,9 +595,8 @@ def run_staged_tune(
             if joint_ok:
                 best = joint.params.copy()
                 best_score = joint.score
-    done += 1
-    if progress_callback:
-        progress_callback(done, total, "final joint re-tune")
+        if progress_callback:
+            progress_callback(done + 1, total + 1, "final joint re-tune")
 
     # ── Anti-ratchet: the result must beat the ORIGINAL incumbent, not a re-baselined
     # one. Without this, running rounds back-to-back walks uphill on noise — each round
@@ -596,7 +604,9 @@ def run_staged_tune(
     if out.accepted_clusters:
         _checked_score(best_score, "final candidate")
         candidate = [] if study else None
-        final_vs_orig = _robust_score(
+        final_vs_orig = telemetry.measure(
+            "anti-ratchet",
+            _robust_score,
             precomp,
             best,
             check_matrix,
@@ -776,9 +786,13 @@ def validate_full_windowed(
                 continue
             if label != "control":
                 phase = f"{label} OOS report"
-                out[prefix + "report"] = _report(precomp, vector, split, scope, override)
+                out[prefix + "report"] = telemetry.measure(
+                    phase, _report, precomp, vector, split, scope, override
+                )
             phase = f"{label} scan"
-            scan = run_robust_scan(
+            scan = telemetry.measure(
+                "confirmation" if label == "candidate" else label,
+                run_robust_scan,
                 holdout,
                 params=vector,
                 run_matrix=matrix,

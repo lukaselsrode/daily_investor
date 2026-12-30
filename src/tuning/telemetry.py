@@ -5,19 +5,25 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from backtesting.search_workspace import SimulationCounts, count_simulations
 from core import progress
+
+from .profiles import de_budget
 
 if TYPE_CHECKING:
     from .staged_tune import StagedTuneResult
 
+_recording: ContextVar[Study | None] = ContextVar("tune_study", default=None)
+
 
 def current():
-    return getattr(progress.observation_scope(), "study", None)
+    return _recording.get() or getattr(progress.observation_scope(), "study", None)
 
 
 @contextmanager
@@ -30,14 +36,48 @@ def diagnostic():
 
 
 @dataclass
+class Phase(SimulationCounts):
+    name: str
+    search: str = ""
+    started: float = field(default_factory=lambda: time.monotonic())
+    calls: int = 0
+    elapsed: float = 0.0
+    done: bool = False
+
+    def finish(self):
+        self.elapsed = time.monotonic() - self.started
+        self.done = True
+
+
+def measure(name, fn, *args, **kwargs):
+    """Observe a non-optimizer scan/report, including partially failed work."""
+    study = current()
+    if study is None:
+        return fn(*args, **kwargs)
+    phase = Phase(name)
+    study.phases.append(phase)
+    try:
+        with count_simulations(phase):
+            return fn(*args, **kwargs)
+    finally:
+        phase.finish()
+
+
+@dataclass
 class Search:
     name: str
     incumbent: float | None
     budget: int
-    started: float = field(default_factory=time.monotonic)
+    de: Phase = field(default_factory=lambda: Phase("DE"))
+    polish: Phase | None = None
+    advanced: float = 0.0
     scores: list[float] = field(default_factory=list)
     done: bool = False
     elapsed: float = 0.0
+
+    @property
+    def started(self):
+        return self.de.started
 
     @property
     def rate(self):
@@ -53,18 +93,29 @@ def track_search(fn, name, incumbent, bounds, maxiter, popsize):
         yield fn
         return
     free = sum(a != b for a, b in bounds)
-    search = Search(name, incumbent, max(5, popsize * max(1, free)) * (maxiter + 1))
+    search = Search(name, incumbent, de_budget(maxiter, popsize, free))
+    search.de.search = name
     study.searches.append(search)
+    study.phases.append(search.de)
 
     def observe(x):
-        loss = fn(x)
+        # With zero generations SciPy goes straight from initialization to
+        # polish and never invokes the generation callback.
+        if search.polish is None and search.de.calls == search.budget:
+            study.start_polish()
+        phase = search.polish or search.de
+        phase.calls += 1
+        with count_simulations(phase):
+            loss = fn(x)
         best = search.scores[-1] if search.scores else -np.inf
         search.scores.append(max(best, -float(loss)) if np.isfinite(loss) else best)
+        search.advanced = time.monotonic()
         return loss
 
     try:
         yield observe
     finally:
+        (search.polish or search.de).finish()
         search.elapsed = time.monotonic() - search.started
         search.done = True
 
@@ -95,6 +146,7 @@ class Case:
 class Study:
     single: bool = False
     searches: list[Search] = field(default_factory=list)
+    phases: list[Phase] = field(default_factory=list)
     cases: list[Case] = field(default_factory=list)
     pairs: dict = field(default_factory=dict)
     pair_label: str = "Random windows"
@@ -103,13 +155,42 @@ class Study:
     anchor: float | None = None
     staged: StagedTuneResult | None = None
 
+    def run(self, fn, *args, **kwargs):
+        """Collect the same work in plain CLI mode, without installing a TUI sink."""
+        token = _recording.set(self)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _recording.reset(token)
+
+    def start_polish(self):
+        search = self.searches[-1]
+        if search.polish is None:
+            search.de.finish()
+            search.polish = Phase("polish", search.name)
+            self.phases.append(search.polish)
+
     def live(self):
         # Only the worker appends; copy the visible tail for one consistent frame.
-        if not self.searches or (s := self.searches[-1]).done:
+        if not self.phases or (phase := self.phases[-1]).done:
             return None
+        now = time.monotonic()
+        work = dict(
+            phase=phase.name,
+            calls=phase.calls,
+            elapsed=now - phase.started,
+            sims=phase.sims,
+            requested=phase.requested,
+            hits=phase.hits,
+        )
+        if not self.searches or (s := self.searches[-1]).done:
+            return dict(**work, name=phase.name, eta=None, values=[])
         n = len(s.scores)
-        eta = (time.monotonic() - s.started) * (s.budget - n) / n if 0 < n < s.budget else None
+        eta = None
+        if phase is s.de and 0 < n < s.budget and now - s.advanced <= 60:
+            eta = (s.advanced - s.started) * (s.budget - n) / n
         return dict(
+            **work,
             name=s.name,
             incumbent=s.incumbent,
             best=s.scores[n - 1] if n else None,
@@ -188,7 +269,9 @@ class Study:
         val = slice(n, len(data.prices)) if report.validation_result is not None else None
         if oc_enabled_override is None:
             oc_enabled_override = getattr(report, "oc_enabled_override", None)
-        old = run_backtest_report(
+        old = measure(
+            "display baseline",
+            run_backtest_report,
             data,
             base,
             slice(0, n),

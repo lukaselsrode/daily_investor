@@ -29,7 +29,7 @@ from util import (
     SLEEVE_VOL_OVERLAY,
 )
 
-from .search_workspace import memoize_rank, momentum_pool
+from .search_workspace import memoize_rank, momentum_pool, simulation_counts
 from .types import (
     BacktestReport,
     CandidatePoolDiagnostics,
@@ -3395,12 +3395,18 @@ def run_backtest_report(
         scope=scope,
         oc_enabled_override=oc_enabled_override,
     )
+    counts = simulation_counts.get()
+    if counts is not None:
+        counts.requested += 1 + int(val_slice is not None)
+        counts.sims += 1
     train_result = run_simulation(train_precomp, params, **_sim_kwargs)
 
     val_result: SimResult | None = None
     if val_slice is not None:
         val_precomp = slice_precomp(precomp, val_slice)
         if val_precomp.prices.shape[0] >= 5:
+            if counts is not None:
+                counts.sims += 1
             val_result = run_simulation(val_precomp, params, **_sim_kwargs)
 
     def _bench_metrics(price_slice: slice) -> dict:

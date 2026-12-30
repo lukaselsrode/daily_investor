@@ -184,6 +184,14 @@ def _tune_subset(
         full = _expand_params(reduced, active, frozen)
         key = (full.dtype, full.shape, full.tobytes())
         if key in losses:
+            from backtesting.search_workspace import simulation_counts
+
+            from .profiles import total_simulations
+
+            if (counts := simulation_counts.get()) is not None:
+                reused = total_simulations(run_matrix)
+                counts.requested += reused
+                counts.hits += reused
             return losses[key]
         try:
             scan = run_robust_scan(
@@ -261,21 +269,38 @@ def _tune_subset(
     # One bar per optimizer run, one tick per generation. It chains to the
     # checkpoint / wall-clock callback above and returns that callback's verdict,
     # so it never changes when the search stops.
-    from core.progress import open_track
+    from core.progress import note, open_track
 
     _inner_cb = de_kwargs.get("callback")
     _gen_bar = open_track(maxiter, f"Optimizer · {preset}", "generations")
+    study = telemetry.current()
 
     def _tracked_cb(intermediate_result=None, convergence=None):
         fun = getattr(intermediate_result, "fun", None)
         _gen_bar.advance(note=f"best {-float(fun):.4f}" if fun is not None else None)
-        if _inner_cb is not None:
-            return _inner_cb(intermediate_result=intermediate_result, convergence=convergence)
-        return False
+        stop = (
+            _inner_cb(intermediate_result=intermediate_result, convergence=convergence)
+            if _inner_cb
+            else False
+        )
+        if study:
+            live = study.live()
+            # SciPy still polishes on callback stop or convergence, even before
+            # the nominal DE budget. Never return our display decision to SciPy.
+            if stop or live["count"] >= live["budget"] or (convergence or 0) >= 1:
+                _gen_bar.close()
+                study.start_polish()
+                note(f"{preset}: polishing after {live['count']} DE calls (no fixed budget)")
+            elif live["eta"] is not None:
+                note(
+                    f"{live['count']}/{live['budget']} DE calls · {live['sims']:,} sims / "
+                    f"{live['requested']:,} requested · {live['hits']:,} cache hits · "
+                    f"DE ETA ~{live['eta']:.0f}s"
+                )
+        return stop
 
     de_kwargs["callback"] = _tracked_cb
     try:
-        study = telemetry.current()
         anchor = study.anchor if study else None
         with telemetry.track_search(
             _obj, f"Robust · {preset}", anchor, active_bounds, maxiter, popsize

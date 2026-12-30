@@ -1031,7 +1031,10 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             sizing = "News" in {s["key"] for s in stages} and any(
                 k in active for k in ("Account", "Universe")
             )
-            left = None if sizing else _remaining(stages, trackers, now)
+            # Staged searches have unknown polish and conditional follow-up work.
+            # Only the current DE budget has a measurable ETA.
+            staged_tune = any(s["key"] == "Tune clusters" for s in stages)
+            left = None if sizing or staged_tune else _remaining(stages, trackers, now)
             eta = f"≈ {_clock(max(1, left))} left" if left else "estimating"
             if any(s["status"] == "failed" for s in stages):
                 eta = "stage failed"
@@ -1070,12 +1073,13 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             live = state.study.live() if state.study else None
             show_spark = bool(live) or (solo is not None and self.size.height >= 30)
             self.query_one("#spark-box").display = show_spark
+            self.query_one("#spark-box").styles.height = 5 if live else 4
             # Keep the log readable on short terminals even with four concurrent counters.
             compact = len(trackers) >= 4 and self.size.height < 30
             panel.set_class(compact, "dense")
             row_height = 2 if compact else 3
             panel.styles.height = (
-                min(14, 6 + row_height * max(1, len(trackers)))
+                min(14, 7 + row_height * max(1, len(trackers)))
                 if live
                 else 10
                 if show_spark
@@ -1087,19 +1091,26 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 self._spark_at = 0.0
             if live:
                 label = self.query_one("#spark-label", Label)
-                label.styles.height = 2
-                # Keep the remaining two rows for the convergence trace.
-                eta = _clock(live["eta"]) if live["eta"] is not None else "—"
+                label.styles.height = 3
 
                 def score(x):
                     return "—" if x is None else f"{x:+.4f}"
 
-                label.update(
-                    Text(
-                        f"{live['name']}   Inc {score(live['incumbent'])}   Best {score(live['best'])}\n"
-                        f"{live['count']:,} evals · {live['rate']:.2f} eval/s · DE budget {live['budget']:,} · est. DE ETA {eta}"
-                    )
+                title = live["name"]
+                detail = _clock(live["elapsed"])
+                if "budget" in live:
+                    title += f"  Inc {score(live['incumbent'])}  Best {score(live['best'])}"
+                    budget = f"/{live['budget']:,}" if live["phase"] == "DE" else ""
+                    detail = f"{live['phase']} {live['calls']:,}{budget} calls · {detail}"
+                    if live["eta"] is not None:
+                        detail += f" · DE ETA {_clock(max(1, live['eta']))}"
+                    detail += f" · {live['rate']:.2f} eval/s"
+                counts = (
+                    f"{live['sims']:,}/{live['requested']:,} sims run/requested · {live['hits']:,} hits"
+                    if live["requested"]
+                    else ""
                 )
+                label.update(Text(f"{title}\n{detail}\n{counts}"))
                 self.query_one(Sparkline).data = live["values"] or []
                 return
             if solo is not None and now - self._spark_at >= 1.0:

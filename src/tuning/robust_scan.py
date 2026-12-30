@@ -21,8 +21,10 @@ import numpy as np
 import pandas as pd
 
 from backtesting.random_walk import _WindowScan, _WindowSlices
-from backtesting.search_workspace import reuse_ranks
+from backtesting.search_workspace import reuse_ranks, simulation_counts
 from backtesting.types import BacktestScope
+
+from .profiles import total_simulations
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +216,9 @@ def run_robust_scan(
         params = _current_params()
 
     total = len(run_matrix)
+    if (counts := simulation_counts.get()) is not None:
+        # Count the entire request even if a cell aborts or has too few eligible starts.
+        counts.requested += total_simulations(run_matrix)
     cells: list[ScanCell] = []
     failed = 0
     # A callback can change config or the vector between cells. Otherwise all

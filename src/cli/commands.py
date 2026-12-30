@@ -492,11 +492,10 @@ def cmd_auto_tune_all(
     printed BEFORE the data load — a 2026-08-06 standard-profile run burned 39 hours
     without finishing one cluster because nobody had a number in front of them.
     """
-    import time
-
     from backtesting.data_loader import load_and_precompute
+    from tuning import telemetry
     from tuning.interaction_screen import DEFAULT_CLUSTERS
-    from tuning.profiles import expand_run_matrix, projected_tune_cost
+    from tuning.profiles import expand_run_matrix, staged_cost
     from tuning.staged_tune import confirm_staged, run_staged_tune
 
     _profiles = {
@@ -511,38 +510,41 @@ def cmd_auto_tune_all(
     print(f"\nStaged tuning  ·  {profile}  ·  {n_days:,} days  ·  Market regime: {regime_scope}")
     print(textwrap.fill("Groups: " + ", ".join(sel), width=78, subsequent_indent="  "))
 
-    # Per-stage DOF: each cluster's true active-dimension count (they span 3-10 dims —
-    # the old flat n_params=5 misstated the total), plus the final joint re-tune
-    # projected at its worst case (the union of every selected cluster).
-    from tuning.constants import _get_active_indices
-
     _scope = "active_sleeve_compounding"
-    stage_dims = [len(_get_active_indices(_scope, preset=c)) for c in sel]
-    stage_dims.append(len(_get_active_indices(_scope, preset="+".join(sel))))
-    cost = projected_tune_cost(
-        run_matrix,
-        maxiter=cfg["maxiter"],
-        popsize=cfg["popsize"],
-        n_params=stage_dims,  # clusters + the final joint re-tune
-    )
-    print(f"Expected work: about {cost['sims_total']:,} simulations in {cost['stages']} stages.")
-    print(f"Each evaluation uses {cost['sims_per_objective_call']:,} simulations.")
-    print("Confirmation: standard/mixed, 180 windows per arm plus applicable controls.")
+
+    cost = staged_cost(sel, run_matrix, _scope, cfg["maxiter"], cfg["popsize"])
+    print("Fresh-run budget in requested windows (before early stops, caps and reuse):")
     print(
-        f"Per stage: {min(cost['evals_per_stage']):,}–{max(cost['evals_per_stage']):,} evaluations"
-        f" for {min(stage_dims)}–{max(stage_dims)} settings."
+        f"  Marginal DE: {cost['stages']} searches · {sum(cost['evals_per_stage']):,} evaluations"
+        f" × {cost['sims_per_objective_call']:,} = {cost['sims_total']:,}"
     )
-    if cost["sims_total"] > 1_000_000 and not checkpoint:
+    if cost["joint_evals"]:
+        print(
+            f"  Joint DE if multiple groups pass: up to {cost['joint_evals']:,} evaluations"
+            f" = {cost['joint_sims']:,}"
+        )
+    print(
+        f"  Baselines: {cost['baseline_sims']:,} · replication up to {cost['replication_sims']:,}"
+        f" · anti-ratchet up to {cost['anti_ratchet_sims']:,}"
+    )
+    print("  Polish: additional evaluations, data-dependent (not in DE budget).")
+    print(
+        f"  Standard confirmation budget: {cost['confirmation_per_arm']:,} per arm"
+        f" ({2 * cost['confirmation_per_arm']:,} for incumbent + challenger)"
+        f" + {cost['control_per_arm']:,} per applicable equal-weight control, plus OOS reports."
+    )
+    print("  OC-off control when forced. An unchanged incumbent is evaluated only once.")
+    if cost["sims_total"] + cost["joint_sims"] > 1_000_000 and not checkpoint:
         print("This may take days. No checkpoint: interrupted work cannot be resumed.")
         print("Consider PROFILE=quick, fewer groups or the CLI option --checkpoint NAME.")
     if checkpoint:
         print(f"Checkpoint: {checkpoint}{' (resuming)' if resume else ''}")
-        if max_seconds:
-            print(f"Time budget per stage: {elapsed(max_seconds)}")
+    if max_seconds is not None:
+        print(f"DE time budget per stage: {elapsed(max_seconds)} (excludes polish)")
 
     from core import progress as _progress
 
-    _progress.plan([("Load data", 120), ("Tune clusters", 3600), ("Validate", 600)])
+    _progress.plan([("Load data", 120), ("Tune clusters", 0), ("Validate", 0)])
     print("Loading full-universe data …", flush=True)
     try:
         precomp = load_and_precompute(n_days, mode=mode, strict_tuning=True)
@@ -550,21 +552,15 @@ def cmd_auto_tune_all(
         print(f"VERDICT: INCONCLUSIVE — data load failed: {exc}")
         return
 
-    stage_start = time.time()
-    _progress.stage("Tune clusters", f"{len(sel)} clusters + final joint re-tune · {profile}")
-    _stage_bar = _progress.open_track(len(sel) + 1, "Tune stages", "stages")
-    _seen = [0]
+    work = telemetry.current() or telemetry.Study()
+    _progress.stage("Tune clusters", f"{len(sel)} groups · {profile}")
 
     def _cb(done: int, total: int, label: str) -> None:
-        nonlocal stage_start
-        now = time.time()
-        print(f"  [{done}/{total}] {label}  ({elapsed(now - stage_start)})", flush=True)
-        stage_start = now
-        _stage_bar.advance(max(done - _seen[0], 0), note=label)
-        _seen[0] = max(done, _seen[0])
+        print(f"  [{done}/{total}] {label}", flush=True)
 
     try:
-        staged = run_staged_tune(
+        staged = work.run(
+            run_staged_tune,
             precomp,
             clusters=sel,
             run_matrix=run_matrix,
@@ -578,10 +574,9 @@ def cmd_auto_tune_all(
             max_seconds=max_seconds,
         )
     except Exception as exc:
+        _print_tune_work(work)
         print(f"VERDICT: INCONCLUSIVE — preflight or discovery failed: {exc}")
         return
-    finally:
-        _stage_bar.close()
     print()
     for line in _t.staged_lines(staged):
         print(line)
@@ -601,8 +596,22 @@ def cmd_auto_tune_all(
 
     _progress.stage("Validate", "checking results across time windows")
     print("\nChecking paired standard/mixed holdout …", flush=True)
-    v = confirm_staged(precomp, staged)
+    v = work.run(confirm_staged, precomp, staged)
+    _print_tune_work(work)
     _print_validation(v, staged.promotable)
+
+
+def _print_tune_work(work):
+    print("\nActual work this invocation (simulator calls / requested, window cache hits):")
+    for p in work.phases:
+        label = f"{p.search} · {p.name}: {p.calls:,} objective calls" if p.search else p.name
+        print(f"  {label} · {p.sims:,}/{p.requested:,} sims · {p.hits:,} hits · {p.elapsed:.2f}s")
+    print(
+        f"  Total: {sum(p.calls for p in work.phases):,} objective calls · "
+        f"{sum(p.sims for p in work.phases):,} sims / {sum(p.requested for p in work.phases):,} requested"
+        f" · {sum(p.hits for p in work.phases):,} cache hits"
+        f" · {sum(p.elapsed for p in work.phases):.2f}s in measured phases"
+    )
 
 
 def _print_validation(v, candidate):

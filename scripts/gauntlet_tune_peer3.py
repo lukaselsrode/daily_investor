@@ -50,11 +50,12 @@ def _weights(v: np.ndarray) -> str:
 
 def main() -> None:
     from backtesting.data_loader import load_and_precompute
-    from cli.commands import _print_validation
+    from cli.commands import _print_tune_work, _print_validation
     from strategy.scoring.composite import SCORING_MODEL_VERSION
-    from tuning.constants import _get_active_indices
+    from tuning import telemetry
+    from tuning.reports import staged_lines
     from tuning.interaction_screen import DEFAULT_CLUSTERS
-    from tuning.profiles import expand_run_matrix, projected_tune_cost
+    from tuning.profiles import expand_run_matrix, staged_cost
     from tuning.staged_tune import confirm_staged, run_staged_tune
 
     t0 = time.time()
@@ -64,16 +65,8 @@ def main() -> None:
                 or list(DEFAULT_CLUSTERS))
     search_matrix = expand_run_matrix(*SEARCH_PROFILE)
     confirm_matrix = expand_run_matrix(*CONFIRM_PROFILE)
-    # Per-stage DOF: each cluster's true active-dimension count (3-10 dims — the old
-    # flat n_params=5 misstated the total), plus the final joint pass at its worst
-    # case (the union of every cluster).
     _scope = "active_sleeve_compounding"
-    stage_dims = [len(_get_active_indices(_scope, preset=c)) for c in clusters]
-    stage_dims.append(len(_get_active_indices(_scope, preset="+".join(clusters))))
-    cost = projected_tune_cost(
-        search_matrix, maxiter=SEARCH_MAXITER, popsize=SEARCH_POPSIZE,
-        n_params=stage_dims,
-    )
+    cost = staged_cost(clusters, search_matrix, _scope, SEARCH_MAXITER, SEARCH_POPSIZE)
     print(
         f"Gauntlet tune — engine={SCORING_MODEL_VERSION}, {n_days}d, "
         f"scope=active_sleeve_compounding\n"
@@ -81,10 +74,10 @@ def main() -> None:
         f"maxiter={SEARCH_MAXITER} popsize={SEARCH_POPSIZE}\n"
         f"  confirm matrix: {len(confirm_matrix)} entries (profile {CONFIRM_PROFILE[0]})\n"
         f"  clusters: {clusters}\n"
-        f"  projected search cost: {cost['sims_per_objective_call']:,} sims/call × "
-        f"{min(cost['evals_per_stage'])}–{max(cost['evals_per_stage'])} evals/stage "
-        f"({min(stage_dims)}–{max(stage_dims)} active dims) = "
-        f"~{cost['sims_total']:,} total\n"
+        f"  DE: {cost['sims_total']:,} simulations, conditional joint up to {cost['joint_sims']:,}. "
+        f"Polish extra. Baselines {cost['baseline_sims']:,}, replication up to {cost['replication_sims']:,}, "
+        f"anti-ratchet up to {cost['anti_ratchet_sims']:,}.\n"
+        f"  Confirmation: {cost['confirmation_per_arm']} windows per arm plus controls and reports.\n"
         f"  checkpoint: {CHECKPOINT}{' (resuming)' if RESUME else ''}"
         + (f", max {MAX_SECONDS:.0f}s/stage" if MAX_SECONDS else ""),
         flush=True,
@@ -109,8 +102,10 @@ def main() -> None:
         )
         stage_t.append(now)
 
+    work = telemetry.current() or telemetry.Study()
     try:
-        staged = run_staged_tune(
+        staged = work.run(
+            run_staged_tune,
             precomp, clusters=clusters, run_matrix=search_matrix,
             scope=_scope, maxiter=SEARCH_MAXITER,
             popsize=SEARCH_POPSIZE, progress_callback=_cb, regime_scope="all",
@@ -127,8 +122,8 @@ def main() -> None:
         f"{staged.final_score:.4f} (final); discovery selections: "
         f"{staged.accepted_clusters or 'none'}"
     )
-    print(f"noise band: {staged.noise_band:.4f} — a promotion must clear the largest gain "
-          f"posted by a cluster that did NOT replicate")
+    for line in staged_lines(staged):
+        print(line)
     if staged.promotion_blocked_reason:
         print(f"\n🚫 ANTI-RATCHET BLOCKED THE PROMOTION — {staged.promotion_blocked_reason}")
     elif not staged.accepted_clusters:
@@ -152,7 +147,8 @@ def main() -> None:
         print("\nNo slot changed — staged tune kept the incumbent everywhere.")
 
     print("\nConfirming on the STANDARD matrix (holdout, disjoint from tuning) …", flush=True)
-    verdict = confirm_staged(precomp, staged)
+    verdict = work.run(confirm_staged, precomp, staged)
+    _print_tune_work(work)
     _print_validation(verdict, staged.promotable)
     if verdict["confirmed"]:
         np.save("data/gauntlet_peer3_proposed.npy", staged.final_params)

@@ -39,6 +39,7 @@ from util import BACKTEST_PARAMS
 
 from .cluster_tracker import cluster_window
 from .regime_scope import eligible_window_starts, regime_labels, slice_precomp
+from .search_workspace import simulation_counts
 from .simulator import run_simulation
 from .types import BacktestScope, PrecomputedData
 
@@ -418,6 +419,7 @@ def random_window_backtest(
 
     results: list[WindowResult] = []
     n_failed = 0
+    counts = simulation_counts.get()
 
     for wid, start in enumerate(start_indices):
         if progress_callback is not None:
@@ -437,6 +439,8 @@ def random_window_backtest(
                     draw = deepcopy(cached)
                     draw.window_id = wid
                     results.append(draw)
+                    if counts is not None:
+                        counts.hits += 1
                     continue
                 win_precomp = _scan.slices.window(precomp, start, end)
             # archetype_aware is left at its config-following default on purpose: the
@@ -447,6 +451,8 @@ def random_window_backtest(
                 else nullcontext()
             )
             with context:
+                if counts is not None:
+                    counts.sims += 1
                 sim = run_simulation(
                     win_precomp,
                     params,

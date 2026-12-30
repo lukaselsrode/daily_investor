@@ -7,6 +7,26 @@ from functools import wraps
 
 import numpy as np
 
+
+@dataclass(kw_only=True)
+class SimulationCounts:
+    requested: int = 0
+    sims: int = 0
+    hits: int = 0
+
+
+simulation_counts: ContextVar[SimulationCounts | None] = ContextVar("simulation_counts", default=None)
+
+
+@contextmanager
+def count_simulations(counts: SimulationCounts):
+    token = simulation_counts.set(counts)
+    try:
+        yield
+    finally:
+        simulation_counts.reset(token)
+
+
 # Store both exact input bytes and output. Cap payload and entry count/pool;
 # stop admitting rather than cycling the cache on long multi-window scans.
 _LIMIT = 128 * 1024**2
