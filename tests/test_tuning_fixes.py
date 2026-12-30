@@ -437,6 +437,33 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
     return st, tc, cand, slices, calls, _boom
 
 
+
+
+@pytest.mark.parametrize("margin, extra_checks", [(0.0, 0), (-0.01, 1)])
+def test_replication_skips_only_futile_marginals(monkeypatch, margin, extra_checks):
+    import tuning.robust_scan as rs
+
+    stages = {"active_quality_stack": (0.10, 0.08), "active_buy_gate": (0.14, 0.04)}
+    st, _ = _band_scaffold(monkeypatch, stages)
+    calls = []
+    scan = rs.run_robust_scan
+
+    def observe(*args, **kwargs):
+        calls.append(True)
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(rs, "run_robust_scan", observe)
+    out = st.run_staged_tune(
+        _make_precomp(1250, 2),
+        list(stages),
+        [{"horizon_days": 20, "seed": 1, "n_windows": 3}],
+        min_improve=margin,
+    )
+    assert not out.promotable
+    assert out.noise_band == pytest.approx(0.04)
+    assert len(calls) == 3 + extra_checks  # two anchors and every possible noise draw
+
+
 def test_run_staged_tune_rejects_stage_that_fails_disjoint_seed_check(monkeypatch):
     st, tc, cand, slices, _calls, _boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.05)
     precomp = _make_precomp(1250, 2)

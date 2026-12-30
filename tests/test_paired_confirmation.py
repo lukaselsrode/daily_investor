@@ -284,3 +284,21 @@ def test_strict_confirmation_never_falls_back_to_static(monkeypatch, tmp_path):
     monkeypatch.setenv("FMP_CACHE_DIR", str(tmp_path))
     with pytest.raises(ValueError, match="requires"):
         data_loader.load_and_precompute(1300, strict_tuning=True)
+
+
+@pytest.mark.parametrize("force_oc,expected", [(None, 1), (True, 2)])
+def test_retained_incumbent_reuses_report_and_scan_but_not_deployed_control(
+    paired, monkeypatch, force_oc, expected
+):
+    pc, original, _ = paired
+    scan = Mock(wraps=robust_scan.run_robust_scan)
+    report = Mock(wraps=simulator.run_backtest_report)
+    monkeypatch.setattr(robust_scan, "run_robust_scan", scan)
+    monkeypatch.setattr(simulator, "run_backtest_report", report)
+    result = staged_tune.validate_full_windowed(
+        pc, original.copy(), original=original, oc_enabled_override=force_oc
+    )
+    assert result["verdict"] == "REJECT"
+    assert report.call_count == scan.call_count == expected
+    assert result["scan"] is result["incumbent_scan"]
+    assert result["report"] is result["incumbent_report"]

@@ -215,3 +215,17 @@ def test_dashboard_replays_staged_evidence_without_search_or_comparison(monkeypa
             await pilot.press("q")
 
     asyncio.run(inspect())
+
+
+def test_no_gain_is_not_noise_even_on_resume(monkeypatch, tmp_path):
+    from tuning import checkpoint
+
+    monkeypatch.setattr(checkpoint, "checkpoint_dir", lambda: tmp_path)
+    calls = observations(monkeypatch, {MOM: (0.1, None)})
+    for resume in (False, True):
+        result = staged_tune.run_staged_tune(DATA, [MOM], MATRIX, checkpoint="skip", resume=resume)
+        assert result.noise_count == 0
+        assert result.stages[0].replicated is None
+        assert result.stages[0].replication_delta is None
+        assert "NOT TESTED" in result.trace_df().iloc[0]["result"]
+    assert (MOM, True) not in calls

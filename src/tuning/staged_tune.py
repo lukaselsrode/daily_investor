@@ -466,12 +466,17 @@ def run_staged_tune(
             progress_callback(done, total, f"stage: {c}")
         if m is not None:
             _checked_score(m.score, c)
-            replicated, check = _replicates(m.params)
+            # No nonpositive gain can clear a nonnegative hurdle or enlarge
+            # the noise band. Untested is distinct from a failed replication.
+            if min_improve >= 0 and m.score <= orig_score:
+                replicated, check = None, None
+            else:
+                replicated, check = _replicates(m.params)
             marginals[c] = {
                 "score": float(m.score),
                 "delta": float(m.score - orig_score),
-                "replicated": replicated,
-                "check": check,
+                "replicated": None if replicated is None else bool(replicated),
+                "check": None if check is None else float(check),
                 "params": [float(v) for v in np.asarray(m.params).ravel()],
             }
         _persist(stage_index=idx + 1, de_state=None)
@@ -763,6 +768,12 @@ def validate_full_windowed(
         reference = None
         for label, vector, override in arms:
             prefix = "" if label == "candidate" else label + "_"
+            # Both discovery arms share the same OC environment. Do not alias
+            # the separate OC-off deployment control, even for an identical vector.
+            if label == "candidate" and vector.tobytes() == base.tobytes():
+                for key in ("report", "scan", "robust_score", "overfit_score"):
+                    out[key] = out["incumbent_" + key]
+                continue
             if label != "control":
                 phase = f"{label} OOS report"
                 out[prefix + "report"] = _report(precomp, vector, split, scope, override)

@@ -261,11 +261,13 @@ def validate_restore(
         raise CheckpointMismatch("checkpoint marginals do not match completed stages")
     try:
         for name, marginal in saved.marginals.items():
-            replicated = bool(marginal["check"] > saved.baseline_check + min_improve)
+            check = marginal["check"]
+            skipped = check is None and min_improve >= 0 and marginal["score"] <= saved.orig_score
+            replicated = None if skipped else bool(check > saved.baseline_check + min_improve)
             if not (
                 _valid_vector(marginal["params"], len(baseline))
                 and math.isfinite(marginal["score"]) and marginal["score"] > -1e6
-                and math.isfinite(marginal["check"]) and marginal["check"] > -1e6
+                and (skipped or (math.isfinite(check) and check > -1e6))
                 and marginal["delta"] == marginal["score"] - saved.orig_score
                 and marginal["replicated"] is replicated
             ):
