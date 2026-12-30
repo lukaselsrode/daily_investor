@@ -43,8 +43,9 @@ logging.getLogger("yfinance").addFilter(
 # ---------------------------------------------------------------------------
 
 
-def _robinhood_news(ticker: str, max_articles: int) -> list[dict]:
-    """Fetch news from Robinhood. Returns [] if not logged in or on any error.
+def _robinhood_news(ticker: str, max_articles: int) -> list[dict] | None:
+    """Fetch news from Robinhood. Returns None if not logged in or on any error —
+    distinct from [], which means the source ANSWERED and has no articles.
 
     Captures the structured ``related_instruments`` field (instrument UUIDs of other
     securities the article links) and resolves it to ``related_symbols`` via the
@@ -86,7 +87,7 @@ def _robinhood_news(ticker: str, max_articles: int) -> list[dict]:
             )
         return result
     except Exception:
-        return []
+        return None
 
 
 def _parse_yfinance_item(item: dict) -> dict | None:
@@ -230,7 +231,9 @@ def _yfinance_news(ticker: str, max_articles: int) -> list[dict]:
     return [p for p in parsed if p is not None]
 
 
-def _fetch_news_with_retry(ticker: str, max_articles: int, max_retries: int = 2) -> list[dict]:
+def _fetch_news_with_retry(
+    ticker: str, max_articles: int, max_retries: int = 2
+) -> list[dict] | None:
     """Fetch news for one ticker: yfinance first, Robinhood when yfinance has nothing.
 
     * An EMPTY yfinance answer is an answer, not an error — it is never sleep-retried
@@ -240,8 +243,12 @@ def _fetch_news_with_retry(ticker: str, max_articles: int, max_retries: int = 2)
     * Any other exception goes straight to Robinhood: no sleep.
     * Each source is asked at most once per ticker (yfinance twice only after a
       rate-limit backoff); Robinhood is never re-asked for the same ticker.
+    * Returns None when NEITHER source answered (both errored/unavailable) — distinct
+      from [], which means at least one source answered "no articles". The merge keeps
+      the previous articles and leaves the symbol unstamped so the next run retries.
     """
     _check_cancelled()
+    yf_answered = False
     if _YF_BREAKER.allow():
         for attempt in range(max_retries):
             try:
@@ -256,11 +263,17 @@ def _fetch_news_with_retry(ticker: str, max_articles: int, max_retries: int = 2)
                         continue
                 break
             _YF_BREAKER.record(True)
+            yf_answered = True
             if articles:
                 return _stamp_fetched(articles)
             break
 
     rb_news = _robinhood_news(ticker, max_articles)
+    if rb_news is None:
+        if yf_answered:
+            return []  # yfinance answered "no articles"; Robinhood merely failed
+        logger.debug("Both news sources FAILED for %s (not 'no news')", ticker)
+        return None
     if not rb_news:
         logger.debug("No news available for %s from either API", ticker)
     return _stamp_fetched([_parse_robinhood_item(i) for i in rb_news])
@@ -327,7 +340,9 @@ def _news_concurrency() -> int:
     return max(1, min(requested, 16))
 
 
-async def _fetch_all_news_async(tickers: list[str], max_articles: int) -> dict[str, list]:
+async def _fetch_all_news_async(
+    tickers: list[str], max_articles: int
+) -> dict[str, list | None]:
     from core.progress import track
 
     _YF_BREAKER.reset()
@@ -338,7 +353,7 @@ async def _fetch_all_news_async(tickers: list[str], max_articles: int) -> dict[s
     # A live bar with an ETA is the difference between "working" and "hung".
     with track(total, "News", "tickers") as _bar:
 
-        async def _one(ticker: str) -> tuple[str, list]:
+        async def _one(ticker: str) -> tuple[str, list | None]:
             nonlocal with_news
             async with semaphore:
                 _check_cancelled()
@@ -625,7 +640,7 @@ def _skip_fetch_news() -> bool:
 
 
 def _merge_fetched(
-    fetched: dict[str, list],
+    fetched: dict[str, list | None],
     prev_articles: dict[str, list[dict]],
     state: dict[str, float],
     now: float,
@@ -642,7 +657,20 @@ def _merge_fetched(
     stale_cutoff = now - NEWS_STALE_MAX_HOURS * 3600.0
     out: dict[str, list] = {}
     kept = 0
+    failed = 0
     for sym, articles in fetched.items():
+        if articles is None:
+            # Both sources FAILED for this symbol (distinct from both answering
+            # "no articles"): keep the last good articles while inside the feed
+            # window and do NOT stamp, so the next scrape retries it. Previously
+            # this was indistinguishable from "no news" and got stamped fresh.
+            failed += 1
+            out[sym] = (
+                prev_articles[sym]
+                if prev_articles.get(sym) and state.get(sym, 0.0) >= stale_cutoff
+                else []
+            )
+            continue
         if degraded and not articles:
             if prev_articles.get(sym) and state.get(sym, 0.0) >= stale_cutoff:
                 out[sym] = prev_articles[sym]
@@ -652,6 +680,13 @@ def _merge_fetched(
             continue
         out[sym] = articles
         state[sym] = now
+    if failed:
+        logger.warning(
+            "News fetch FAILED for %d/%d tickers (both sources errored) — kept prior "
+            "articles where fresh enough; they retry next run.",
+            failed,
+            len(fetched),
+        )
     if degraded:
         from core.progress import note as _note
 

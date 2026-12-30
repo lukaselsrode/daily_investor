@@ -158,6 +158,56 @@ def test_rate_limited_source_does_not_sleep_once_breaker_is_open(sources):
 
 
 # ---------------------------------------------------------------------------
+# Failure vs "no news": None is a failure signal, [] is an answer
+# ---------------------------------------------------------------------------
+
+
+def test_both_sources_failing_returns_none_not_empty(sources):
+    def boom(t):
+        raise ValueError("connection reset")
+
+    sources.yf = boom
+    sources.rh = lambda t: None  # _robinhood_news returns None on any error
+
+    assert news._fetch_news_with_retry("AAPL", 3) is None
+
+
+def test_yfinance_empty_answer_survives_robinhood_failure(sources):
+    # yfinance ANSWERED "no articles"; a Robinhood error must not turn that
+    # genuine answer into a failure signal.
+    sources.rh = lambda t: None
+
+    assert news._fetch_news_with_retry("AAPL", 3) == []
+
+
+def test_failed_fetch_keeps_prior_articles_and_is_not_stamped():
+    now = 1_000_000.0
+    prev = {"AAPL": [_article("kept")]}
+    state = {"AAPL": now - 3600.0}
+    out = news._merge_fetched({"AAPL": None}, prev, state, now)
+    assert [a["title"] for a in out["AAPL"]] == ["kept"]
+    # Not re-stamped: the next scrape must retry this symbol.
+    assert state["AAPL"] == now - 3600.0
+
+
+def test_failed_fetch_without_history_yields_empty_and_no_stamp():
+    state: dict[str, float] = {}
+    out = news._merge_fetched({"NEWCO": None}, {}, state, 1_000_000.0)
+    assert out["NEWCO"] == []
+    assert "NEWCO" not in state
+
+
+def test_failed_fetch_drops_articles_older_than_feed_window():
+    now = 1_000_000.0
+    stale = now - (news.NEWS_STALE_MAX_HOURS + 1) * 3600.0
+    prev = {"AAPL": [_article("too old")]}
+    state = {"AAPL": stale}
+    out = news._merge_fetched({"AAPL": None}, prev, state, now)
+    assert out["AAPL"] == []
+    assert state["AAPL"] == stale  # still unstamped — retried next run
+
+
+# ---------------------------------------------------------------------------
 # Tier selection + cache freshness
 # ---------------------------------------------------------------------------
 
