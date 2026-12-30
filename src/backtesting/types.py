@@ -138,6 +138,9 @@ class SimResult:
     max_positions: int = 0
     average_cash_pct: float = 0.0
     turnover_estimate: float = 0.0
+    # Active-sleeve turnover: stock-book trade notional over average ACTIVE sleeve
+    # value (cash + stock + overlay; excludes the ETF sleeve). None on old results.
+    active_turnover_estimate: float | None = None
     friction_cost: float = 0.0
     net_contributions: float = 0.0  # starting_capital + all weekly contributions
     profit: float = 0.0  # final_value - net_contributions

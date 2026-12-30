@@ -176,18 +176,32 @@ def test_weekly_open_limit_is_not_a_fill_limit(market, monkeypatch):
 
 
 def test_partial_sale_leaves_an_add_not_a_new_position(market, monkeypatch):
-    market[0].prices[:, 1] = 60  # only S0 crosses the harvest threshold
+    pc, params = market
+    pc.prices[:, 1] = 60  # only S0 crosses the harvest threshold
     monkeypatch.setattr(sim, "_MIN_HOLD_DAYS", 1)
     monkeypatch.setattr(sim, "_HARVEST_PROFIT_THRESHOLD", 0.03)
-    result = sim.run_simulation(*market, **_COSTS, scope="active_sleeve_compounding")
-    opening, partial, add, _, exit_fill, reopen = [t for t in result.trade_log if t.symbol == "S0"]
+    # Parity fix 7: harvest now mirrors live — a name that is still fundamentally
+    # cheap (score >= metric_threshold × take_profit_value_floor_multiplier) is
+    # HELD, never partial-harvested. _no_exit_params sets metric_threshold to 0,
+    # which made every name "cheap"; raise it so S0 qualifies for the harvest.
+    params = params.copy()
+    params[5] = 1.0
+    # Keep the position alive past day 5 (no stop) so the post-harvest buy is an ADD.
+    monkeypatch.setattr(sim, "_STOP_LOSS_PCT", -0.99)
+    result = sim.run_simulation(pc, params, **_COSTS, scope="active_sleeve_compounding")
+    opening, partial, add = [t for t in result.trade_log if t.symbol == "S0"]
     assert partial.is_partial and partial.exit_type == "harvest_exit"
-    assert add.buy_type == "add" and add.date == partial.date
+    # Parity fix 3: a partial harvest records a sell event, so the same-day rebuy
+    # that used to churn the cost basis is blocked by the post-sell cooldown; the
+    # add arrives only after cooldown_days_after_sell.
+    assert add.buy_type == "add"
+    assert int(add.date) - int(partial.date) >= sim.BACKTEST_PARAMS.get(
+        "cooldown_days_after_sell", 3
+    )
+    assert result.cooldown_skips > 0
     assert add.shares_before == pytest.approx(opening.quantity - partial.quantity)
     assert add.avg_cost_before == opening.price
-    assert exit_fill.hold_days == 5
-    assert reopen.buy_type == "open" and reopen.shares_before == 0
-    assert (result.sells_made, result.harvest_count, result.stopout_count) == (2, 1, 1)
+    assert (result.sells_made, result.harvest_count, result.stopout_count) == (1, 1, 0)
 
 
 def test_no_fills_when_all_candidates_blocked(market):

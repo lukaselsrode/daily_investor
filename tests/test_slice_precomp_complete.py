@@ -24,6 +24,24 @@ from backtesting.types import PrecomputedData
 N_DAYS, N_STOCKS, N_ETFS = 40, 7, 3
 
 _PER_DAY_1D = {"benchmark_prices", "spy_prices", "vix_prices"}
+# Fields that are LEGITIMATELY static (one value per stock, no day axis). A per-day
+# field must never be added here — it would escape the slicing assertions.
+_STATIC_PER_STOCK = {
+    "pe_comp",
+    "pb_comp",
+    "quality_scores",
+    "income_scores",
+    "yield_trap_mask",
+    "bin_indices",
+    "has_position_52w",
+    "position_52w_arr",
+    "return_1m_arr",
+    "baseline_scores",
+    "volume_arr",
+    "market_caps",
+    "momentum_scores",
+    "excluded_mask",
+}
 _STATIC = {
     "symbols": [f"S{i}" for i in range(N_STOCKS)],
     "etf_symbols": [f"E{j}" for j in range(N_ETFS)],
@@ -58,8 +76,18 @@ def _full_precomp() -> PrecomputedData:
             kw[name] = _day_stamped((N_DAYS,))
         elif name == "prices" or name.endswith("_daily"):
             kw[name] = _day_stamped((N_DAYS, N_STOCKS))
-        else:
+        elif name in _STATIC_PER_STOCK:
             kw[name] = np.full(N_STOCKS, 0.5)   # static per-stock array
+        else:
+            # A NEW field landed in the else-branch: if it is per-day but not named
+            # *_daily it would be built static here and silently ESCAPE the slicing
+            # assertions — the exact rot this test exists to prevent. Classify it:
+            # add it to _STATIC_PER_STOCK / _PER_DAY_1D, or name it *_daily.
+            raise AssertionError(
+                f"Unclassified PrecomputedData field {name!r}: add it to "
+                "_STATIC_PER_STOCK (if truly static) or _PER_DAY_1D, or follow the "
+                "*_daily naming convention so the slicing check covers it."
+            )
     return PrecomputedData(**kw)
 
 

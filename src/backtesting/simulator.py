@@ -70,7 +70,14 @@ _THESIS_CONFIRM_EVALS = int(SELL_RULES.get("thesis_exit_confirm_evals", 2))
 _TRAIL_ARM_GAIN = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
 _MIN_DAYS_HELD_BEFORE_VALUE_EXIT = SELL_RULES.get("min_days_held_before_value_exit", 21)
 _MIN_HOLD_DAYS = RISK_LIMITS.get("minimum_hold_days", 0)
+# NOTE: sell_rules.minimum_days_before_take_profit is intentionally NOT enforced in
+# the exit masks — the live SellDecisionEngine applies NO day gate to take-profit
+# (the key is consumed by config/UI tooling only), so the simulator mirrors live.
 _MIN_DAYS_BEFORE_TAKE_PROFIT = SELL_RULES.get("minimum_days_before_take_profit", 0)
+# Hard exits the live SellDecisionEngine force-sells (sentiment cannot override):
+# quality floor breach, and yield-trap + weak value. Same keys as sell_engine.py.
+_SELL_LOW_QUALITY_BELOW = float(SELL_RULES.get("sell_low_quality_below", -999.0))
+_SELL_YIELD_TRAP = bool(SELL_RULES.get("sell_yield_trap", False))
 
 # Harvest partial exit — mirrors live HARVEST action (partial profit-taking)
 _HARVEST_PROFIT_THRESHOLD = float(EXIT_DECISION_PARAMS.get("harvest_profit_threshold", 0.30))
@@ -320,6 +327,17 @@ def _momentum_score_multifactor_vec(
     n = precomp.prices.shape[1]
     zeros = np.zeros(n)
 
+    # Survivorship-free loads ffill dead names' prices past their delist date so held
+    # positions can mark — but a dead name must not sit in the cross-sectional rank
+    # pool (a 2022 delisting parked at the bottom of every later day's momentum ranks
+    # inflates alive names' rank scores against the ABSOLUTE min_momentum floor).
+    # Exclude non-alive names from every rank input (NaN → out of the pool), then
+    # hard-floor their own momentum to -1.0 so held zombies still trip the
+    # score-based exit legs instead of going NaN-silent. tradeable_mask_daily is
+    # None on static loads/tests → behavior byte-identical to the ungated path.
+    _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
+    alive = _alive_daily[day].astype(bool) if _alive_daily is not None else None
+
     def _get(arr, default_val=0.0):
         # No NaN imputation: NaN flows to _pct_rank_vec, which excludes it from the
         # rank and scores it neutral 0.0 — matching live _pct_rank_series. Imputing
@@ -338,6 +356,15 @@ def _momentum_score_multifactor_vec(
     ret5d = _get(precomp.ret_5d_daily)
     # NaN pos52/vol3m simply never trigger their penalties below (comparisons → False).
     pos52 = precomp.position_52w_daily[day]
+
+    if alive is not None:
+        dead = ~alive
+        rs3m = np.where(dead, np.nan, rs3m)
+        rs6m = np.where(dead, np.nan, rs6m)
+        ret3m = np.where(dead, np.nan, ret3m)
+        vol3m = np.where(dead, np.nan, vol3m)
+        ret1m = np.where(dead, np.nan, ret1m)
+        ret5d = np.where(dead, np.nan, ret5d)
 
     # NaN ret3m or NaN vol3m → NaN risk_adj → neutral 0.0 rank (matching live).
     safe_vol = np.clip(vol3m, 0.01, None)
@@ -373,13 +400,19 @@ def _momentum_score_multifactor_vec(
         # live peer scorer's treatment of a missing column — the weight still
         # normalizes, so live and sim stay aligned.
         rel = _get(precomp.rel_volume_daily, np.nan)
+        if alive is not None:
+            rel = np.where(~alive, np.nan, rel)
         score = score + w[6] * _pct_rank_vec(rel)
 
     score -= np.where(ret3m < pen["falling_knife_3m_threshold"], pen["falling_knife_penalty"], 0.0)
     score -= np.where(pos52 > pen["overextension_52w_threshold"], pen["overextension_penalty"], 0.0)
     score -= np.where(vol3m > pen["high_vol_annual_threshold"], pen["high_vol_penalty"], 0.0)
 
-    return np.clip(score, cfg["clamp_low"], cfg["clamp_high"])
+    score = np.clip(score, cfg["clamp_low"], cfg["clamp_high"])
+    if alive is not None:
+        # Held zombies keep a defined, floor-tripping momentum (never NaN-silent).
+        score = np.where(alive, score, -1.0)
+    return score
 
 
 # ---------------------------------------------------------------------------
@@ -814,7 +847,14 @@ def select_candidates(
     allow_def = cs_params["allow_income_defensive_exception"]
     is_defensive = _detect_regime(precomp, day) == "defensive"
 
-    valid = np.isfinite(composite_scores)
+    # Per-day tradeability (survivorship-free loads): dead names' prices are ffilled
+    # past their delist date so held positions can mark, but they must never be BOUGHT
+    # there — and they must not sit in the percentile pool either, or the entry cutoff
+    # drifts with accumulated dead mass (live percentiles only over live names).
+    _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
+    alive_gate = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
+
+    valid = np.isfinite(composite_scores) & alive_gate
     if mode == "percentile":
         top_pct = cs_params["top_percentile"]
         valid_scores = composite_scores[valid]
@@ -835,11 +875,25 @@ def select_candidates(
         floor_excluded = int((score_mask & ~floor_gate).sum())
         score_mask = score_mask & floor_gate
 
-    quality_gate = _qual_c >= min_qual
+    # Live-parity floor semantics (manager._apply_factor_floors): a floor <= 0.0
+    # DISABLES its gate — everyone passes, including NaN scores. Floors > 0 keep the
+    # NaN-fail-closed behavior (NaN >= floor is False). walk_forward_price_only_test
+    # zeroes quality/income at load time, so its quality floor is also disabled —
+    # otherwise min_quality_score (> 0) rejects every name and the mode can never
+    # buy a stock. Income has no floor; the income-trap gate below self-disables
+    # when income is all zero (has_income is False everywhere).
+    _price_only = getattr(precomp, "mode", "") == "walk_forward_price_only_test"
+    if min_qual <= 0.0 or _price_only:
+        quality_gate = np.ones(n, dtype=bool)
+    else:
+        quality_gate = _qual_c >= min_qual
     qual_excluded = int((score_mask & ~quality_gate).sum())
 
     mom_scores = _momentum_score_at_day(precomp, params, day)
-    mom_gate = mom_scores >= min_mom
+    if min_mom <= 0.0:
+        mom_gate = np.ones(n, dtype=bool)
+    else:
+        mom_gate = mom_scores >= min_mom
     mom_excluded = int((score_mask & quality_gate & ~mom_gate).sum())
 
     has_income = _inc_c > 0.0
@@ -880,7 +934,11 @@ def select_candidates(
     n_sel = len(selected)
 
     value_pe_w = float(params[9])
+    # Diagnostics mirror the value factor actually scored (score_stocks_at_day):
+    # PE/PB blend MINUS the additive penalty panel, then the live factor clamp.
     value_scores_diag = value_pe_w * _pe_c + (1.0 - value_pe_w) * _pb_c
+    if _val_pen is not None:
+        value_scores_diag = np.clip(value_scores_diag - _val_pen, _VALUE_CLAMP[0], _VALUE_CLAMP[1])
 
     avg_quality = float(_qual_c[selected].mean()) if n_sel else 0.0
     avg_momentum = float(mom_scores[selected].mean()) if n_sel else 0.0
@@ -1030,11 +1088,13 @@ def _build_archetype_thresholds(
     default_trailing_stop: float,
     default_min_hold: int,
     arch_cfg_override: dict | None = None,
+    params: np.ndarray | None = None,
+    default_trim_gain: float | None = None,
 ) -> dict:
     """
     Classify each stock archetype from precomp quality/income/momentum scores.
     Returns a dict of per-stock arrays:
-      tp, stop, harvest, min_hold     — lifecycle thresholds
+      tp, stop, harvest, trim, min_hold — lifecycle thresholds
       enabled, score_mult, pos_mult   — buy-side controls
       max_sleeve, min_score           — sleeve / score gating (NaN/None when unset)
       labels                          — archetype label per stock
@@ -1048,10 +1108,15 @@ def _build_archetype_thresholds(
         classify_archetype_full_from_scores,
     )
 
+    if default_trim_gain is None:
+        default_trim_gain = float(EXIT_DECISION_PARAMS.get("trim_min_gain_pct", 0.08))
     n = precomp.quality_scores.shape[0]
     tp_arr = np.full(n, default_take_profit, dtype=np.float64)
     stop_arr = np.full(n, default_trailing_stop, dtype=np.float64)
     harvest_arr = np.full(n, default_take_profit, dtype=np.float64)
+    # Per-archetype trim gain (policy.trim_profit_threshold) — mirrors live
+    # sell_engine, which uses the archetype trim threshold when trim is enabled.
+    trim_arr = np.full(n, default_trim_gain, dtype=np.float64)
     min_hold_arr = np.full(n, default_min_hold, dtype=np.int32)
     enabled_arr = np.ones(n, dtype=bool)
     score_mult_arr = np.ones(n, dtype=np.float64)
@@ -1072,6 +1137,7 @@ def _build_archetype_thresholds(
             "tp": tp_arr,
             "stop": stop_arr,
             "harvest": harvest_arr,
+            "trim": trim_arr,
             "min_hold": min_hold_arr,
             "enabled": enabled_arr,
             "score_mult": score_mult_arr,
@@ -1109,7 +1175,18 @@ def _build_archetype_thresholds(
     _ind_labels = precomp.industry_labels if precomp.industry_labels else ()
     _mkt_caps = precomp.market_caps if precomp.market_caps is not None else None
     _sec_labels = precomp.sector_labels if precomp.sector_labels else ()
-    _mom_scores = precomp.momentum_scores if precomp.momentum_scores is not None else None
+    if (
+        params is not None
+        and getattr(precomp, "quality_scores_daily", None) is not None
+        and precomp.ret_3m_daily is not None
+    ):
+        # PIT path: classify with CAUSAL day-0 price-derived momentum, matching the
+        # day-0 PIT quality/income above. precomp.momentum_scores comes from the
+        # CURRENT snapshot, so using it classified a historical window's archetypes
+        # (and their caps/exits/min_score policies) with future momentum.
+        _mom_scores = _momentum_score_at_day(precomp, params, 0)
+    else:
+        _mom_scores = precomp.momentum_scores if precomp.momentum_scores is not None else None
     for i in range(n):
         try:
             _sec = _sec_labels[i] if i < len(_sec_labels) else None
@@ -1142,6 +1219,7 @@ def _build_archetype_thresholds(
             tp_arr[i] = policy.harvest_profit_threshold
             stop_arr[i] = policy.trailing_stop_pct
             harvest_arr[i] = policy.harvest_profit_threshold
+            trim_arr[i] = float(policy.trim_profit_threshold)
             min_hold_arr[i] = int(policy.minimum_hold_days)
             enabled_arr[i] = bool(policy.enabled)
             score_mult_arr[i] = float(policy.score_multiplier)
@@ -1160,6 +1238,7 @@ def _build_archetype_thresholds(
         "tp": tp_arr,
         "stop": stop_arr,
         "harvest": harvest_arr,
+        "trim": trim_arr,
         "min_hold": min_hold_arr,
         "enabled": enabled_arr,
         "score_mult": score_mult_arr,
@@ -1206,11 +1285,12 @@ def run_simulation(
     the archetype ladder (trail -0.06..-0.22 / harvest +0.18..+0.70), so gauntlet
     verdicts on archetype knobs were blind to them. Pass True/False to force a mode.
 
-    params layout (15 values):
+    params layout (16 base slots — tuner presets APPEND more; see tuning/constants.py):
       [0] sw_value  [1] sw_quality  [2] sw_income  [3] sw_momentum
       [4] index_pct  [5] metric_threshold  [6] take_profit_pct
       [7] sell_weak_below  [8] trailing_stop  [9] value_pe_weight
-      [10-14] momentum input sub-weights (rs_3m, rs_6m, risk_adj_3m, trend, return_1m)
+      [10-15] momentum input sub-weights
+              (rs_3m, rs_6m, risk_adj_3m, trend_structure, return_1m, return_5d)
     """
     n_days, n_stocks = precomp.prices.shape
     n_etfs = precomp.etf_prices.shape[1]
@@ -1331,7 +1411,7 @@ def run_simulation(
     # progress (fresh high within band OR momentum >= floor), so a running winner
     # is never culled. Frozen OFF by default — `_oc_enabled` is strictly config-
     # driven so it can never leak into unrelated preset tunes (every tune passes
-    # the full 57-slot vector). The active_opportunity_cost preset tunes the three
+    # the full 104-slot vector). The active_opportunity_cost preset tunes the three
     # thresholds below; it takes effect only when opportunity_cost.enabled is true
     # in config (set it for the tuning run).
     _oc_cfg = _trim_cfg.get("opportunity_cost", {}) or {}
@@ -1413,7 +1493,7 @@ def run_simulation(
         max_buys = round(float(params[44]))
 
     # Per-stock archetype thresholds + controls (used when archetype_aware=True)
-    # Build a config override from the params tail (slots 15-38) so the tuner's
+    # Build a config override from the params tail (slots 16-39) so the tuner's
     # active_archetype_lifecycle preset takes effect during the sim.
     _arch_cfg_override: dict | None = None
     if len(params) > 15:
@@ -1430,10 +1510,13 @@ def run_simulation(
             trailing_stop,
             _MIN_HOLD_DAYS,
             arch_cfg_override=_arch_cfg_override,
+            params=params,
+            default_trim_gain=_trim_min_gain,
         )
         _arch_take_profit_arr = _arch["tp"]
         _arch_trailing_stop_arr = _arch["stop"]
         _arch_harvest_arr = _arch["harvest"]
+        _arch_trim_gain_arr = _arch["trim"]
         _arch_min_hold_arr = _arch["min_hold"]
         _arch_enabled_arr = _arch["enabled"]
         _arch_score_mult_arr = _arch["score_mult"]
@@ -1448,6 +1531,7 @@ def run_simulation(
         _arch_take_profit_arr = None
         _arch_trailing_stop_arr = None
         _arch_harvest_arr = None
+        _arch_trim_gain_arr = None
         _arch_min_hold_arr = None
         _arch_enabled_arr = None
         _arch_score_mult_arr = None
@@ -1747,34 +1831,32 @@ def run_simulation(
 
         candidate_indices = sorted(np.where(eligible)[0], key=lambda i: -eff_scores[i])
 
-        # Small-budget concentration — mirrors portfolio/manager.buy_cycle. When
-        # spreading the budget proportionally drops even the top candidate's slice
-        # below min_order BUT the budget can clear one order, fund the top-ranked
-        # candidates at >= min_order each, down the ranks as a ladder, instead of
-        # buying nothing. (No sentiment in backtests, so the live bench-trim is
-        # unnecessary here — only the allocation ladder is mirrored.)
-        # Cash cap, mirroring RiskManager.can_buy: max_order_pct of cash, relaxed to
-        # 1/affordable (affordable = how many min_order orders the cash funds) so the
-        # cap never fragments cash into slices below min_order — a $40 ladder budget
-        # was being halved to $20 < $30 and skipped (2026-09-02). `cash` is constant
-        # within this pass (debited once at the end), so compute it once.
-        _afford = int(cash // min_order) if min_order > 0 else 0
-        _max_by_cash = cash * (max(max_order_pct, 1.0 / _afford) if _afford >= 1 else max_order_pct)
+        # Live-parity allocation floor (manager.buy_cycle sizing-parity fix): every
+        # allocation is floored at min_candidate_allocation_pct × the STOCK BUDGET,
+        # so small budgets never fragment into noise-sized picks.
+        min_alloc_floor = budget * float(RISK_LIMITS.get("min_candidate_allocation_pct", 0.0))
 
+        # Small-budget concentration — mirrors portfolio/manager.buy_cycle. When
+        # spreading the budget proportionally (after the min-alloc floor) drops even
+        # the top candidate's slice below min_order BUT the budget can clear one
+        # order, fund the top-ranked candidates at >= min_order each, down the ranks
+        # as a ladder, instead of buying nothing. (No sentiment in backtests, so the
+        # live bench-trim is unnecessary here — only the allocation ladder is mirrored.)
         _concentrate = False
         if candidate_indices:
             if _size_by_dv and _total_dv > 0:
                 _best_w = max(_dv[i] for i in candidate_indices) / _total_dv
             else:
                 _best_w = max(eff_scores[i] for i in candidate_indices) / total_score
-            _best_alloc = min(_best_w * budget, _max_by_cash)
+            _best_alloc = min(max(_best_w * budget, min_alloc_floor), budget)
             _concentrate = _best_alloc < min_order <= budget
 
         # Track archetype sleeve consumption within this rebalance pass so we cap
         # against running totals, not the stale day-start value.
         sleeve_consumed: dict[str, float] = {}
 
-        for i in candidate_indices:
+        n_cands_total = len(candidate_indices)
+        for rank_pos, i in enumerate(candidate_indices):
             if buys_this_pass >= max_buys or trades_this_week >= max_trades_week:
                 skipped_buys += 1
                 continue
@@ -1785,10 +1867,17 @@ def run_simulation(
                 cooldown_skips += 1
                 continue
 
+            # Live-parity sizing (manager.buy_cycle): the budget SHRINKS as buys
+            # fill — each name gets (score / total) × the REMAINING stock budget,
+            # floored at min_alloc_floor and capped at what is left.
+            remaining_budget = budget - spent
+            if remaining_budget < min_order:
+                break  # live: "Stock budget below min order — exiting buy loop"
             if _size_by_dv and _total_dv > 0:
-                alloc = (_dv[i] / _total_dv) * budget
+                alloc = (_dv[i] / _total_dv) * remaining_budget
             else:
-                alloc = (eff_scores[i] / total_score) * budget
+                alloc = (eff_scores[i] / total_score) * remaining_budget
+            alloc = min(max(alloc, min_alloc_floor), remaining_budget)
 
             # Concentration ladder: floor this (top-ranked) name at min_order and
             # cap at the budget still unspent this pass, so the budget funnels into
@@ -1797,13 +1886,25 @@ def run_simulation(
             # in (mirrors manager.buy_cycle — stranded cash is not a position).
             # Position / sector caps still apply (and can re-skip a name < min_order).
             if _concentrate:
-                _remaining_budget = budget - spent
-                if _remaining_budget < min_order:
-                    break
-                alloc = min(max(alloc, min_order), _remaining_budget)
-                if _remaining_budget - alloc < min_order:
-                    alloc = _remaining_budget
+                alloc = min(max(alloc, min_order), remaining_budget)
+                if remaining_budget - alloc < min_order:
+                    alloc = remaining_budget
 
+            # Cash cap, mirroring RiskManager.can_buy exactly: max_order_pct of the
+            # remaining stock budget (live passes stock_amount - stock_deployed as
+            # available_cash), relaxed to 1/n_remaining_candidates (few candidates
+            # left → deploy fully rather than strand cash to the ETF sweep) and to
+            # 1/affordable (affordable = how many min_order orders the budget funds)
+            # so the cap never fragments cash into slices below min_order — a $40
+            # ladder budget was being halved to $20 < $30 and skipped (2026-09-02).
+            n_remaining = n_cands_total - rank_pos
+            _eff_order_pct = max_order_pct
+            if n_remaining > 0:
+                _eff_order_pct = max(_eff_order_pct, 1.0 / n_remaining)
+            _afford = int(remaining_budget // min_order) if min_order > 0 else 0
+            if _afford >= 1:
+                _eff_order_pct = max(_eff_order_pct, 1.0 / _afford)
+            _max_by_cash = remaining_budget * _eff_order_pct
             if alloc > _max_by_cash:
                 alloc = _max_by_cash
                 cap_reductions += 1
@@ -2126,7 +2227,16 @@ def run_simulation(
         _eff_harvest = (
             _arch_harvest_arr if _arch_harvest_arr is not None else _HARVEST_PROFIT_THRESHOLD
         )
+        _eff_trim_gain = _arch_trim_gain_arr if _arch_trim_gain_arr is not None else _trim_min_gain
         _eff_minhold = _arch_min_hold_arr if _arch_min_hold_arr is not None else _MIN_HOLD_DAYS
+        # Weak-value/thesis-exit hold gate — mirrors live sell_engine: min_days =
+        # max(sell_rules.min_days_held_before_value_exit, archetype minimum_hold_days)
+        # per name when archetype management is active; the flat config value otherwise.
+        _eff_value_min_days = (
+            np.maximum(_MIN_DAYS_HELD_BEFORE_VALUE_EXIT, _arch_min_hold_arr)
+            if _arch_min_hold_arr is not None
+            else _MIN_DAYS_HELD_BEFORE_VALUE_EXIT
+        )
 
         # Opportunity-cost stall clock: a position making progress today (fresh high
         # within band OR momentum >= floor) resets its clock; the rest accrue stall
@@ -2174,15 +2284,29 @@ def run_simulation(
             )
         else:
             trail_armed = held
-        trail_mask = (
-            _exit_held & trail_armed & (pct_from_peak <= _eff_stop) & (days_held >= _eff_minhold)
-        )
-        tp_mask = (
-            _exit_held
-            & (pct_from_avg >= _eff_tp)
-            & take_profit_ok
-            & (days_held >= _MIN_DAYS_BEFORE_TAKE_PROFIT)
-        )
+        # An ARMED trail fires with NO hold-day gate — live sell_engine checks the
+        # trailing stop before any min-days logic (the arm gate is the only delay).
+        trail_mask = _exit_held & trail_armed & (pct_from_peak <= _eff_stop)
+        # Live-parity hard exits (sentiment cannot override, no hold-day gate):
+        # (a) quality floor breach — day-d PIT quality < sell_low_quality_below
+        #     (NaN quality → no exit, matching live's None-skip);
+        # (b) yield trap flagged AND composite below sell_weak (sell_yield_trap-gated).
+        _qual_d = _pit_or_static(precomp, d)[3]  # day-d quality (PIT or static)
+        with np.errstate(invalid="ignore"):
+            quality_floor_mask = (
+                _exit_held & np.isfinite(_qual_d) & (_qual_d < _SELL_LOW_QUALITY_BELOW)
+            )
+            if _SELL_YIELD_TRAP and precomp.yield_trap_mask is not None:
+                yield_trap_mask = (
+                    _exit_held & precomp.yield_trap_mask & (current_scores < sell_weak_below)
+                )
+            else:
+                yield_trap_mask = np.zeros(len(held), dtype=bool)
+        # No day gate on take-profit: the live SellDecisionEngine fires TP whenever
+        # pct >= take_profit and the name is no longer fundamentally cheap
+        # (sell_rules.minimum_days_before_take_profit is config/UI-only, never
+        # consulted by the live sell path).
+        tp_mask = _exit_held & (pct_from_avg >= _eff_tp) & take_profit_ok
         # Score-below-threshold soft-exit candidates. The live SellDecisionEngine
         # raises a soft EXIT here; the DecisionAdjustmentEngine then runs its full
         # tree (confirmed-breakdown / harvest / trim / review / watch / exit) before
@@ -2190,12 +2314,9 @@ def run_simulation(
         # (hard_exit_score_below, positive_momentum/strong_quality/thesis_intact
         # review floors) are load-bearing — a weak score alone never forces an exit.
         _weak_cand = (
-            _exit_held
-            & (current_scores < sell_weak_below)
-            & (days_held >= _MIN_DAYS_HELD_BEFORE_VALUE_EXIT)
+            _exit_held & (current_scores < sell_weak_below) & (days_held >= _eff_value_min_days)
         )
         if _weak_cand.any():
-            _qual_d = _pit_or_static(precomp, d)[3]  # day-d quality (PIT or static)
             _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
             _tis = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
             weak_val_mask = _dae_soft_exit_full_exit(
@@ -2220,12 +2341,21 @@ def run_simulation(
                 stock_weak_streak = np.where(weak_val_mask, stock_weak_streak + 1, 0)
             _confirmed_exit = (~_arch_confirm_arr) | (stock_weak_streak >= _THESIS_CONFIRM_EVALS)
             weak_val_mask = weak_val_mask & _confirmed_exit
-        sell_mask = stop_loss_mask | trail_mask | tp_mask | weak_val_mask | oc_mask
+        sell_mask = (
+            stop_loss_mask
+            | trail_mask
+            | yield_trap_mask
+            | quality_floor_mask
+            | tp_mask
+            | weak_val_mask
+            | oc_mask
+        )
 
         if sell_mask.any():
             sell_prices = _mark_prices(prices, valid_price)
             sell_notional = float(np.sum(stock_shares[sell_mask] * sell_prices[sell_mask]))
             sell_indices = np.where(sell_mask)[0]
+            tp_notional = 0.0  # take-profit proceeds — routed to ETFs like live harvest
             for i in sell_indices:
                 slip = _effective_slippage(i)
                 proceeds_i = float(stock_shares[i] * sell_prices[i] * (1.0 - slip))
@@ -2247,9 +2377,21 @@ def run_simulation(
                     _src = (
                         "archetype_rule" if _arch_trailing_stop_arr is not None else "global_rule"
                     )
+                elif yield_trap_mask[i]:
+                    # Live hard sell: yield trap + weak value (sell_engine, failure_exit).
+                    _exit = "yield_trap"
+                    _src = "global_rule"
+                elif quality_floor_mask[i]:
+                    # Live hard sell: quality_score below sell_low_quality_below.
+                    _exit = "quality_floor"
+                    _src = "global_rule"
                 elif tp_mask[i]:
                     _exit = "take_profit"
                     _src = "archetype_rule" if _arch_take_profit_arr is not None else "global_rule"
+                    # Live labels a take-profit full exit harvest_exit and routes
+                    # harvest_to_etfs_pct of the proceeds into ETFs — accumulate for
+                    # the post-loop routing below.
+                    tp_notional += proceeds_i
                 elif weak_val_mask[i]:
                     _exit = "weak_value"
                     _src = "global_rule"
@@ -2326,13 +2468,29 @@ def run_simulation(
             stock_peak[sell_mask] = 0.0
             stock_day_bought[sell_mask] = -1
             stock_last_progress_day[sell_mask] = -1
+            # Route take-profit proceeds to the ETF sleeve — live labels these full
+            # exits harvest_exit and HarvestManager.route_proceeds deploys
+            # harvest_to_etfs_pct of them into ETFs (manager.py take-profit routing).
+            # Same machinery + scope handling as the partial-harvest block below
+            # (_harvest_to_etfs_pct is zeroed under active_sleeve_compounding).
+            etf_portion = tp_notional * _harvest_to_etfs_pct
+            if n_etfs > 0 and etf_portion > 0:
+                cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
 
         # ── Harvest exits (partial profit-taking — mirrors live HARVEST action) ─
-        # Triggered when pct_from_avg >= harvest_profit_threshold.
+        # Triggered when pct_from_avg >= harvest_profit_threshold AND the name is no
+        # longer fundamentally cheap (take_profit_ok). Live has NO partial harvest
+        # for still-cheap names: at pct >= the archetype harvest threshold the live
+        # decision is full-exit if score < metric_threshold × floor_multiplier, else
+        # HOLD — so what tp_mask spared above must be HELD here, not trimmed down.
         # Sells harvest_fraction (default 40%) of the position and routes
         # proceeds to ETFs, matching the live HarvestManager behaviour.
         harvest_mask = (
-            _exit_held & ~sell_mask & (pct_from_avg >= _eff_harvest) & (days_held >= _eff_minhold)
+            _exit_held
+            & ~sell_mask
+            & (pct_from_avg >= _eff_harvest)
+            & take_profit_ok
+            & (days_held >= _eff_minhold)
         )
         if harvest_mask.any():
             harv_prices = _mark_prices(prices, valid_price)
@@ -2351,6 +2509,13 @@ def run_simulation(
                 harv_notional += proceeds_i
                 cash += proceeds_i - commission_per_trade
                 stock_shares[i] -= shares_to_sell
+                # Live records a sell event on a partial harvest (was_loss=False), so
+                # the 3d sell cooldown blocks a same-day/next-day rebuy — without it
+                # the sim rebought the harvested name the same rebalance and churned
+                # the cost basis. NOT a stopout (live stores was_loss=False, and the
+                # latest sell event governs the cooldown window).
+                stock_day_sold[i] = d
+                stock_stopout[i] = False
                 sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                 cost_basis_i = float(stock_avg_cost[i] * shares_to_sell)
                 _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
@@ -2395,11 +2560,14 @@ def run_simulation(
 
         # ── Trim exits (partial position reduction) ──────────────────────────
         if _trim_enabled:
+            # Trim gain threshold is PER-ARCHETYPE when archetype management is on
+            # (policy.trim_profit_threshold — mirrors live sell_engine), else the
+            # global exit_decision.trim_min_gain_pct.
             trim_mask = (
                 _exit_held
                 & ~sell_mask
                 & ~harvest_mask
-                & (pct_from_avg >= _trim_min_gain)
+                & (pct_from_avg >= _eff_trim_gain)
                 & (current_scores >= sell_weak_below)
                 & (current_scores < _trim_score_below)
             )
@@ -2432,6 +2600,11 @@ def run_simulation(
                     trim_notional += proceeds_i
                     cash += proceeds_i - commission_per_trade
                     stock_shares[i] -= shares_to_sell
+                    # Live records a sell event on a trim (was_loss=False) — the 3d
+                    # sell cooldown blocks the same-day rebuy/cost-basis churn.
+                    # NOT a stopout.
+                    stock_day_sold[i] = d
+                    stock_stopout[i] = False
                     sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
                     cost_basis_i = float(stock_avg_cost[i] * shares_to_sell)
                     _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
@@ -2521,10 +2694,15 @@ def run_simulation(
 
         is_contrib_day = d > 0 and d % rebalance_frequency_days == 0
         contrib_today = float(_contrib_amounts[d]) if is_contrib_day else 0.0
+        # Active-sleeve share of today's contribution: whatever _etf_buy_weighted
+        # ACTUALLY deploys below is subtracted (see the contribution block). When
+        # the ETF sleeve under-deploys (sub-min_order slice skipped / invalid
+        # price), the residual stays in cash — which counts as ACTIVE sleeve value —
+        # so it must be treated as an active inflow. The old (1 - index_pct) ×
+        # contrib under-counted the inflow by the shortfall and minted fake active
+        # return in the contribution-adjusted active TWR.
         active_contrib_today = (
-            contrib_today * (1.0 - index_pct)
-            if (is_contrib_day and _ca_active_daily is not None)
-            else 0.0
+            contrib_today if (is_contrib_day and _ca_active_daily is not None) else 0.0
         )
         if cluster_tracking and is_contrib_day and _cluster_labels_by_day is not None:
             try:
@@ -2554,7 +2732,12 @@ def run_simulation(
 
             if index_pct > 0 and n_etfs > 0:
                 p_etf = precomp.etf_prices[d]
-                cash -= _etf_buy_weighted(d, contrib_today * index_pct, p_etf)
+                _etf_deployed = _etf_buy_weighted(d, contrib_today * index_pct, p_etf)
+                cash -= _etf_deployed
+                if _ca_active_daily is not None:
+                    # Only the dollars that actually reached the ETF sleeve leave the
+                    # active sleeve; any shortfall stays in (active) cash.
+                    active_contrib_today = contrib_today - _etf_deployed
                 # Band-breach rebalance toward target weights (turnover-bounded). No-op
                 # when allocation is off (the historical sleeve is buy-only). Cash-neutral
                 # within the sleeve: sells fund buys; tracked as one-way ETF turnover.
@@ -2725,6 +2908,16 @@ def run_simulation(
         float(daily_values[daily_values > 0].mean()) if daily_values.any() else starting_capital
     )
     turnover = total_traded_notional / max(avg_port, 1.0)
+    # Active-sleeve turnover: same numerator as turnover_estimate —
+    # total_traded_notional is already stock-book-only (buys, sells, overlay/vol
+    # rotations; ETF sleeve trades are tracked in etf_turnover_notional and
+    # ETF-routed proceeds enter only via their stock-side sell) — over the average
+    # ACTIVE sleeve value (cash + stock + overlay = port_val − etf sleeve).
+    _active_vals = daily_values - _etf_daily
+    _pos_active = _active_vals[_active_vals > 0]
+    active_turnover_estimate = (
+        float(total_traded_notional / _pos_active.mean()) if _pos_active.size else None
+    )
     profit = final_value - total_contributions
 
     bench_twr_val = 0.0
@@ -2943,6 +3136,7 @@ def run_simulation(
         max_positions=max_positions,
         average_cash_pct=float(total_cash_pct_sum / max(n_days, 1)),
         turnover_estimate=turnover,
+        active_turnover_estimate=active_turnover_estimate,
         friction_cost=total_friction,
         net_contributions=total_contributions,
         profit=profit,
