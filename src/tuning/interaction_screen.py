@@ -28,6 +28,8 @@ from itertools import combinations
 
 import numpy as np
 
+from . import telemetry
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CLUSTERS: tuple[str, ...] = (
@@ -252,17 +254,22 @@ def _tune_subset(
 
     de_kwargs["callback"] = _tracked_cb
     try:
-        res = differential_evolution(
-            _obj,
-            active_bounds,
-            maxiter=maxiter,
-            popsize=popsize,
-            tol=0.01,
-            seed=seed,
-            workers=1,
-            polish=True,
-            **de_kwargs,
-        )
+        study = telemetry.current()
+        anchor = study.anchor if study else None
+        with telemetry.track_search(
+            _obj, f"Robust · {preset}", anchor, active_bounds, maxiter, popsize
+        ) as evaluate:
+            res = differential_evolution(
+                evaluate,
+                active_bounds,
+                maxiter=maxiter,
+                popsize=popsize,
+                tol=0.01,
+                seed=seed,
+                workers=1,
+                polish=True,
+                **de_kwargs,
+            )
     finally:
         _gen_bar.close()
     return MarginalResult(

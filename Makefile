@@ -144,13 +144,13 @@ LLM       ?=
 
 .PHONY: tune
 tune:                        ## Single-objective tune, no write  (TUNE_DAYS=N  OBJ=sharpe|calmar  MODE=<universe>)
-	$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),)
+	$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),) $(if $(SCOPE),--scope $(SCOPE),) $(if $(PRESET),--preset $(PRESET),)
 
 .PHONY: auto-tune
 auto-tune:                   ## Dual-objective tune + tournament + gate tiers (AUTO_DAYS=N  APPLY=1  LLM=1  PRESET=name  MODE=<universe>)
 	$(DI) auto-tune $(AUTO_DAYS) $(if $(MODE),--mode $(MODE),) \
-	  $(if $(PRESET),--scope active_sleeve_compounding --preset $(PRESET),) \
-	  $(if $(LLM),--apply --llm-review,$(if $(APPLY),--apply,))
+	  $(if $(PRESET),--scope active_sleeve_compounding --preset $(PRESET),$(if $(SCOPE),--scope $(SCOPE),)) \
+	  $(if $(filter 1,$(RESEARCH_ONLY)),--research-only,$(if $(LLM),--apply --llm-review,$(if $(APPLY),--apply,)))
 
 .PHONY: list-presets
 list-presets:                ## List tunable presets (use a name with auto-tune PRESET=...)

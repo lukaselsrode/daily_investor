@@ -573,6 +573,38 @@ def cmd_auto_tune_all(
         scope="active_sleeve_compounding",
         regime_scope=regime_scope,
     )
+    from tuning import telemetry
+
+    if (study := telemetry.current()) is not None and "report" in v:
+        with telemetry.diagnostic():
+            data = precomp
+            if regime_scope != "all":
+                from backtesting.regime_scope import apply_regime_scope
+
+                data, _ = apply_regime_scope(data, regime_scope)
+            reasons = list(v.get("oos_reasons", []))
+            passed = v["confirmed"]
+            if not staged.promotable:
+                reasons.insert(
+                    0,
+                    staged.promotion_blocked_reason
+                    or "No cluster cleared replication and noise checks. Incumbent retained.",
+                )
+                passed = False if staged.stages else None
+            elif "scan_error" in v or "failed:" in v.get("weight_control", ""):
+                reasons.append(v.get("scan_error") or v["weight_control"])
+                passed = None
+            elif v.get("overfit_score", 0) > 0.5:
+                reasons.append(f"Overfit warning score {v['overfit_score']:.0%} exceeds 50%.")
+            study.report(
+                data,
+                staged.final_params,
+                v["report"],
+                "Staged" if staged.promotable else "Incumbent retained",
+                passed,
+                reasons,
+                note=v.get("validation_note", ""),
+            )
     badge = "✅ CONFIRMED" if v["confirmed"] else "❌ NOT CONFIRMED"
     print(
         f"\n{badge}  —  OOS gate: {'pass' if v.get('oos_passed') else 'FAIL'} "

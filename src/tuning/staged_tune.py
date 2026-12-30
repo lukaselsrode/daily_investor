@@ -27,6 +27,8 @@ import numpy as np
 from backtesting.random_walk import _slice_precomp as _slice_window_precomp
 from backtesting.types import BacktestScope
 
+from . import telemetry
+
 logger = logging.getLogger(__name__)
 
 # Fixed leverage order: scoring/momentum first (change which stocks rank high), then
@@ -109,19 +111,19 @@ class StagedTuneResult:
         return bool(self.accepted_clusters) and self.beats_original
 
 
-def _robust_score(precomp, params, run_matrix, scope, regime_scope: str = "all") -> float:
+def _robust_score(
+    precomp, params, run_matrix, scope, regime_scope: str = "all", *, capture=None
+) -> float:
     from .robust_scan import run_robust_scan
 
     try:
-        return float(
-            run_robust_scan(
-                precomp,
-                params=params,
-                run_matrix=run_matrix,
-                scope=scope,
-                regime_scope=regime_scope,
-            ).overall_robust_score
+        scan = run_robust_scan(
+            precomp, params=params, run_matrix=run_matrix, scope=scope, regime_scope=regime_scope
         )
+        if capture is not None:
+            with telemetry.diagnostic():
+                capture.extend(w for cell in scan.cells for w in cell.summary.window_results)
+        return float(scan.overall_robust_score)
     except Exception:
         # Score space is higher-is-better and robust scores are routinely NEGATIVE,
         # so returning 0.0 here made a crashing config outrank every valid
@@ -216,6 +218,8 @@ def run_staged_tune(
     original = baseline.copy()
     marginals: dict[str, dict] = {}
 
+    study = telemetry.current()
+    control = [] if study else None
     resumed_stages = 0
     if ckpt is not None and ckpt.stage_index > 0:
         orig_score = ckpt.orig_score
@@ -230,7 +234,11 @@ def run_staged_tune(
         )
     else:
         orig_score = _robust_score(precomp, original, run_matrix, scope, regime_scope)
-        baseline_check = _robust_score(precomp, original, check_matrix, scope, regime_scope)
+        baseline_check = _robust_score(
+            precomp, original, check_matrix, scope, regime_scope, capture=control
+        )
+    if study:
+        study.anchor = orig_score
     out.baseline_score = orig_score
     out.final_score = orig_score
 
@@ -405,7 +413,14 @@ def run_staged_tune(
     # one. Without this, running rounds back-to-back walks uphill on noise — each round
     # compares against a vector that was itself selected as a maximum.
     if out.accepted_clusters:
-        final_vs_orig = _robust_score(precomp, best, check_matrix, scope, regime_scope)
+        candidate = [] if study else None
+        final_vs_orig = _robust_score(
+            precomp, best, check_matrix, scope, regime_scope, capture=candidate
+        )
+        if study and control and candidate and final_vs_orig > baseline_check + min_improve:
+            with telemetry.diagnostic():
+                study.pairs = telemetry.matched(candidate, control)
+                study.pair_label = "Train · replication seeds"
         out.original_score = baseline_check
         out.final_vs_original = final_vs_orig
         out.beats_original = bool(final_vs_orig > baseline_check + min_improve)

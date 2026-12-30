@@ -16,6 +16,7 @@ from backtesting.simulator import run_simulation
 from backtesting.types import BacktestScope, PrecomputedData, SimResult
 from util import BACKTEST_PARAMS
 
+from . import telemetry
 from .constants import (
     _MIN_TRADES_HARD,
     _MIN_TRADES_SOFT,
@@ -100,18 +101,23 @@ def make_objective(
         _MIN_TRADES_SOFT_ACTIVE if scope == "active_sleeve_compounding" else _MIN_TRADES_SOFT
     )
 
-    def _obj(params: np.ndarray) -> float:
-        call_count[0] += 1
-        result = run_simulation(
-            precomp,
-            params,
-            starting_capital,
-            slippage_bps=slippage_bps,
-            commission_per_trade=commission_per_trade,
-            weekly_contribution=weekly_contribution,
-            rebalance_frequency_days=rebalance_frequency_days,
-            scope=scope,
-        )
+    def _obj(params: np.ndarray, *, reference=None) -> float:
+        # Score the display baseline with exactly the same penalties, without
+        # counting it as a search evaluation or simulating it a second time.
+        if reference is not None:
+            result = reference
+        else:
+            call_count[0] += 1
+            result = run_simulation(
+                precomp,
+                params,
+                starting_capital,
+                slippage_bps=slippage_bps,
+                commission_per_trade=commission_per_trade,
+                weekly_contribution=weekly_contribution,
+                rebalance_frequency_days=rebalance_frequency_days,
+                scope=scope,
+            )
 
         if result.total_return < -0.95:
             return 10.0
@@ -165,7 +171,7 @@ def make_objective(
 
         diversity_penalty = max(0.0, 5.0 - result.average_positions) * 0.4
 
-        if call_count[0] % 50 == 0:
+        if reference is None and call_count[0] % 50 == 0:
             _display = "active_" + objective if scope == "active_sleeve_compounding" else objective
             print(
                 f"  [{call_count[0]} evals] {_display}={score:.3f} "
@@ -209,11 +215,13 @@ def _run_single(
     # Incumbent turnover anchor for the incumbent-relative churn penalty —
     # computed ONCE per optimization (one extra sim), not per evaluation.
     incumbent_turnover: float | None = None
+    baseline = None
     if bp.get("de_turnover_penalty_enabled", True) and bp.get(
         "de_turnover_penalty_vs_incumbent", True
     ):
         try:
-            incumbent_turnover = float(_simulate(frozen_vals).turnover_estimate) or None
+            baseline = _simulate(frozen_vals)
+            incumbent_turnover = float(baseline.turnover_estimate) or None
             if incumbent_turnover:
                 print(
                     f"  churn penalty anchor: incumbent turnover {incumbent_turnover:.2f} "
@@ -238,6 +246,13 @@ def _run_single(
     def _obj(reduced: np.ndarray) -> float:
         return obj_fn_full(_expand_params(reduced, active, frozen_vals))
 
+    study = telemetry.current()
+    anchor = None
+    if study is not None:
+        with telemetry.diagnostic():
+            if baseline is None:
+                baseline = _simulate(frozen_vals)
+            anchor = -obj_fn_full(frozen_vals, reference=baseline)
     n_active = len(active)
     if n_active == 0:
         return frozen_vals, _simulate(frozen_vals)
@@ -269,19 +284,43 @@ def _run_single(
         _gen_bar.advance(note=f"best {-float(fun):.4f}" if fun is not None else None)
 
     try:
-        result = differential_evolution(
-            _obj,
-            bounds=active_bounds,
-            maxiter=eff_maxiter,
-            popsize=popsize,
-            tol=0.02,
-            seed=42,
-            workers=1,
-            disp=False,
-            polish=True,
-            callback=_on_generation,
+        label = (
+            "sharpe"
+            if objective == "info_ratio" and scope != "active_sleeve_compounding"
+            else objective
         )
+        name = f"{label} · penalized · {_hist_days}d"
+        with telemetry.track_search(
+            _obj, name, anchor, active_bounds, eff_maxiter, popsize
+        ) as evaluate:
+            result = differential_evolution(
+                evaluate,
+                bounds=active_bounds,
+                maxiter=eff_maxiter,
+                popsize=popsize,
+                tol=0.02,
+                seed=42,
+                workers=1,
+                disp=False,
+                polish=True,
+                callback=_on_generation,
+            )
     finally:
         _gen_bar.close()
     best_full = _expand_params(result.x, active, frozen_vals)
-    return best_full, _simulate(best_full)
+    sim = _simulate(best_full)
+    if study is not None and study.single and baseline is not None:
+        from types import SimpleNamespace
+
+        with telemetry.diagnostic():
+            study.compare(
+                label,
+                frozen_vals,
+                best_full,
+                precomp,
+                SimpleNamespace(train_result=baseline, validation_result=None),
+                SimpleNamespace(train_result=sim, validation_result=None),
+                None,
+                [],
+            )
+    return best_full, sim

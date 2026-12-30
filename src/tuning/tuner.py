@@ -19,6 +19,7 @@ from backtesting.types import BacktestReport, BacktestScope, SimResult
 from backtesting.validator import WalkForwardValidator
 from util import BACKTEST_PARAMS
 
+from . import telemetry
 from .constants import (
     PARAM_NAMES,
     _current_params,
@@ -162,6 +163,9 @@ def paired_random_window_gate(
     paired = [
         (t, inc_by_id[t.window_id]) for t in tuned_sum.window_results if t.window_id in inc_by_id
     ]
+    if (study := telemetry.current()) is not None:
+        with telemetry.diagnostic():
+            study.pairs = telemetry.matched(tuned_sum.window_results, incumbent_sum.window_results)
     wins = sum(1 for t, i in paired if t.excess_return > i.excess_return)
     win_rate = wins / len(paired) if paired else 0.0
 
@@ -1038,6 +1042,19 @@ def run_auto_tune(
         print("\n✓  Validation gates passed.")
 
     _LAST_GATE_OUTCOME = (validation_passed, list(reasons))
+    if (study := telemetry.current()) is not None:
+        with telemetry.diagnostic():
+            study.compare(
+                selected["candidate_id"],
+                incumbent_params,
+                selected_params,
+                precomp,
+                incumbent_report,
+                train_report,
+                validation_passed,
+                reasons,
+                note="Validation used for selection. Paired gate uses portfolio excess.",
+            )
 
     use_llm = llm_review or bp.get("llm_review_enabled", False)
     final_params = selected_params

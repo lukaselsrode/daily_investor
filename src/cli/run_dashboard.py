@@ -137,6 +137,7 @@ class RunState:
         self.seq = 0
         self.metrics: dict[str, str] = {}
         self.backtest = None
+        self.study = None
         self.completed_at = None
         self.counters: dict[str, int] = {}
         self.warnings = 0
@@ -1066,22 +1067,45 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
             panel = self.query_one("#now", Vertical)
             panel.border_title = f"NOW  ·  {len(trackers)} tasks" if len(trackers) > 1 else "NOW"
             solo = next(iter(trackers)) if len(trackers) == 1 else None
-            show_spark = solo is not None and self.size.height >= 30
+            live = state.study.live() if state.study else None
+            show_spark = bool(live) or (solo is not None and self.size.height >= 30)
             self.query_one("#spark-box").display = show_spark
             # Keep the log readable on short terminals even with four concurrent counters.
             compact = len(trackers) >= 4 and self.size.height < 30
             panel.set_class(compact, "dense")
             row_height = 2 if compact else 3
             panel.styles.height = (
-                10 if show_spark else min(14, 2 + row_height * max(1, len(trackers)))
+                min(14, 6 + row_height * max(1, len(trackers)))
+                if live
+                else 10
+                if show_spark
+                else min(14, 2 + row_height * max(1, len(trackers)))
             )
             if solo != self._spark_tid:
                 self._spark_tid = solo
                 self._spark = collections.deque([0.0] * 60, maxlen=60)
                 self._spark_at = 0.0
+            if live:
+                label = self.query_one("#spark-label", Label)
+                label.styles.height = 2
+                # Keep the remaining two rows for the convergence trace.
+                eta = _clock(live["eta"]) if live["eta"] is not None else "—"
+
+                def score(x):
+                    return "—" if x is None else f"{x:+.4f}"
+
+                label.update(
+                    Text(
+                        f"{live['name']}   Inc {score(live['incumbent'])}   Best {score(live['best'])}\n"
+                        f"{live['count']:,} evals · DE budget {live['budget']:,} · est. DE ETA {eta} · last 120"
+                    )
+                )
+                self.query_one(Sparkline).data = live["values"] or []
+                return
             if solo is not None and now - self._spark_at >= 1.0:
                 self._spark_at = now
                 t = trackers[solo]
+                self.query_one("#spark-label", Label).styles.height = 1
                 self.query_one("#spark-label", Label).update(
                     Text(f"{t['label']}  ·  {t['unit'] or 'items'}/s  ·  last 60s")
                 )
@@ -1397,6 +1421,11 @@ def run_with_dashboard(
         return
 
     state = _active_run or RunState()
+    command = title.removeprefix("daily-investor ")
+    if command in ("tune", "auto-tune", "auto-tune-all", "stability-scan"):
+        from tuning.telemetry import Study
+
+        state.study = Study(single=command == "tune")
     root = logging.getLogger()
     # Take every terminal-bound handler off the root logger for the duration; the
     # file handler stays, so investment_bot.log is written exactly as before.
@@ -1434,16 +1463,24 @@ def run_with_dashboard(
         _restore()
 
     if (
-        state.backtest is not None
+        (
+            state.backtest is not None
+            or (state.study is not None and (state.study.cases or state.study.searches))
+        )
         and not worker.is_alive()
         and state.error is None
         and dashboard_enabled()
     ):
         # We have the real TTY back. Exclude chart browsing time from the pipeline clock.
         try:
-            from cli.backtest_chart import BacktestChart
+            if state.study is not None:
+                from cli.tuning_chart import TuningChart
 
-            BacktestChart(state.backtest).run()
+                TuningChart(state.study).run()
+            else:
+                from cli.backtest_chart import BacktestChart
+
+                BacktestChart(state.backtest).run()
         except Exception as exc:
             print(f"Chart unavailable ({exc}); showing text report.", file=sys.stderr)
 

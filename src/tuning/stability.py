@@ -16,6 +16,7 @@ from backtesting.data_loader import load_and_precompute
 from backtesting.simulator import run_backtest_report, run_simulation, split_price_window
 from util import BACKTEST_PARAMS, STABILITY_PARAMS
 
+from . import telemetry
 from .constants import PARAM_NAMES
 from .objective import _run_single
 from .results import StabilityReport
@@ -119,11 +120,22 @@ def run_stability_scan(
         try:
             report = run_backtest_report(precomp, avg_params, train_sl, val_sl)
             vr = report.validation_result
-            val_passed, _ = validate_tuned_params(report, bp)
+            val_passed, reasons = validate_tuned_params(report, bp)
             val_excess = (vr.total_return - report.validation_benchmark_return) if vr else 0.0
             val_sharpe = vr.sharpe if vr else 0.0
             val_drawdown = vr.max_drawdown if vr else 0.0
             avg_result = report.train_result
+            if (study := telemetry.current()) is not None:
+                with telemetry.diagnostic():
+                    study.report(
+                        precomp,
+                        avg_params,
+                        report,
+                        f"{n_days}d scan",
+                        val_passed,
+                        reasons,
+                        note="Absolute validation only. Each horizon fits a different vector.",
+                    )
         except Exception as e:
             print(f"  ⚠ Report failed for {n_days}d: {e}")
             val_passed = False
@@ -201,6 +213,10 @@ def run_stability_scan(
         print("✓ Parameter count within stability budget.")
     print(f"{'=' * 64}")
 
+    if (study := telemetry.current()) is not None:
+        with telemetry.diagnostic():
+            study.history = {row["param"]: row for row in stability_df.to_dict("records")}
+            study.source = f"This scan · {len(window_results)} windows"
     output_paths = generate_all_reports(window_results, stability_df, PARAM_NAMES, output_dir)
 
     print("\nOutputs written:")

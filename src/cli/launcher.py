@@ -1,4 +1,4 @@
-"""Bare make: configure a research command, preview it and launch via make."""
+"""make tui: configure a research command, preview it and launch via make."""
 
 import os
 import sys
@@ -9,6 +9,10 @@ from textual.widgets import Button, Input, Select, Static
 
 JOBS = {
     "backtest": "Backtest",
+    "tune": "Tune · single objective",
+    "auto-tune": "Auto-tune · compare candidates (no apply)",
+    "auto-tune-all": "Staged tuning · long run",
+    "stability": "Stability · scan multiple windows",
     "data-status": "Data freshness",
     "sentiment-shadow": "Sentiment comparisons",
     "fmp-plan": "FMP refresh plan",
@@ -54,6 +58,13 @@ class Launcher(App):
                     yield Input("365", type="integer", id="days")
                     yield selector(SCOPES, "scope")
                 yield selector(MODES, "mode")
+            yield selector(
+                {"sharpe": "Objective · Sharpe", "calmar": "Objective · Calmar"}, "objective"
+            )
+            yield selector(
+                {"quick": "Quick profile", "standard": "Standard profile", "deep": "Deep profile"},
+                "profile",
+            )
             yield Static(id="preview", markup=False)
             with Horizontal(id="actions"):
                 yield Static("Tab navigate   ·   Esc cancel", id="hint")
@@ -63,7 +74,9 @@ class Launcher(App):
         job = self.query_one("#job", Select).value
         if job not in JOBS:
             return None
-        if job != "backtest":
+        if job == "auto-tune-all":
+            return [job, "PROFILE=" + self.query_one("#profile", Select).value]
+        if job not in ("backtest", "tune", "auto-tune"):
             return [job]
         days = self.query_one("#days", Input).value
         scope = self.query_one("#scope", Select).value
@@ -77,10 +90,20 @@ class Launcher(App):
             and mode in MODES
         ):
             return None
-        return [job, f"DAYS={int(days)}", f"SCOPE={scope}", f"BT_MODE={mode}"]
+        if job == "backtest":
+            return [job, f"DAYS={int(days)}", f"SCOPE={scope}", f"BT_MODE={mode}"]
+        flags = (
+            ["TUNE_DAYS=" + str(int(days)), "OBJ=" + self.query_one("#objective", Select).value]
+            if job == "tune"
+            else [f"AUTO_DAYS={int(days)}", "RESEARCH_ONLY=1"]
+        )
+        return [job, *flags, f"SCOPE={scope}", f"MODE={mode}", "PRESET="]
 
     def preview(self):
-        self.query_one("#options").display = self.query_one("#job", Select).value == "backtest"
+        job = self.query_one("#job", Select).value
+        self.query_one("#options").display = job in ("backtest", "tune", "auto-tune")
+        self.query_one("#objective").display = job == "tune"
+        self.query_one("#profile").display = job == "auto-tune-all"
         args = self.command()
         self.query_one("#start", Button).disabled = not args
         self.query_one("#preview", Static).update(

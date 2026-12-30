@@ -44,17 +44,21 @@ def _ink(values, cols, rows, lo, hi):
     return pixels
 
 
-def _plot(primary, reference, cols, rows, cursor):
+def _plot(primary, reference, cols, rows, cursor, *, percent=True):
     series = [x for x in (primary, reference) if x is not None]
     lo = min(0.0, *(float(x.min()) for x in series))
     hi = max(0.0, *(float(x.max()) for x in series))
+    if not percent:
+        lo = min(float(x.min()) for x in series)
+        hi = max(float(x.max()) for x in series)
     if lo == hi:
-        lo, hi = -0.01, 0.01
+        lo, hi = lo - 0.01, hi + 0.01
     a, b = (_ink(s, cols, rows, lo, hi) for s in (primary, reference))
     zero = round(hi / (hi - lo) * (rows - 1))
     for y in range(rows):
         tick = y in (0, rows - 1, rows // 2)
-        label = f"{hi - (hi - lo) * y / (rows - 1):.1%}" if tick else ""
+        value = hi - (hi - lo) * y / (rows - 1)
+        label = format(value, ".1%" if percent else ".4g") if tick else ""
         line = Text(f"{label:>8} │", style=DIM)
         for x, (left, right) in enumerate(zip(a[y], b[y])):
             color = "#e8edff" if left and right else MINT if left else BLUE if right else "#34455d"

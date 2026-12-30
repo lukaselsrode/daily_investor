@@ -226,6 +226,15 @@ def _cmd_tune(rest: list[str]) -> None:
 def _cmd_auto_tune(rest: list[str]) -> None:
     from cli.commands import cmd_auto_tune
 
+    if "--research-only" in rest:
+        from util import BACKTEST_PARAMS
+
+        if (
+            set(rest) & {"--apply", "--force-apply", "--llm-review"}
+            or BACKTEST_PARAMS.get("auto_apply_if_valid")
+            or BACKTEST_PARAMS.get("llm_review_enabled")
+        ):
+            sys.exit("Research launcher requires auto-apply and LLM review to be disabled.")
     cmd_auto_tune(
         n_days=int(rest[0]) if rest and rest[0].isdigit() else 90,
         mode=_flag_value(rest, "--mode"),
@@ -508,6 +517,11 @@ COMMANDS
   tune-etf-allocation      Gated ETF/core sleeve allocation tournament (--days, --mode regime|defensive,
                            --universe configured_only, --random-topk N, --apply)
   report-etf-allocation    Print ETF/core sleeve diagnostics for the current config (--days)
+
+TUNING CHARTS (interactive terminals; DAILY_INVESTOR_TUI=0 disables)
+  auto-tune --research-only refuses apply and LLM review, including config defaults.
+  1 Search · 2 Compare · 3 Parameters · 4 Reliability · q return to text
+  Tab objective/window · d drawdown · a sleeve · [ ] stability horizon
 
 OPTIONS (run)
   --skip-data              Reuse existing CSV data

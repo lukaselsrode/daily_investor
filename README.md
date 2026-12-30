@@ -451,7 +451,23 @@ make backtest DAYS=180
 make backtest BT_MODE=walk_forward_price_only_test   # Walk-forward mode (low lookahead)
 make backtest COMPARE=1    # A/B/C candidate selection mode comparison
 
-# Parameter tuning
+# Parameter tuning (also available via make tui)
+# Launcher auto-tune uses RESEARCH_ONLY=1 and refuses automatic config writes or LLM review.
+# Live: best penalized score vs incumbent, recent convergence, evaluations,
+# estimated time to the optimizer budget (early convergence and polish vary).
+# After tuning, use 1–4 to explore results; q returns to the full text report.
+# 1 Search: Tab cycles objectives/stages. Scores are not returns.
+# 2 Compare: Tab switches train/validation, d drawdown, a sleeve where available.
+#   Click or ← → to inspect, +/- zoom, 0 reset. Costs/turnover are portfolio-wide.
+# 3 Parameters: ↑ ↓ inspect raw vector values. ◆ = move ≥10% of parameter range,
+#   not statistical significance. Stability uses this scan or the newest local
+#   reports[/stability]/stability_summary_*.csv, not necessarily the same settings.
+# 4 Reliability: ↑ ↓ scroll reasons, lagged regime returns and paired differences.
+#   [ ] switches stability horizons (separate fits). Only matching windows count;
+#   spans can overlap. Staged replication is training evidence, not a holdout.
+#   PASS/REJECT describes the checks run, not permission to apply. Single-objective
+#   tune has no holdout (INCONCLUSIVE); auto-tune uses validation for selection.
+# Non-TTY and DAILY_INVESTOR_TUI=0 retain the normal noninteractive workflow.
 make tune                  # Single-objective tune, no write  (TUNE_DAYS=120  OBJ=sharpe)
 make auto-tune             # Dual-objective tune, walk-forward validation, no write
 make auto-tune APPLY=1     # auto-tune + write config.yaml if validation passes
