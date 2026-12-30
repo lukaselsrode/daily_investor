@@ -11,6 +11,8 @@ Helpers (pure functions of config state, no optimizer logic):
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 from util import (
@@ -30,13 +32,16 @@ from util import (
     TUNING_PARAMS,
 )
 
+logger = logging.getLogger(__name__)
+
 # Local alias for a nested scoring sub-block (used by the param-vector seeding logic).
 VALUE_FACTOR_PARAMS = SCORING_PARAMS["factors"]["value"]
 
 # ── Archetype lifecycle slot layout ────────────────────────────────────────
-# 24 slots appended after slot 14 — slots 15-38 — driven by the tuner's
-# `active_archetype_lifecycle` preset. The simulator reads these when
-# `len(params) > 15` (otherwise it falls back to ARCHETYPE_PARAMS from config).
+# 24 slots appended after slot 15 — slots 16-39 (_ARCH_SLOT_OFFSET = 16) — driven by
+# the tuner's `active_archetype_lifecycle` preset. archetype_cfg_from_params reads
+# them when `len(params) > _ARCH_SLOT_OFFSET` (otherwise the simulator falls back to
+# ARCHETYPE_PARAMS from config).
 _ARCH_KEYS: tuple[str, ...] = (
     "quality_compounder",
     "legacy_turnaround",
@@ -307,8 +312,11 @@ def exit_floors_cfg_from_params(params) -> dict:
 # ── Append opportunity-cost ("max hold without progress") slots 54-56 ──────
 # Three tunable thresholds for the stall exit (the `enabled` flag stays a config
 # toggle, not a tuned slot). Frozen by default; the `active_opportunity_cost`
-# preset unfreezes them AND the simulator force-enables the exit when these slots
-# are present, so the optimizer never moves dead knobs.
+# preset unfreezes them. The slots tune THRESHOLDS ONLY — the simulator does NOT
+# force-enable the exit when they are present (`_oc_enabled` is strictly
+# config-driven), so unless `exit_decision.opportunity_cost.enabled` is true for
+# the tuning run the optimizer is moving dead knobs (_get_active_indices warns
+# loudly when that happens).
 _OC_SLOT_OFFSET = len(PARAM_NAMES)
 _OC_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
@@ -638,7 +646,49 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         # parameters (and the enabled flag) untouched, regardless of preset.
         _etf_weights = _etf_weight_slot_indices()
         frozen |= set(range(len(PARAM_NAMES))) - _etf_weights
-    return [i for i in range(len(PARAM_NAMES)) if i not in frozen]
+    active = [i for i in range(len(PARAM_NAMES)) if i not in frozen]
+    _warn_dead_active_dimensions(active)
+    return active
+
+
+def _warn_dead_active_dimensions(active: list[int]) -> None:
+    """Warn LOUDLY when the active subset includes slots whose feature is disabled
+    in config — the simulator never force-enables either feature, so the optimizer
+    would spend its budget moving knobs that cannot affect a single result.
+    Warn-only on purpose: auto-dropping would silently change the search space."""
+    active_set = set(active)
+    for label, offset, fields, enabled in (
+        (
+            "opportunity-cost",
+            _OC_SLOT_OFFSET,
+            _OC_FIELDS,
+            bool(
+                ((EXIT_DECISION_PARAMS or {}).get("opportunity_cost", {}) or {}).get(
+                    "enabled", False
+                )
+            ),
+        ),
+        (
+            "contribution-timing",
+            _CT_SLOT_OFFSET,
+            _CT_FIELDS,
+            bool((CONTRIBUTION_TIMING_PARAMS or {}).get("enabled", False)),
+        ),
+    ):
+        if enabled:
+            continue
+        dead = [offset + i for i in range(len(fields)) if offset + i in active_set]
+        if dead:
+            logger.warning(
+                "tuning %d DEAD dimension(s): %s slot(s) %s are active but the %s "
+                "feature is DISABLED in config — the simulator never force-enables it, "
+                "so these slots cannot affect any result. Enable it for the tuning run "
+                "or drop the preset.",
+                len(dead),
+                label,
+                [PARAM_NAMES[i] for i in dead],
+                label,
+            )
 
 
 def _expand_params(reduced: np.ndarray, active: list[int], frozen_vals: np.ndarray) -> np.ndarray:

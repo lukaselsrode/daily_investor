@@ -493,15 +493,24 @@ def cmd_auto_tune_all(
         f"\nAuto-tune All — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={sel}"
     )
 
+    # Per-stage DOF: each cluster's true active-dimension count (they span 3-10 dims —
+    # the old flat n_params=5 misstated the total), plus the final joint re-tune
+    # projected at its worst case (the union of every selected cluster).
+    from tuning.constants import _get_active_indices
+
+    _scope = "active_sleeve_compounding"
+    stage_dims = [len(_get_active_indices(_scope, preset=c)) for c in sel]
+    stage_dims.append(len(_get_active_indices(_scope, preset="+".join(sel))))
     cost = projected_tune_cost(
         run_matrix,
         maxiter=cfg["maxiter"],
         popsize=cfg["popsize"],
-        n_stages=len(sel) + 1,  # clusters + the final joint re-tune
+        n_params=stage_dims,  # clusters + the final joint re-tune
     )
     print(
         f"  projected cost: {cost['sims_per_objective_call']:,} sim-runs per objective call "
-        f"× ~{cost['evals_per_stage']} DE evals = ~{cost['sims_per_stage']:,} per stage, "
+        f"× {min(cost['evals_per_stage'])}–{max(cost['evals_per_stage'])} DE evals/stage "
+        f"({min(stage_dims)}–{max(stage_dims)} active dims) = "
         f"~{cost['sims_total']:,} across {cost['stages']} stages"
     )
     if cost["sims_total"] > 1_000_000 and not checkpoint:

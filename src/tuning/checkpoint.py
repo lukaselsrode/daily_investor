@@ -3,9 +3,11 @@ tuning/checkpoint.py — crash-safe resume state for long-running parameter tune
 
 Motivation (2026-08-07): `auto-tune-all --profile standard --days 730` ran for 39
 hours without finishing its FIRST cluster and was killed. `run_staged_tune` persists
-nothing until it returns, so every hour was lost. The standard run matrix costs ~7,200
-simulation runs per objective call (~2.4M per cluster), which makes a single stage
-longer than most operators will leave a job alone.
+nothing until it returns, so every hour was lost. The standard run matrix costs 180
+full-universe simulation runs per objective call (18 cells × 10 windows — weight_samples
+is consumed only by the UI weight tuner, never the DE path), i.e. tens of thousands of
+sim-runs per cluster across the DE budget, which makes a single stage longer than most
+operators will leave a job alone.
 
 So checkpointing lands at TWO granularities:
 
@@ -28,9 +30,13 @@ reindex a mismatched vector:
                      A checkpoint written before a slot was appended describes a
                      DIFFERENT vector layout at the same indices.
   identity         — hash of the run configuration (matrix, scope, clusters, DE budget,
-                     train_frac) plus the baseline the run started from. `_current_params()`
-                     reads live config globals, so a mid-run cfg/config.yaml edit would
-                     otherwise silently change what a resume builds on top of.
+                     train_frac) plus the baseline the run started from, plus each
+                     cluster's resolved active-index list and the effective bounds of
+                     those indices. `_current_params()` reads live config globals, so a
+                     mid-run cfg/config.yaml edit would otherwise silently change what a
+                     resume builds on top of — and a changed `tuning.parameter_bounds`
+                     or `tuning.frozen_parameters` would otherwise mix marginals
+                     searched in different boxes.
 """
 
 from __future__ import annotations
@@ -94,7 +100,28 @@ def run_identity(
     train_frac: float,
     baseline: np.ndarray | None,
 ) -> str:
-    """Stable hash of everything that would invalidate a resume if it changed."""
+    """Stable hash of everything that would invalidate a resume if it changed.
+
+    Includes, per cluster, the resolved active-index list and the effective bounds of
+    those indices: a cfg edit to `tuning.frozen_parameters` or
+    `tuning.parameter_bounds` between runs changes the search box, so a resume across
+    it would mix marginals searched in different spaces. Folding the active space into
+    the identity makes such a resume RAISE (CheckpointMismatch) like a code-revision
+    change does.
+    """
+    from .constants import _effective_bounds, _get_active_indices
+
+    active_space: dict[str, dict] = {}
+    for cluster in clusters:
+        active = _get_active_indices(str(scope), preset=str(cluster))
+        bounds = _effective_bounds(str(scope), preset=str(cluster))
+        active_space[str(cluster)] = {
+            "active": [int(i) for i in active],
+            "bounds": [
+                [round(float(bounds[i][0]), 12), round(float(bounds[i][1]), 12)] for i in active
+            ],
+        }
+
     payload = {
         "run_matrix": [dict(sorted(c.items())) for c in run_matrix],
         "clusters": list(clusters),
@@ -106,6 +133,7 @@ def run_identity(
         "baseline": [round(float(v), 10) for v in np.asarray(baseline).ravel()]
         if baseline is not None
         else None,
+        "active_space": active_space,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -126,6 +154,13 @@ class TuneCheckpoint:
     orig_score: float = 0.0
     stages: list[dict] = field(default_factory=list)
     joint_done: bool = False
+    # Final result of a COMPLETED run (joint_done=True): the vector/score
+    # run_staged_tune actually returned, AFTER the anti-ratchet check. Without
+    # these a resume of a completed run rebuilt `best` from the incumbent, so the
+    # anti-ratchet compared incumbent-vs-incumbent and printed a FALSE
+    # "promotion blocked" while discarding the stored winner.
+    final_params: list[float] | None = None
+    final_score: float | None = None
     # Generation-level state for the stage currently in flight
     de_state: dict | None = None
     # Phase-1 marginals: cluster -> {"score": float, "params": [float, ...]}. Each is
@@ -183,6 +218,10 @@ def load(
         orig_score=float(raw.get("orig_score", 0.0)),
         stages=list(raw.get("stages", [])),
         joint_done=bool(raw.get("joint_done", False)),
+        final_params=(
+            [float(v) for v in raw["final_params"]] if raw.get("final_params") is not None else None
+        ),
+        final_score=(float(raw["final_score"]) if raw.get("final_score") is not None else None),
         de_state=raw.get("de_state"),
         marginals=dict(raw.get("marginals") or {}),
     )
@@ -206,7 +245,8 @@ def load(
         raise CheckpointMismatch(
             f"checkpoint {path.name} belongs to a different run configuration "
             f"({ckpt.identity} vs {expected_identity}) — run matrix, clusters, scope, DE "
-            "budget, or the starting baseline changed. Use a new --checkpoint name."
+            "budget, the starting baseline, the effective parameter bounds, or the "
+            "frozen-parameter set changed. Use a new --checkpoint name."
         )
     return ckpt
 

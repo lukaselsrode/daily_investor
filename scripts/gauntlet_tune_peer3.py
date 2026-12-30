@@ -53,7 +53,7 @@ def _weights(v: np.ndarray) -> str:
 def main() -> None:
     from backtesting.data_loader import load_and_precompute
     from strategy.scoring.composite import SCORING_MODEL_VERSION
-    from tuning.constants import _current_params
+    from tuning.constants import _current_params, _get_active_indices
     from tuning.interaction_screen import DEFAULT_CLUSTERS
     from tuning.profiles import expand_run_matrix, projected_tune_cost
     from tuning.staged_tune import run_staged_tune, validate_full_windowed
@@ -63,9 +63,15 @@ def main() -> None:
                 or list(DEFAULT_CLUSTERS))
     search_matrix = expand_run_matrix(*SEARCH_PROFILE)
     confirm_matrix = expand_run_matrix(*CONFIRM_PROFILE)
+    # Per-stage DOF: each cluster's true active-dimension count (3-10 dims — the old
+    # flat n_params=5 misstated the total), plus the final joint pass at its worst
+    # case (the union of every cluster).
+    _scope = "active_sleeve_compounding"
+    stage_dims = [len(_get_active_indices(_scope, preset=c)) for c in clusters]
+    stage_dims.append(len(_get_active_indices(_scope, preset="+".join(clusters))))
     cost = projected_tune_cost(
         search_matrix, maxiter=SEARCH_MAXITER, popsize=SEARCH_POPSIZE,
-        n_stages=len(clusters) + 1,
+        n_params=stage_dims,
     )
     print(
         f"Gauntlet tune — engine={SCORING_MODEL_VERSION}, {N_DAYS}d, "
@@ -75,7 +81,8 @@ def main() -> None:
         f"  confirm matrix: {len(confirm_matrix)} entries (profile {CONFIRM_PROFILE[0]})\n"
         f"  clusters: {clusters}\n"
         f"  projected search cost: {cost['sims_per_objective_call']:,} sims/call × "
-        f"~{cost['evals_per_stage']} evals = ~{cost['sims_per_stage']:,}/stage, "
+        f"{min(cost['evals_per_stage'])}–{max(cost['evals_per_stage'])} evals/stage "
+        f"({min(stage_dims)}–{max(stage_dims)} active dims) = "
         f"~{cost['sims_total']:,} total\n"
         f"  checkpoint: {CHECKPOINT}{' (resuming)' if RESUME else ''}"
         + (f", max {MAX_SECONDS:.0f}s/stage" if MAX_SECONDS else ""),

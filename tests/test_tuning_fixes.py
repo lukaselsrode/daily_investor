@@ -791,6 +791,121 @@ def test_anti_ratchet_blocks_promotion_that_loses_to_the_original(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Fix 10 — resuming a COMPLETED staged tune must return the stored winner, not the
+#          incumbent. The final result was never persisted: on resume `best` stayed
+#          at the incumbent, so the anti-ratchet compared incumbent-vs-incumbent and
+#          printed a FALSE "promotion blocked" while discarding the finished winner.
+# ---------------------------------------------------------------------------
+
+def test_resume_of_completed_run_returns_stored_winner_not_incumbent(monkeypatch, tmp_path):
+    # Two clusters that BOTH replicate → joint path (the single-marginal shortcut
+    # masked the bug, which lives in the skipped joint branch).
+    st, base = _band_scaffold(monkeypatch, {
+        "active_momentum_engine": (0.60, 0.55),
+        "active_quality_stack":   (0.50, 0.45),
+    })
+    ck = _ckpt_env(monkeypatch, tmp_path)
+    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
+    clusters = ["active_momentum_engine", "active_quality_stack"]
+
+    first = st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tdone")
+    assert first.accepted_clusters, "sanity: the first run must promote something"
+    assert first.beats_original is True
+    assert not np.allclose(first.final_params, base), "sanity: winner differs from incumbent"
+
+    saved = ck.load("tdone")
+    assert saved.joint_done is True
+    assert saved.final_params is not None, "a completed run must persist its final vector"
+    assert saved.final_score == pytest.approx(first.final_score)
+
+    # A resume of a COMPLETED run must not re-tune anything.
+    import tuning.interaction_screen as iscr
+
+    def _no_tune(*a, **kw):
+        raise AssertionError("resume of a completed run must not re-run any tune")
+
+    monkeypatch.setattr(iscr, "_tune_subset", _no_tune)
+
+    resumed = st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tdone", resume=True)
+    np.testing.assert_allclose(
+        resumed.final_params, first.final_params,
+        err_msg="resume of a COMPLETED run returned the incumbent instead of the stored winner",
+    )
+    assert resumed.final_score == pytest.approx(first.final_score)
+    assert resumed.accepted_clusters == first.accepted_clusters
+    assert resumed.beats_original is True
+    assert resumed.promotion_blocked_reason == "", "anti-ratchet must not false-block on resume"
+
+
+def test_resume_of_legacy_checkpoint_without_final_result_warns(monkeypatch, tmp_path, caplog):
+    import json
+    import logging
+
+    st, _base = _band_scaffold(monkeypatch, {
+        "active_momentum_engine": (0.60, 0.55),
+        "active_quality_stack":   (0.50, 0.45),
+    })
+    _ckpt_env(monkeypatch, tmp_path)
+    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
+    clusters = ["active_momentum_engine", "active_quality_stack"]
+    st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy")
+
+    # Simulate a checkpoint written before final-result persistence existed.
+    raw = json.loads((tmp_path / "tlegacy.json").read_text())
+    raw.pop("final_params", None)
+    raw.pop("final_score", None)
+    (tmp_path / "tlegacy.json").write_text(json.dumps(raw))
+
+    with caplog.at_level(logging.WARNING, logger="tuning.staged_tune"):
+        st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy", resume=True)
+    assert "predates final-result persistence" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Fix 11 — run_identity must cover the search box: a resume after a cfg change to
+#          tuning.parameter_bounds or tuning.frozen_parameters was silently accepted,
+#          mixing marginals searched in different spaces.
+# ---------------------------------------------------------------------------
+
+def test_run_identity_changes_when_bounds_or_freezes_change(monkeypatch):
+    import tuning.checkpoint as ck
+    import tuning.constants as tc
+
+    kw = dict(
+        run_matrix=[{"horizon_days": 20, "seed": 1, "n_windows": 3}],
+        clusters=["active_momentum_engine"],
+        scope="active_sleeve_compounding",
+        regime_scope="all",
+        maxiter=4,
+        popsize=3,
+        train_frac=0.7,
+        baseline=np.zeros(4),
+    )
+    base = ck.run_identity(**kw)
+    assert ck.run_identity(**kw) == base, "identity must be deterministic"
+
+    # Tightening a bound on an ACTIVE slot of the cluster must invalidate a resume.
+    pb = dict(tc.TUNING_PARAMS.get("parameter_bounds", {}) or {})
+    pb["score_weights.momentum"] = {"min": 0.05, "max": 0.55}
+    monkeypatch.setitem(tc.TUNING_PARAMS, "parameter_bounds", pb)
+    bounds_changed = ck.run_identity(**kw)
+    assert bounds_changed != base, "a changed parameter bound must change the identity"
+
+    # Freezing an active slot must invalidate it too (and differs from the bound change).
+    frozen = list(tc.TUNING_PARAMS.get("frozen_parameters", []) or [])
+    monkeypatch.setitem(
+        tc.TUNING_PARAMS,
+        "frozen_parameters",
+        frozen + ["scoring.momentum_inputs.weights.rs_3m"],
+    )
+    freeze_changed = ck.run_identity(**kw)
+    assert freeze_changed != base, "a changed freeze set must change the identity"
+    assert freeze_changed != bounds_changed
+
+
+# ---------------------------------------------------------------------------
 # Fix 8 — equal-weight control: a proposed WEIGHTING must beat the naive baseline
 #         (2026-08-13: the live incumbent scored 0.2387 vs equal-weight 0.2379 — a
 #          draw — while every DE-tuned weighting scored strictly below both)

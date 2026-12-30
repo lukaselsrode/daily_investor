@@ -116,7 +116,7 @@ def main() -> None:
 
     half = grid[len(grid) // 2]
     per_date: list[dict] = []
-    for d, g in panel.groupby("date"):
+    for _d, g in panel.groupby("date"):
         fwd = g[FWD]
         if fwd.notna().sum() < MIN_NAMES:
             continue
@@ -175,7 +175,7 @@ def main() -> None:
     print("\n" + "=" * 92)
     print("REDUNDANCY — mean cross-sectional Spearman between component ranks")
     corr_acc = {}
-    for d, g in panel.groupby("date"):
+    for _d, g in panel.groupby("date"):
         rk = {}
         for c in comps:
             col, sign = _COL[c]

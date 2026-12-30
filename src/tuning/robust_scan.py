@@ -44,8 +44,12 @@ class RobustScanResult:
     overall_robust_score: float = 0.0
     median_excess_return: float = 0.0
     median_sharpe: float = 0.0
+    # NOTE: under the active scope this aggregates worst_decile_active_drawdown
+    # (the field name is kept for compatibility; the heatmap labels it honestly).
     median_drawdown: float = 0.0
     pct_cells_beating_benchmark: float = 0.0
+    # Cells that raised and were EXCLUDED from every aggregate above.
+    failed_cells: int = 0
 
     def horizon_heatmap_df(self) -> pd.DataFrame:
         """
@@ -53,6 +57,9 @@ class RobustScanResult:
         Values are medians over all seeds for that horizon.
         """
         horizons = sorted({c.horizon_days for c in self.cells})
+        # Honest label: under the active scope the drawdown column carries the
+        # WORST-DECILE active drawdown, not a median (it was mislabeled "median DD").
+        dd_label = "worst-decile DD" if self.scope == "active_sleeve_compounding" else "median DD"
         rows = []
         for h in horizons:
             h_cells = [c for c in self.cells if c.horizon_days == h]
@@ -77,7 +84,7 @@ class RobustScanResult:
                     "median excess": _get("median_excess_return", "median_active_excess_return"),
                     "median Sharpe": _get("median_sharpe", "median_active_sharpe"),
                     "% beating": _get("pct_beating_benchmark", "pct_active_beating_benchmark"),
-                    "median DD": _get("median_drawdown", "worst_decile_active_drawdown"),
+                    dd_label: _get("median_drawdown", "worst_decile_active_drawdown"),
                     "robust score": _get("robust_score", "active_robust_score"),
                 }
             )
@@ -164,6 +171,7 @@ def run_robust_scan(
         same schedule gate_simulation uses); pass a number to override.
     """
     from backtesting.random_walk import random_window_backtest
+    from util import BACKTEST_PARAMS as _bp
 
     if params is None:
         # FULL live vector — the 16-slot get_default_params() dropped the regime tilt
@@ -174,6 +182,7 @@ def run_robust_scan(
 
     total = len(run_matrix)
     cells: list[ScanCell] = []
+    failed = 0
 
     for i, cell_cfg in enumerate(run_matrix):
         if progress_callback is not None:
@@ -192,17 +201,33 @@ def run_robust_scan(
                 seed=seed,
                 starting_capital=starting_capital,
                 weekly_contribution=weekly_contribution,
+                # Cost/cadence assumptions come from the live backtest config, same as
+                # the gates (tuning/objective.py gate_simulation) — relying on the
+                # callee's defaults only coincidentally matched config.
+                slippage_bps=float(_bp.get("slippage_bps", 10.0)),
+                commission_per_trade=float(_bp.get("commission_per_trade", 0.0)),
+                rebalance_frequency_days=int(_bp.get("rebalance_frequency_days", 5)),
                 scope=scope,
                 regime_scope=regime_scope,
             )
             cells.append(ScanCell(horizon_days=horizon, seed=seed, summary=summary))
         except Exception as exc:
+            failed += 1
             logger.warning("Cell (horizon=%d, seed=%d) failed: %s", horizon, seed, exc)
 
     if progress_callback is not None:
         progress_callback(total, total)
 
-    return _aggregate(run_matrix, cells, scope)
+    if failed:
+        logger.warning(
+            "robust scan: %d/%d cell(s) FAILED and are excluded from every aggregate "
+            "— the reported scores describe only the surviving cells",
+            failed,
+            total,
+        )
+    result = _aggregate(run_matrix, cells, scope)
+    result.failed_cells = failed
+    return result
 
 
 def _aggregate(
@@ -225,6 +250,8 @@ def _aggregate(
 
     excesses = _vals("median_excess_return", "median_active_excess_return")
     sharpes = _vals("median_sharpe", "median_active_sharpe")
+    # Under the active scope this is the WORST-DECILE active drawdown, not a median —
+    # the result field keeps its name for compatibility, labels must say so.
     dds = _vals("median_drawdown", "worst_decile_active_drawdown")
     scores = _vals("robust_score", "active_robust_score")
 

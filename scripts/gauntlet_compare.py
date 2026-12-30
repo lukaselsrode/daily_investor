@@ -16,9 +16,10 @@ import sys
 import numpy as np
 
 from backtesting.data_loader import load_and_precompute
-from tuning.constants import PARAM_NAMES, _current_params
+from tuning.constants import _current_params
 from tuning.profiles import expand_run_matrix
 from tuning.staged_tune import validate_full_windowed
+from tuning.tuner import _coerce_vector
 
 PROFILE = sys.argv[1] if len(sys.argv) > 1 else "standard"
 N_DAYS = int(sys.argv[2]) if len(sys.argv) > 2 else 730
@@ -60,9 +61,17 @@ def main() -> None:
     incumbent = _current_params().astype(float)
     incumbent[4] = PINNED_INDEX_PCT
 
-    cand = np.load("data/leads_selected_365d.npy").astype(float)
-    cand = cand.reshape(-1, len(PARAM_NAMES))[-1] if cand.ndim > 1 else cand
-    cand = cand.copy()
+    raw = np.load("data/leads_selected_365d.npy").astype(float)
+    raw = raw[-1] if raw.ndim > 1 else raw  # a 2-D save holds a history; take the latest
+    # Same layout guard the tuner applies to every saved lead vector: shorter vectors
+    # (saved before newer slot families were appended) are padded with the incumbent
+    # tail; longer ones (an UNKNOWN future layout) are rejected rather than guessed at.
+    cand = _coerce_vector(raw, incumbent, "leads_selected_365d")
+    if cand is None:
+        sys.exit(
+            "lead vector data/leads_selected_365d.npy has more slots than the current "
+            "param layout — slot meanings can't be trusted; refusing to compare it."
+        )
     cand[4] = PINNED_INDEX_PCT  # pin: only the active-sleeve params differ from incumbent
 
     vi = _run("INCUMBENT (income-led, live config)", incumbent, run_matrix, precomp)

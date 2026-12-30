@@ -30,7 +30,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import datetime
 import glob
 import json
 import os
@@ -43,7 +42,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from data import fmp_client as fmp  # noqa: E402
+from data import fmp_client as fmp
 
 YAHOO_DIR = "data/research_inputs_v1/closes"
 QUARANTINE = os.path.join("data", "fmp_cache_adj", "quarantine_seam")
@@ -97,7 +96,7 @@ def detect() -> list[dict]:
                         "seam_date": str(m["d"].iloc[seam_i].date()),
                     }
                 )
-        except Exception as exc:  # noqa: BLE001 — a bad file must not stop the scan
+        except Exception as exc:
             print(f"  scan error {sym}: {exc!r}", file=sys.stderr)
     print(f"detect: {checked} symbols checkable, {len(seams)} seamed (> {TOLERANCE:.0%} drift)")
     return seams
@@ -145,7 +144,7 @@ def repair(seams: list[dict], limit: int | None) -> None:
             man["repaired"][sym] = {"bars": len(pd.read_parquet(pq)), "was": item}
             man["failed"].pop(sym, None)
             print(f"  [{i}/{len(todo)}] {sym}: repaired ({man['repaired'][sym]['bars']} bars)")
-        except Exception as exc:  # noqa: BLE001 — restore and continue
+        except Exception as exc:
             for q, orig in ((qpq, pq), (qmt, mt)):
                 if os.path.exists(q) and not os.path.exists(orig):
                     shutil.move(q, orig)

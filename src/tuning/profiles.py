@@ -108,17 +108,14 @@ def total_simulations(run_matrix: list[dict]) -> int:
 
 
 def sims_per_objective_call(run_matrix: list[dict]) -> int:
-    """Simulation runs behind ONE objective evaluation (one robust-scan).
+    """Simulation runs behind ONE DE objective evaluation (one robust-scan).
 
-    The cost driver is n_windows × weight_samples per cell, NOT the window count
-    alone — `total_simulations` undercounts by the weight-sample factor (40× on the
-    standard profile), which is how a 2.4M-sim-per-cluster job got launched as if it
-    were an overnight run.
+    One objective call runs exactly n_windows simulations per matrix cell —
+    `weight_samples` is consumed only by the UI weight tuner, never by the DE
+    path, so multiplying it in (as this once did) overstated the DE cost by up
+    to 40× on the standard profile.
     """
-    return sum(
-        int(cell.get("n_windows", 1)) * max(1, int(cell.get("weight_samples", 1)))
-        for cell in run_matrix
-    )
+    return total_simulations(run_matrix)
 
 
 def projected_tune_cost(
@@ -126,24 +123,33 @@ def projected_tune_cost(
     *,
     maxiter: int,
     popsize: int,
-    n_params: int = 5,
+    n_params: int | list[int] | tuple[int, ...] = 5,
     n_stages: int = 1,
 ) -> dict:
     """Rough cost projection for a differential-evolution tune.
 
-    scipy's DE evaluates roughly (maxiter + 1) × popsize × n_params candidates, each
-    costing one full robust-scan. Returns per-stage and total sim-run counts so a
-    caller can announce the price BEFORE loading data and committing hours.
+    scipy's DE evaluates roughly (maxiter + 1) × popsize × n_params candidates per
+    stage, each costing one full robust-scan. `n_params` may be an int (every stage
+    assumed the same dimensionality) or a sequence with ONE ENTRY PER STAGE — the
+    interaction clusters span 3-10 active dims, so the old flat default of 5
+    misstated real stage costs by up to 2×. When a sequence is given it defines the
+    stage count and `n_stages` is ignored. Returns per-stage (lists) and total
+    sim-run counts so a caller can announce the price BEFORE loading data and
+    committing hours.
     """
     per_call = sims_per_objective_call(run_matrix)
-    evals = (int(maxiter) + 1) * int(popsize) * max(1, int(n_params))
-    per_stage = per_call * evals
+    if isinstance(n_params, (list, tuple)):
+        dims = [max(1, int(d)) for d in n_params] or [1]
+    else:
+        dims = [max(1, int(n_params))] * max(1, int(n_stages))
+    evals = [(int(maxiter) + 1) * int(popsize) * d for d in dims]
+    sims = [per_call * e for e in evals]
     return {
         "sims_per_objective_call": per_call,
         "evals_per_stage": evals,
-        "sims_per_stage": per_stage,
-        "stages": int(n_stages),
-        "sims_total": per_stage * int(n_stages),
+        "sims_per_stage": sims,
+        "stages": len(dims),
+        "sims_total": sum(sims),
     }
 
 
@@ -177,5 +183,5 @@ def effort_caption(
         f"{n_horizons} horizons × {n_seeds} seeds = "
         f"{n_cells} cells × {matrix[0]['n_windows']} windows = "
         f"**{n_sims} simulations** "
-        f"({rp['weight_samples']} weight samples each for tuning)"
+        f"(weight_samples={rp['weight_samples']} — used only by the UI weight tuner)"
     )

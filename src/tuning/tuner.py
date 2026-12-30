@@ -85,7 +85,8 @@ def validate_tuned_params(
         inc_excess = ivr.total_return - incumbent_report.validation_benchmark_return
 
         margin = backtest_cfg.get("min_excess_vs_incumbent", 0.0)
-        if val_excess < inc_excess + margin:
+        # <= : an exact tie LOSES (promotion-ladder rule — matching the robust gates).
+        if val_excess <= inc_excess + margin:
             reasons.append(
                 f"Validation excess {val_excess:+.2%} does not beat incumbent config's "
                 f"{inc_excess:+.2%} (+{margin:.2%} margin) on the same split"

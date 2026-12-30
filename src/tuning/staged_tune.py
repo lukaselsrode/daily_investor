@@ -243,7 +243,12 @@ def run_staged_tune(
     out.final_score = orig_score
 
     def _persist(
-        *, stage_index: int, de_state: dict | None = None, joint_done: bool = False
+        *,
+        stage_index: int,
+        de_state: dict | None = None,
+        joint_done: bool = False,
+        final_params=None,
+        final_score: float | None = None,
     ) -> None:
         if ckpt is None:
             return
@@ -256,6 +261,15 @@ def run_staged_tune(
         ckpt.marginals = marginals
         ckpt.de_state = de_state
         ckpt.joint_done = joint_done
+        # The returned winner must be persisted with joint_done, or a resume of a
+        # COMPLETED run rebuilds `best` from the incumbent and the anti-ratchet
+        # falsely blocks a promotion it never re-measured.
+        ckpt.final_params = (
+            [float(v) for v in np.asarray(final_params).ravel()]
+            if final_params is not None
+            else None
+        )
+        ckpt.final_score = float(final_score) if final_score is not None else None
         ckpt_mod.save(ckpt)
 
     def _replicates(params) -> tuple[bool, float]:
@@ -376,7 +390,33 @@ def run_staged_tune(
     # ── Phase 2: joint re-tune over the promoted clusters (captures interactions) ──
     best = original.copy()
     best_score = orig_score
-    if len(out.accepted_clusters) == 1:
+    restored_final = False
+    if ckpt is not None and ckpt.joint_done:
+        # Resume of a COMPLETED run: restore the stored winner. Without this, `best`
+        # stayed at the incumbent (the joint pass is skipped below), the anti-ratchet
+        # compared incumbent-vs-incumbent, and a finished tune's result was discarded
+        # with a FALSE "promotion blocked".
+        if ckpt.final_params is not None:
+            best = np.asarray(ckpt.final_params, dtype=float)
+            best_score = float(ckpt.final_score) if ckpt.final_score is not None else orig_score
+            restored_final = True
+            logger.info(
+                "staged tune: resume of a completed run — restored the stored final "
+                "vector (score %.4f) from checkpoint '%s'",
+                best_score,
+                checkpoint,
+            )
+        else:
+            logger.warning(
+                "staged tune: checkpoint '%s' predates final-result persistence — it "
+                "marks the run complete but stored no final vector. Falling back to the "
+                "legacy resume path, which can only rebuild the winner from the saved "
+                "marginals (a joint-pass result, if one existed, is lost).",
+                checkpoint,
+            )
+    if restored_final:
+        pass
+    elif len(out.accepted_clusters) == 1:
         only = marginals[out.accepted_clusters[0]]
         best = np.asarray(only["params"], dtype=float)
         best_score = only["score"]
@@ -437,7 +477,13 @@ def run_staged_tune(
 
     out.final_params = best
     out.final_score = best_score
-    _persist(stage_index=len(ordered), de_state=None, joint_done=True)
+    _persist(
+        stage_index=len(ordered),
+        de_state=None,
+        joint_done=True,
+        final_params=best,
+        final_score=best_score,
+    )
     return out
 
 
