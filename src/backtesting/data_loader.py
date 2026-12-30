@@ -191,6 +191,8 @@ def load_and_precompute(
     random_seed: int | None = None,
     benchmark_symbol: str | None = None,
     survivorship_free: bool | None = None,
+    *,
+    strict_tuning: bool = False,
 ) -> PrecomputedData:
     """
     Load fundamentals and download price history.
@@ -202,6 +204,14 @@ def load_and_precompute(
     must never silently run on a subset (see select_backtest_universe).
     """
     progress.stage("Load data", "Universe and price history")
+    if strict_tuning:
+        if mode not in (None, "liquid_universe_full"):
+            raise ValueError("Confirmation requires liquid_universe_full")
+        mode, universe_selection, max_symbols = "liquid_universe_full", "liquid_all", 0
+        benchmark_symbol, survivorship_free = "SPY", True
+        cache = os.environ.get("FMP_CACHE_DIR", "data/fmp_cache_adj")
+        if not os.path.isdir(os.path.join(cache, "prices")) or not _pit_enabled_for(mode, True):
+            raise ValueError("Confirmation requires cached survivorship-free prices and PIT fundamentals")
     max_symbols = max_symbols if max_symbols is not None else BACKTEST_PARAMS["max_symbols"]
     mode = mode or BACKTEST_PARAMS["default_mode"]
     # Back-compat: the MEDIUM-bias mode was renamed liquid_universe_sanity_test ->
@@ -236,7 +246,9 @@ def load_and_precompute(
         )
 
     pit = _pit_enabled_for(mode, survivorship_free)
-    need_snapshot = not pit or bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False))
+    need_snapshot = not pit or (
+        not strict_tuning and bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False))
+    )
     if pit and universe_selection == "top_current_scores" and max_symbols > 0:
         raise ValueError("PIT cannot select a capped universe by today's scores; use liquid_all")
     if not need_snapshot:
@@ -742,7 +754,7 @@ def load_and_precompute(
                 "PIT fundamentals: per-day value/quality/income panels built (no static-snapshot look-ahead)."
             )
         except Exception as exc:
-            if not bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False)):
+            if strict_tuning or not bool(BACKTEST_PARAMS.get("allow_static_fundamentals_fallback", False)):
                 raise RuntimeError(
                     f"point_in_time_fundamentals is on but PIT panels could not be built: {exc}. "
                     "Set backtest.allow_static_fundamentals_fallback: true to permit the "

@@ -475,7 +475,7 @@ def cmd_stability_scan(
 
 def cmd_auto_tune_all(
     profile: str = "standard",
-    n_days: int = 730,
+    n_days: int = 1300,
     mode: str | None = None,
     clusters: list[str] | None = None,
     regime_scope: str = "all",
@@ -484,9 +484,8 @@ def cmd_auto_tune_all(
     max_seconds: float | None = None,
 ) -> None:
     """
-    Auto-tune All — staged coordinate-ascent over interaction clusters, then a full
-    windowed validation confirmation. RESEARCH ONLY — review the trace + verdict;
-    production promotion requires separate paired evidence.
+    Auto-tune All — staged discovery, then strict paired standard/mixed confirmation.
+    RESEARCH ONLY — never writes config.
 
     Long runs: pass --checkpoint NAME so progress survives a kill (resume with
     --resume), and --max-seconds to bound each stage's DE. The projected cost is
@@ -498,7 +497,7 @@ def cmd_auto_tune_all(
     from backtesting.data_loader import load_and_precompute
     from tuning.interaction_screen import DEFAULT_CLUSTERS
     from tuning.profiles import expand_run_matrix, projected_tune_cost
-    from tuning.staged_tune import run_staged_tune, validate_full_windowed
+    from tuning.staged_tune import confirm_staged, run_staged_tune
 
     _profiles = {
         "quick": dict(robustness="quick", horizon="short", maxiter=6, popsize=4),
@@ -528,6 +527,7 @@ def cmd_auto_tune_all(
     )
     print(f"Expected work: about {cost['sims_total']:,} simulations in {cost['stages']} stages.")
     print(f"Each evaluation uses {cost['sims_per_objective_call']:,} simulations.")
+    print("Confirmation: standard/mixed, 180 windows per arm plus applicable controls.")
     print(
         f"Per stage: {min(cost['evals_per_stage']):,}–{max(cost['evals_per_stage']):,} evaluations"
         f" for {min(stage_dims)}–{max(stage_dims)} settings."
@@ -544,7 +544,11 @@ def cmd_auto_tune_all(
 
     _progress.plan([("Load data", 120), ("Tune clusters", 3600), ("Validate", 600)])
     print("Loading full-universe data …", flush=True)
-    precomp = load_and_precompute(n_days, mode=mode)
+    try:
+        precomp = load_and_precompute(n_days, mode=mode, strict_tuning=True)
+    except Exception as exc:
+        print(f"VERDICT: INCONCLUSIVE — data load failed: {exc}")
+        return
 
     _t = [time.time()]
     _progress.stage("Tune clusters", f"{len(sel)} clusters + final joint re-tune · {profile}")
@@ -558,19 +562,25 @@ def cmd_auto_tune_all(
         _stage_bar.advance(max(done - _seen[0], 0), note=label)
         _seen[0] = max(done, _seen[0])
 
-    staged = run_staged_tune(
-        precomp,
-        clusters=sel,
-        run_matrix=run_matrix,
-        scope="active_sleeve_compounding",
-        maxiter=cfg["maxiter"],
-        popsize=cfg["popsize"],
-        progress_callback=_cb,
-        regime_scope=regime_scope,
-        checkpoint=checkpoint,
-        resume=resume,
-        max_seconds=max_seconds,
-    )
+    try:
+        staged = run_staged_tune(
+            precomp,
+            clusters=sel,
+            run_matrix=run_matrix,
+            scope=_scope,
+            maxiter=cfg["maxiter"],
+            popsize=cfg["popsize"],
+            progress_callback=_cb,
+            regime_scope=regime_scope,
+            checkpoint=checkpoint,
+            resume=resume,
+            max_seconds=max_seconds,
+        )
+    except Exception as exc:
+        print(f"VERDICT: INCONCLUSIVE — preflight or discovery failed: {exc}")
+        return
+    finally:
+        _stage_bar.close()
     print("\nGroup scores before and after tuning (scores are not returns)")
     for row in staged.trace_df().to_dict("records"):
         print(f"{row['stage']}. {row['cluster']}  ·  {row['result']}")
@@ -593,78 +603,46 @@ def cmd_auto_tune_all(
     else:
         print("Keeping current settings. No repeatable gain exceeded the noise band.")
 
-    _stage_bar.close()
     _progress.stage("Validate", "checking results across time windows")
-    print("\nChecking the selected settings across time windows …")
-    # Same OC environment as the staged run: slots 54-56 actively tuned with the
-    # exit disabled force-enable it, so validation scores what the tune searched.
-    from tuning.constants import _get_active_indices as _gai_v
-    from tuning.constants import oc_force_enable_for as _oc_force_v
-
-    _oc_ov_v = _oc_force_v(_gai_v("active_sleeve_compounding", preset="+".join(sel)))
-    v = validate_full_windowed(
-        precomp,
-        staged.final_params,
-        run_matrix=run_matrix,
-        scope="active_sleeve_compounding",
-        regime_scope=regime_scope,
-        oc_enabled_override=_oc_ov_v,
-    )
-    from tuning import telemetry
-
-    if (study := telemetry.current()) is not None and "report" in v:
-        with telemetry.diagnostic():
-            data = precomp
-            if regime_scope != "all":
-                from backtesting.regime_scope import apply_regime_scope
-
-                data, _ = apply_regime_scope(data, regime_scope)
-            reasons = list(v.get("oos_reasons", []))
-            passed = v["confirmed"]
-            if not staged.promotable:
-                reasons.insert(
-                    0,
-                    staged.promotion_blocked_reason
-                    or "No cluster cleared replication and noise checks. Incumbent retained.",
-                )
-                passed = False if staged.stages else None
-            elif "scan_error" in v or "failed:" in v.get("weight_control", ""):
-                reasons.append(v.get("scan_error") or v["weight_control"])
-                passed = None
-            elif v.get("overfit_score", 0) > 0.5:
-                reasons.append(f"Overfit warning score {v['overfit_score']:.0%} exceeds 50%.")
-            study.report(
-                data,
-                staged.final_params,
-                v["report"],
-                "Staged" if staged.promotable else "Incumbent retained",
-                passed,
-                reasons,
-                note=v.get("validation_note", ""),
-            )
+    print("\nChecking paired standard/mixed holdout …", flush=True)
+    v = confirm_staged(precomp, staged)
     _print_validation(v, staged.promotable)
 
 
 def _print_validation(v, candidate):
     subject = "Proposed settings" if candidate else "Current settings (no replacement selected)"
-    if "scan_error" in v or "failed:" in v.get("weight_control", ""):
-        verdict = "INCOMPLETE"
-    else:
-        verdict = "CONFIRMED" if v["confirmed"] else "NOT CONFIRMED"
-    print(f"\n{subject}: {verdict}")
-    print("Out-of-sample check:", "passed" if v.get("oos_passed") else "failed")
+    print(f"\n{subject} — VERDICT: {v['verdict']}")
+    if "scan_error" in v:
+        print(textwrap.fill(f"No reliable comparison. {v['scan_error']}", width=78))
+        return
+    print("Out-of-sample check:", "passed" if v["oos_passed"] else "failed")
     for reason in v.get("oos_reasons", []):
         print(textwrap.fill(f"  - {reason}", width=78, subsequent_indent="    "))
     if v.get("validation_note"):
         print(textwrap.fill(v["validation_note"], width=78))
     if v.get("weight_control"):
         print(textwrap.fill("Equal-weight comparison: " + v["weight_control"], width=78))
-    if "scan_error" in v:
-        print(textwrap.fill(f"No reliable score. Scan failed: {v['scan_error']}", width=78))
-        return
-    print(
-        f"Robustness score: {v['robust_score']:.3f}  ·  Overfit warning score: {v['overfit_score']:.0%}"
-    )
+    if v.get("oc_enabled_override"):
+        print("OC forced ON for both arms; deployment also requires beating OC-off.")
+    for prefix, name in (
+        ("incumbent_", "ORIGINAL incumbent"),
+        ("", "Candidate"),
+        ("deployed_", "Deployed OC-off incumbent"),
+    ):
+        report = v.get(prefix + "report")
+        if report is None:
+            continue
+        print(
+            f"{name}: robust={v[prefix + 'robust_score']:.6f}  "
+            f"overfit={v[prefix + 'overfit_score']:.0%}"
+        )
+        for period, result in (("train", report.train_result), ("val", report.validation_result)):
+            excess = result.active_excess_return
+            if excess is None:
+                excess = result.total_return - result.benchmark_twr
+            print(f"  {period}: excess-vs-SPY {excess:+.2%}")
+    if "incumbent_robust_score" in v:
+        print(f"Paired robust score change: {v['robust_score'] - v['incumbent_robust_score']:+.6f}")
     frame = v.get("horizon_df")
     if frame is not None and not frame.empty:
         print("\nExcess = return above benchmark. Win rate = share of windows ahead.")

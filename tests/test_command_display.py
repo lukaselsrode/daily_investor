@@ -96,6 +96,7 @@ def test_incomplete_scan_does_not_print_penalty_as_performance(capsys):
     commands._print_validation(
         {
             "scan_error": "no valid windows",
+            "verdict": "INCONCLUSIVE",
             "robust_score": -1e6,
             "oos_passed": False,
             "confirmed": False,
@@ -103,7 +104,7 @@ def test_incomplete_scan_does_not_print_penalty_as_performance(capsys):
         False,
     )
     text = capsys.readouterr().out
-    assert "INCOMPLETE" in text and "no valid windows" in text
+    assert "VERDICT: INCONCLUSIVE" in text and "no valid windows" in text
     assert "1000000" not in text and "Current settings" in text
 
 
@@ -123,6 +124,7 @@ def test_validation_display_shows_units_and_preserves_source_table(capsys):
     commands._print_validation(
         {
             "confirmed": True,
+            "verdict": "PASS",
             "oos_passed": True,
             "robust_score": 0.82,
             "overfit_score": 0.19,
@@ -132,6 +134,7 @@ def test_validation_display_shows_units_and_preserves_source_table(capsys):
     )
     text = capsys.readouterr().out
     assert "75.0%" in text and "-23.0%" in text and "2.5%" in text
+    assert "VERDICT: PASS" in text
     assert frame.at[0, "% beating"] == 0.75
 
 

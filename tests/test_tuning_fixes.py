@@ -16,7 +16,7 @@ Covers:
   5. Staged tune trains on the leading segment only, accepts a stage only when it
      improves on BOTH the tuning windows and a disjoint-seed re-evaluation, and
      validate_full_windowed scans tuning-disjoint windows (terminal holdout + offset
-     seeds), with an honest residual-overlap note when no horizon fits the holdout.
+     seeds), refusing partial or overlapping holdouts.
   6. a) crashing configs are penalized (not scored 0.0, which outranked valid
         negative robust scores); b) _effective_bounds clamps config bounds on BOTH
         sides; c) AutoTuneResult.config_written mirrors the actual write predicate.
@@ -36,6 +36,8 @@ import pytest
 import yaml
 
 from backtesting.types import SimResult
+from tests.test_backtest_fixes import _make_precomp
+from tests.test_fast_validation import _simulate
 
 
 def _sim(total_return=0.12, sharpe=0.80, calmar=1.2, max_drawdown=-0.08, trades=40) -> SimResult:
@@ -385,19 +387,23 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
     import tuning.staged_tune as st
     from tuning.interaction_screen import MarginalResult
 
-    train_obj = SimpleNamespace(tag="train")
     slices = []
-    monkeypatch.setattr(
-        st, "_slice_window_precomp",
-        lambda precomp, s: (slices.append(s), train_obj)[1],
-    )
+    real_slice = st._slice_window_precomp
+
+    def capture(precomp, s):
+        slices.append(s)
+        return real_slice(precomp, s)
+
+    monkeypatch.setattr(st, "_slice_window_precomp", capture)
 
     cand = tc._current_params().copy()
     cand[6] = round(float(cand[6]) + 0.05, 4)
+    real_scan = rs.run_robust_scan
+    monkeypatch.setattr("backtesting.random_walk.run_simulation", _simulate)
 
     def fake_scan(precomp, params=None, run_matrix=None, scope="active_sleeve_compounding",
                   regime_scope="all", **kwargs):
-        assert precomp is train_obj, "tuning + acceptance checks must only see the train segment"
+        assert len(precomp.prices) == 875, "tuning + acceptance must only see the train segment"
         shifted = int(run_matrix[0]["seed"]) >= st._VALIDATION_SEED_OFFSET
         is_cand = abs(float(params[6]) - float(cand[6])) < 1e-9
         table = {
@@ -406,7 +412,9 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
             (False, True):  0.50,             # candidate looks great on tuning windows
             (True, True):   cand_check_score,  # candidate on the disjoint-seed windows
         }
-        return SimpleNamespace(overall_robust_score=table[(shifted, is_cand)])
+        result = real_scan(precomp, params, run_matrix, scope, regime_scope, **kwargs)
+        result.overall_robust_score = table[(shifted, is_cand)]
+        return result
 
     monkeypatch.setattr(rs, "run_robust_scan", fake_scan)
 
@@ -415,7 +423,7 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
     def fake_tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize,
                          seed=42, baseline=None, regime_scope="all",
                          checkpoint_cb=None, x0=None, max_seconds=None, **_kw):
-        assert precomp is train_obj
+        assert len(precomp.prices) == 875
         calls.append(preset)
         if checkpoint_cb is not None:      # exercise the generation-level hook
             checkpoint_cb(1, np.array([float(cand[6])]), -0.5)
@@ -430,12 +438,12 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
 
 def test_run_staged_tune_rejects_stage_that_fails_disjoint_seed_check(monkeypatch):
     st, tc, cand, slices, _calls, _boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.05)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
 
     out = st.run_staged_tune(precomp, ["active_exit_ladder"], run_matrix)
     # tuning restricted to the leading train_frac (70%) of the history
-    assert slices[0] == slice(0, 70)
+    assert slices == [slice(675, 1250), slice(0, 875)]
     # improvement on the tuning windows alone (0.5 > 0.1) is NOT enough: the
     # disjoint-seed re-evaluation regressed (0.05 < 0.1) → seed noise → rejected.
     assert out.stages and out.stages[0].accepted is False
@@ -445,7 +453,7 @@ def test_run_staged_tune_rejects_stage_that_fails_disjoint_seed_check(monkeypatc
 
 def test_run_staged_tune_accepts_stage_confirmed_on_disjoint_seeds(monkeypatch):
     st, tc, cand, slices, _calls, _boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.40)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
 
     out = st.run_staged_tune(precomp, ["active_exit_ladder"], run_matrix)
@@ -469,7 +477,7 @@ def _ckpt_env(monkeypatch, tmp_path):
 def test_checkpoint_written_per_stage_and_resume_skips_completed(monkeypatch, tmp_path):
     st, tc, cand, _slices, calls, boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.40)
     ck = _ckpt_env(monkeypatch, tmp_path)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
     clusters = ["active_momentum_engine", "active_exit_ladder"]
 
@@ -503,7 +511,7 @@ def test_checkpoint_written_per_stage_and_resume_skips_completed(monkeypatch, tm
 def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path):
     clusters = ["active_momentum_engine", "active_exit_ladder"]
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
 
     st, _tc, _cand, _sl, _calls, _boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.40)
     _ckpt_env(monkeypatch, tmp_path)
@@ -525,7 +533,7 @@ def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path):
 def test_generation_level_de_state_is_persisted(monkeypatch, tmp_path):
     st, _tc, cand, _sl, _calls, boom = _staged_tune_scaffold(monkeypatch, cand_check_score=0.40)
     ck = _ckpt_env(monkeypatch, tmp_path)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
 
     # Die mid-stage: the only state that can exist is the generation-level DE snapshot
@@ -572,61 +580,37 @@ def test_checkpoint_write_is_atomic_and_leaves_no_tmp(monkeypatch, tmp_path):
 
 
 def _patch_validate_scan(monkeypatch):
-    import tuning.robust_scan as rs
     import tuning.staged_tune as st
 
-    holdout_obj = SimpleNamespace(tag="holdout")
-    slices = []
-    monkeypatch.setattr(
-        st, "_slice_window_precomp",
-        lambda precomp, s: (slices.append(s), holdout_obj)[1],
-    )
-    calls = []
-
-    def fake_scan(precomp, params=None, run_matrix=None, scope="active_sleeve_compounding", **kw):
-        calls.append((
-            precomp,
-            [int(c["seed"]) for c in run_matrix],
-            [int(c["horizon_days"]) for c in run_matrix],
-        ))
-        return SimpleNamespace(
-            overall_robust_score=0.2,
-            overfit_warning_score=lambda: 0.0,
-            horizon_heatmap_df=lambda: None,
-        )
-
-    monkeypatch.setattr(rs, "run_robust_scan", fake_scan)
-    return st, holdout_obj, slices, calls
+    monkeypatch.setattr("backtesting.random_walk.run_simulation", _simulate)
+    monkeypatch.setattr("backtesting.simulator.run_simulation", _simulate)
+    return st
 
 
 def test_validate_full_windowed_scans_disjoint_holdout_windows(monkeypatch):
-    st, holdout_obj, slices, calls = _patch_validate_scan(monkeypatch)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
-    run_matrix = [
-        {"horizon_days": 20, "seed": 7, "n_windows": 3},
-        {"horizon_days": 80, "seed": 8, "n_windows": 3},  # too long for the 30d holdout
-    ]
-    out = st.validate_full_windowed(precomp, np.zeros(16), run_matrix=run_matrix)
-    assert slices == [slice(70, 100)], "scan must run on the terminal holdout segment"
-    pre, seeds_used, horizons = calls[0]
-    assert pre is holdout_obj
-    assert seeds_used == [7 + st._VALIDATION_SEED_OFFSET], "validation seeds must be disjoint"
-    assert horizons == [20], "horizons that do not fit the holdout are dropped"
+    st = _patch_validate_scan(monkeypatch)
+    precomp = _make_precomp(1244, 2)  # exactly 10 eligible starts for 365d
+    out = st.validate_full_windowed(precomp, _tilted(), original=np.full(16, 0.2))
+    for key in ("scan", "incumbent_scan", "control_scan"):
+        cells = out[key].cells
+        assert len(cells) == 18 and all(c.summary.n_windows == 10 for c in cells)
+        assert {c.seed for c in cells} == {s + st._VALIDATION_SEED_OFFSET for s in (7, 42, 99)}
+        for cell in cells:
+            if cell.horizon_days == 365:
+                assert [w.start_day for w in cell.summary.window_results] == list(range(200, 210))
     assert "terminal holdout" in out["validation_note"]
-    assert out["robust_score"] == pytest.approx(0.2)
+    assert out["robust_score"] > out["incumbent_robust_score"]
 
 
-def test_validate_full_windowed_falls_back_with_residual_overlap_note(monkeypatch):
-    st, holdout_obj, slices, calls = _patch_validate_scan(monkeypatch)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
-    run_matrix = [{"horizon_days": 80, "seed": 7, "n_windows": 3}]  # no horizon fits
-    out = st.validate_full_windowed(precomp, np.zeros(16), run_matrix=run_matrix)
-    assert slices == [], "no holdout slice possible — full history fallback"
-    pre, seeds_used, horizons = calls[0]
-    assert pre is precomp
-    assert seeds_used == [7 + st._VALIDATION_SEED_OFFSET], "seeds still disjoint in fallback"
-    assert horizons == [80]
-    assert "RESIDUAL OVERLAP" in out["validation_note"]
+def test_validate_full_windowed_never_falls_back_to_training(monkeypatch):
+    st = _patch_validate_scan(monkeypatch)
+    scan = MagicMock()
+    monkeypatch.setattr("tuning.robust_scan.run_robust_scan", scan)
+    for days in (100, 730, 1243):
+        out = st.validate_full_windowed(_make_precomp(days, 2), _tilted(), original=_tilted())
+        assert out["verdict"] == "INCONCLUSIVE" and not out["confirmed"]
+        assert "holdout" in out["scan_error"] and "robust_score" not in out
+    scan.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -648,20 +632,23 @@ def _band_scaffold(monkeypatch, per_cluster):
     from tuning.interaction_screen import MarginalResult
 
     base = tc._current_params().copy()
-    train_obj = SimpleNamespace(tag="train")
-    monkeypatch.setattr(st, "_slice_window_precomp", lambda precomp, s: train_obj)
 
     # Each cluster gets its own signature slot value so fake_scan can identify it.
     sigs = {name: 6 + i for i, name in enumerate(per_cluster)}
+    real_scan = rs.run_robust_scan
+    monkeypatch.setattr("backtesting.random_walk.run_simulation", _simulate)
 
     def fake_scan(precomp, params=None, run_matrix=None, scope="active_sleeve_compounding",
                   regime_scope="all", **kw):
         shifted = int(run_matrix[0]["seed"]) >= st._VALIDATION_SEED_OFFSET
+        result = real_scan(precomp, params, run_matrix, scope, regime_scope, **kw)
+        result.overall_robust_score = 0.10  # incumbent
         for name, slot in sigs.items():
             if abs(float(params[slot]) - 99.0) < 1e-9:
                 tune_s, check_s = per_cluster[name]
-                return SimpleNamespace(overall_robust_score=check_s if shifted else tune_s)
-        return SimpleNamespace(overall_robust_score=0.10)      # the incumbent
+                result.overall_robust_score = check_s if shifted else tune_s
+                break
+        return result
 
     monkeypatch.setattr(rs, "run_robust_scan", fake_scan)
 
@@ -694,7 +681,7 @@ def test_noise_band_blocks_a_win_inside_the_measured_band(monkeypatch):
         "active_exit_ladder":     (0.30, 0.05),
     })
     out = st.run_staged_tune(
-        SimpleNamespace(prices=np.zeros((100, 2))),
+        _make_precomp(1250, 2),
         ["active_momentum_engine", "active_exit_ladder"],
         [{"horizon_days": 20, "seed": 1, "n_windows": 3}],
     )
@@ -712,7 +699,7 @@ def test_noise_band_allows_a_win_that_clears_it(monkeypatch):
         "active_exit_ladder":     (0.15, 0.05),   # gain +0.05, noise
     })
     out = st.run_staged_tune(
-        SimpleNamespace(prices=np.zeros((100, 2))),
+        _make_precomp(1250, 2),
         ["active_momentum_engine", "active_exit_ladder"],
         [{"horizon_days": 20, "seed": 1, "n_windows": 3}],
     )
@@ -740,7 +727,7 @@ def test_marginals_are_tuned_against_the_frozen_incumbent(monkeypatch):
 
     monkeypatch.setattr(iscr, "_tune_subset", spy)
     st.run_staged_tune(
-        SimpleNamespace(prices=np.zeros((100, 2))),
+        _make_precomp(1250, 2),
         ["active_momentum_engine", "active_exit_ladder"],
         [{"horizon_days": 20, "seed": 1, "n_windows": 3}],
     )
@@ -763,16 +750,17 @@ def test_anti_ratchet_blocks_promotion_that_loses_to_the_original(monkeypatch):
     calls = {"n": 0}
 
     def late_fail(precomp, params=None, run_matrix=None, **kw):
+        result = real(precomp, params=params, run_matrix=run_matrix, **kw)
         shifted = int(run_matrix[0]["seed"]) >= st._VALIDATION_SEED_OFFSET
         if shifted:
             calls["n"] += 1
             if calls["n"] >= 3:            # 1: baseline, 2: marginal check, 3+: final
-                return SimpleNamespace(overall_robust_score=0.01)
-        return real(precomp, params=params, run_matrix=run_matrix, **kw)
+                result.overall_robust_score = 0.01
+        return result
 
     monkeypatch.setattr(rs, "run_robust_scan", late_fail)
     out = st.run_staged_tune(
-        SimpleNamespace(prices=np.zeros((100, 2))),
+        _make_precomp(1250, 2),
         ["active_momentum_engine", "active_exit_ladder"],
         [{"horizon_days": 20, "seed": 1, "n_windows": 3}],
     )
@@ -799,7 +787,7 @@ def test_resume_of_completed_run_returns_stored_winner_not_incumbent(monkeypatch
         "active_quality_stack":   (0.50, 0.45),
     })
     ck = _ckpt_env(monkeypatch, tmp_path)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
     clusters = ["active_momentum_engine", "active_quality_stack"]
 
@@ -841,7 +829,7 @@ def test_resume_of_legacy_checkpoint_without_final_result_warns(monkeypatch, tmp
         "active_quality_stack":   (0.50, 0.45),
     })
     _ckpt_env(monkeypatch, tmp_path)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
     clusters = ["active_momentum_engine", "active_quality_stack"]
     first = st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy")
@@ -937,13 +925,11 @@ def _patch_control_scan(monkeypatch, cand_score, control_score):
     otherwise a real run_backtest_report failure makes confirmed False for an unrelated
     reason and the test passes vacuously.
     """
-    import backtesting.simulator as bsim
     import backtesting.validator as bval
     import tuning.robust_scan as rs
-    import tuning.staged_tune as st
 
-    monkeypatch.setattr(st, "_slice_window_precomp", lambda precomp, s: precomp)
-    monkeypatch.setattr(bsim, "run_backtest_report", lambda *a, **k: SimpleNamespace(tag="rep"))
+    st = _patch_validate_scan(monkeypatch)
+    real_scan = rs.run_robust_scan
     monkeypatch.setattr(
         bval, "WalkForwardValidator",
         lambda: SimpleNamespace(validate_report=lambda rep, bp: (True, [])),
@@ -956,11 +942,11 @@ def _patch_control_scan(monkeypatch, cand_score, control_score):
         norm = w / max(w.sum(), 1e-9)
         scanned.append(norm)
         is_uniform = float(np.max(np.abs(norm - 0.25))) <= 1e-9
-        return SimpleNamespace(
-            overall_robust_score=control_score if is_uniform else cand_score,
-            overfit_warning_score=lambda: 0.0,
-            horizon_heatmap_df=lambda: None,
-        )
+        result = real_scan(precomp, params, run_matrix, scope=scope, **kw)
+        result.overall_robust_score = control_score if is_uniform else cand_score
+        if len(scanned) == 1:
+            result.overall_robust_score = 0.05  # both candidates beat incumbent
+        return result
 
     monkeypatch.setattr(rs, "run_robust_scan", fake_scan)
     return st, scanned
@@ -975,10 +961,11 @@ def _tilted(n=16):
 def test_weighting_that_loses_to_equal_weight_fails_confirmation(monkeypatch):
     st, scanned = _patch_control_scan(monkeypatch, cand_score=0.10, control_score=0.20)
     out = st.validate_full_windowed(
-        SimpleNamespace(prices=np.zeros((100, 2))), _tilted(),
+        _make_precomp(1250, 2), _tilted(), original=np.full(16, 0.2),
         run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}],
     )
-    assert len(scanned) == 2, "candidate AND equal-weight control must both be scored"
+    assert len(scanned) == 3, "original, candidate AND equal-weight control must be scored"
+    assert out["verdict"] == "REJECT" and out["oos_passed"]
     assert out["weight_control_passed"] is False
     assert out["confirmed"] is False, "a weighting that loses to uniform must not confirm"
     assert any("equal weights" in r for r in out["oos_reasons"])
@@ -988,25 +975,27 @@ def test_weighting_that_loses_to_equal_weight_fails_confirmation(monkeypatch):
 def test_weighting_that_beats_equal_weight_confirms(monkeypatch):
     st, scanned = _patch_control_scan(monkeypatch, cand_score=0.30, control_score=0.20)
     out = st.validate_full_windowed(
-        SimpleNamespace(prices=np.zeros((100, 2))), _tilted(),
+        _make_precomp(1250, 2), _tilted(), original=np.full(16, 0.2),
         run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}],
     )
-    assert len(scanned) == 2
+    assert len(scanned) == 3 and out["verdict"] == "PASS"
     assert out["weight_control_passed"] is True
     assert out["confirmed"] is True
     assert "beats" in out["weight_control"]
 
 
-def test_uniform_candidate_skips_the_control(monkeypatch):
-    """Nothing to justify — don't burn a full robust scan on it."""
+def test_unchanged_uniform_weights_skip_the_control(monkeypatch):
+    """Only the non-weight slot changed, so the incumbent is the control."""
     st, scanned = _patch_control_scan(monkeypatch, cand_score=0.30, control_score=0.20)
     p = np.zeros(16)
     p[:4] = 0.25
+    base = p.copy()
+    base[6] = 0.1
     out = st.validate_full_windowed(
-        SimpleNamespace(prices=np.zeros((100, 2))), p,
+        _make_precomp(1250, 2), p, original=base,
         run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}],
     )
-    assert len(scanned) == 1, "uniform candidate must not trigger a second (control) scan"
+    assert len(scanned) == 2 and "control_scan" not in out
     assert out["weight_control_passed"] is True
     assert "skipped" in out["weight_control"]
 
@@ -1025,7 +1014,7 @@ def test_control_isolates_the_weighting_only(monkeypatch):
 # Fix 6a — crashing configs must rank below valid (often negative) scores
 # ---------------------------------------------------------------------------
 
-def test_staged_robust_score_penalizes_crashes(monkeypatch):
+def test_staged_robust_score_propagates_crashes(monkeypatch):
     import tuning.robust_scan as rs
     import tuning.staged_tune as st
 
@@ -1033,8 +1022,8 @@ def test_staged_robust_score_penalizes_crashes(monkeypatch):
         raise RuntimeError("crash")
 
     monkeypatch.setattr(rs, "run_robust_scan", boom)
-    score = st._robust_score(object(), np.zeros(16), [], "active_sleeve_compounding")
-    assert score <= -1e6
+    with pytest.raises(RuntimeError, match="crash"):
+        st._robust_score(object(), np.zeros(16), [], "active_sleeve_compounding")
 
 
 def test_interaction_screen_objective_penalizes_crashes(monkeypatch):
@@ -1109,55 +1098,48 @@ def test_force_apply_cannot_override_failed_validation(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # Wave-3/4 — crash policy at the CONFIRMATION tier (906bd64 + follow-ups):
-#   a) a crashed confirmation scan scores the crash penalty, never 0.0 (which
-#      outranked valid negative-scoring incumbents in gauntlet_compare);
+#   a) a crashed confirmation has no comparable score, even against a loser;
 #   b) a crashed equal-weight CONTROL fails Tier 5 closed, with the reason
 #      surfaced in oos_reasons (the UI verdict reads only that list);
 #   c) an invalid on_cell_error mode raises instead of silently survivor-scoring.
 # ---------------------------------------------------------------------------
 
-def test_validate_full_windowed_crash_scores_crash_penalty_not_zero(monkeypatch):
+def test_validate_full_windowed_crash_has_no_comparable_score(monkeypatch):
     import tuning.robust_scan as rs
 
-    st, _holdout, _slices, _calls = _patch_validate_scan(monkeypatch)
+    st = _patch_validate_scan(monkeypatch)
     monkeypatch.setattr(
         rs, "run_robust_scan",
         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("cell failed")),
     )
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
-    out = st.validate_full_windowed(
-        precomp, np.zeros(16), run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}]
-    )
-    assert out["robust_score"] == -1e6, "crash must rank below any valid negative score"
-    assert out["overfit_score"] == 1.0
-    assert "scan_error" in out
+    out = st.validate_full_windowed(_make_precomp(1250, 2), _tilted(), original=_tilted())
+    assert "robust_score" not in out and "incumbent_robust_score" not in out
+    assert out["verdict"] == "INCONCLUSIVE" and "cell failed" in out["scan_error"]
     assert out["confirmed"] is False
 
 
 def test_control_scan_crash_fails_tier5_closed_with_visible_reason(monkeypatch):
     import tuning.robust_scan as rs
 
-    st, _holdout, _slices, _calls = _patch_validate_scan(monkeypatch)
+    st = _patch_validate_scan(monkeypatch)
+    real = rs.run_robust_scan
     n_calls = {"n": 0}
 
     def scan_then_crash(*a, **kw):
         n_calls["n"] += 1
-        if n_calls["n"] == 1:  # candidate confirmation scan succeeds
-            return SimpleNamespace(
-                overall_robust_score=0.2,
-                overfit_warning_score=lambda: 0.0,
-                horizon_heatmap_df=lambda: None,
-            )
+        if n_calls["n"] <= 2:  # original and candidate succeed
+            return real(*a, **kw)
         raise RuntimeError("control cell failed")  # equal-weight control crashes
 
     monkeypatch.setattr(rs, "run_robust_scan", scan_then_crash)
-    precomp = SimpleNamespace(prices=np.zeros((100, 2)))
+    precomp = _make_precomp(1250, 2)
     params = np.zeros(16)
     params[:4] = [0.4, 0.3, 0.2, 0.1]  # non-uniform weights -> the control must run
     out = st.validate_full_windowed(
-        precomp, params, run_matrix=[{"horizon_days": 20, "seed": 7, "n_windows": 3}]
+        precomp, params, original=_tilted(),
     )
-    assert n_calls["n"] == 2, "the equal-weight control scan must have been attempted"
+    assert n_calls["n"] == 3, "the equal-weight control scan must have been attempted"
+    assert out["verdict"] == "INCONCLUSIVE"
     assert out["weight_control_passed"] is False, "an unmeasurable control cannot be beaten"
     assert any("control scan failed" in r for r in out.get("oos_reasons", []))
     assert out["confirmed"] is False

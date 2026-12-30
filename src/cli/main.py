@@ -320,7 +320,7 @@ def _cmd_auto_tune_all(rest: list[str]) -> None:
     _ms = _flag_value(rest, "--max-seconds")
     cmd_auto_tune_all(
         profile=_flag_value(rest, "--profile") or "standard",
-        n_days=int(_flag_value(rest, "--days") or 730),
+        n_days=int(_flag_value(rest, "--days") or 1300),
         mode=_flag_value(rest, "--mode"),
         clusters=[c.strip() for c in _cl.split(",") if c.strip()] if _cl else None,
         regime_scope=_flag_value(rest, "--regime-scope") or "all",
@@ -572,7 +572,7 @@ OPTIONS (tune / auto-tune)
 
 OPTIONS (auto-tune-all / interaction-screen)
   --profile P              quick | standard | deep  (default: standard)
-  --days N                 history window to load (default: 730)
+  --days N                 history (auto-tune-all: 1300, interaction-screen: 730)
   --clusters a,b,c         auto-tune-all only: which interaction clusters to co-tune
   --checkpoint NAME        auto-tune-all only: persist resumable state to
                            data/tune_checkpoints/NAME.json (per stage AND per DE

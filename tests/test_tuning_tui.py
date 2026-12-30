@@ -211,23 +211,30 @@ def test_replay_and_plain_output(monkeypatch, capsys):
 
 
 def test_staged_tune_capture(monkeypatch):
-    from backtesting import data_loader
+    from backtesting import data_loader, random_walk, simulator
     from cli.commands import cmd_auto_tune_all
     from tests.test_backtest_fixes import _make_precomp
-    from tuning import profiles
+    from tests.test_fast_validation import _simulate
 
-    monkeypatch.setattr(data_loader, "load_and_precompute", lambda *a, **k: _make_precomp(90, 5))
-    monkeypatch.setattr(
-        profiles, "expand_run_matrix", lambda *a: [dict(seed=7, horizon_days=15, n_windows=2)]
-    )
+    def one_evaluation(fn, bounds, **kw):
+        x = np.mean(bounds, axis=1)
+        return NS(x=x, fun=fn(x))
+
+    pc = _make_precomp(1250, 5)._replace(dates=tuple(range(1250)))
+    monkeypatch.setattr(data_loader, "load_and_precompute", lambda *a, **k: pc)
+    monkeypatch.setattr(random_walk, "run_simulation", _simulate)
+    monkeypatch.setattr(simulator, "run_simulation", _simulate)
+    monkeypatch.setattr("scipy.optimize.differential_evolution", one_evaluation)
     state = RunState()
     state.study = Study()
     with progress.reporting_to(state):
-        cmd_auto_tune_all(profile="quick", n_days=90, clusters=["active_regime_tilt"])
+        cmd_auto_tune_all(profile="quick", n_days=1250, clusters=["active_regime_tilt"])
     search = state.study.searches[0]
     assert search.scores and search.incumbent is not None
     case = state.study.cases[0]
-    assert case.verdict != "PASS" and "Validation" in case.windows
+    assert case.verdict == "REJECT" and "Validation" in case.windows
+    assert case.windows["Train"][2][0] == 200
+    assert case.windows["Validation"][2][0] == 875
 
 
 def test_prior_scan_is_labeled(tmp_path, monkeypatch):

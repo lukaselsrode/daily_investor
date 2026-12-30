@@ -76,7 +76,8 @@ def test_overlap_matches_independent_draws_and_owns_curves(monkeypatch, scope):
 
 
 def test_staged_de_reuses_views_and_fits_but_not_candidate_results(monkeypatch):
-    pc = _make_precomp(12, 2)
+    # 212 train rows: 200 context + the same three eligible 10d starts.
+    pc = _make_precomp(1060, 2)
     matrix = _matrix(count=3)
     monkeypatch.setattr(util, "CONCENTRATION_LIMIT_PARAMS", {"enabled": True, "warn_only": False})
     monkeypatch.setattr(cluster_tracker, "_LABEL_CACHE", {})
@@ -97,7 +98,7 @@ def test_staged_de_reuses_views_and_fits_but_not_candidate_results(monkeypatch):
 
     monkeypatch.setattr(interaction_screen, "_tune_subset", evaluate)
     for run in (1, 2):
-        result = staged_tune.run_staged_tune(pc, ["active_buy_gate"], matrix, train_frac=1.0)
+        result = staged_tune.run_staged_tune(pc, ["active_buy_gate"], matrix, train_frac=0.2)
         assert result.baseline_score != -1e6
         # Both baselines and proposals simulate all starts. Only cadence changes refit.
         assert simulate.call_count == 12 * run
@@ -106,18 +107,24 @@ def test_staged_de_reuses_views_and_fits_but_not_candidate_results(monkeypatch):
 
 
 def test_control_uses_holdout_views_but_fresh_simulations(monkeypatch):
-    pc = _make_precomp(24, 2)
+    pc = _make_precomp(800, 2)
     params = _current_params()
     params[:4] = [0.1, 0.2, 0.3, 0.4]
     simulate = Mock(side_effect=_simulate)
     monkeypatch.setattr(rw, "run_simulation", simulate)
+    monkeypatch.setattr("backtesting.simulator.run_simulation", _simulate)
     verdict = staged_tune.validate_full_windowed(pc, params, _matrix(), holdout_start_frac=0.5)
     assert verdict["control_robust_score"] != verdict["robust_score"]
-    assert simulate.call_count == 6
-    for first, second in zip(simulate.call_args_list[:3], simulate.call_args_list[3:]):
-        assert first.args[0] is second.args[0]
-        assert first.args[0].benchmark_prices[0] >= pc.benchmark_prices[12]
-        np.testing.assert_array_equal(second.args[1][:4], 0.25)
+    n = len(
+        {(w.start_day, w.end_day) for c in verdict["scan"].cells for w in c.summary.window_results}
+    )
+    assert simulate.call_count == 3 * n
+    calls = simulate.call_args_list
+    for base, cand, control in zip(calls[:n], calls[n : 2 * n], calls[2 * n :], strict=True):
+        assert base.args[0] is cand.args[0] is control.args[0]
+        assert base.args[0].benchmark_prices[0] >= pc.benchmark_prices[400]
+        np.testing.assert_array_equal(cand.args[1], params)
+        np.testing.assert_array_equal(control.args[1][:4], 0.25)
 
 
 def test_cell_callback_can_change_config_and_params(monkeypatch):
@@ -158,7 +165,9 @@ def test_failed_windows_retry_and_keep_exception_chain(monkeypatch):
         run_robust_scan(pc, params, _matrix())
     assert "Random window 0" in str(exc.value.__cause__)
     assert str(exc.value.__cause__.__cause__) == "persistent"
-    assert staged_tune._robust_score(pc, params, _matrix(), "overall_strategy") == -1e6
+    with pytest.raises(RuntimeError, match="horizon=10, seed=1") as exc:
+        staged_tune._robust_score(pc, params, _matrix(), "overall_strategy")
+    assert str(exc.value.__cause__.__cause__) == "persistent"
 
 
 def test_frozen_eligibility_is_not_active_labels_or_sibling_data(monkeypatch):

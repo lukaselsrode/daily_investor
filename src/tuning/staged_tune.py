@@ -1,17 +1,15 @@
 """
-tuning/staged_tune.py — staged coordinate-ascent ("Auto-tune All") + windowed validation.
+tuning/staged_tune.py — staged discovery ("Auto-tune All") + paired confirmation.
 
 `run_staged_tune` tunes a chosen set of interaction clusters in a fixed leverage order
 (scoring/momentum first — they change WHAT you hold — then exits, then breadth). Each
-cluster is robust-tuned ON TOP of the evolving best vector and accepted only if it
+cluster is robust-tuned against the frozen original vector and accepted only if it
 improves the robust (multi-window) score; a final DOF-bounded joint re-tune of the
 accepted clusters captures residual cross-cluster gains. Per-stage DOF stays small, so
 this is structurally far less overfit-prone than one giant joint tune.
 
-`validate_full_windowed` is the confirmation step: it runs the candidate through the
-out-of-sample train/val gate AND a robust-scan whose windows are DISJOINT from tuning
-(terminal holdout segment + offset seeds), returning PASS/FAIL + per-window metrics +
-an overfit score.
+`validate_full_windowed` compares both arms on the same standard/mixed terminal
+holdout. Discovery scores are not promotion verdicts.
 
 Both reuse the robust objective (robust_scan), preset composition, and the OOS gate.
 RESEARCH ONLY — neither writes config.
@@ -25,9 +23,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from backtesting.random_walk import _slice_precomp as _slice_window_precomp
+from backtesting.regime_scope import FEATURE_WARMUP_DAYS, eligible_window_starts
 from backtesting.types import BacktestScope
 
 from . import telemetry
+from .profiles import expand_run_matrix, total_simulations
 from .robust_scan import _reuse_window_slices
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,11 @@ class StagedTuneResult:
     final_vs_original: float | None = None
     beats_original: bool = True
     promotion_blocked_reason: str = ""
+    original_params: np.ndarray | None = None
+    oc_enabled_override: bool | None = None
+    scope: BacktestScope = "active_sleeve_compounding"
+    regime_scope: str = "all"
+    train_frac: float = 0.70
 
     def trace_df(self):
         import pandas as pd
@@ -108,8 +113,57 @@ class StagedTuneResult:
 
     @property
     def promotable(self) -> bool:
-        """True when this run produced a change that cleared every gate."""
+        """Discovery winner eligible for paired confirmation, not a verdict."""
         return bool(self.accepted_clusters) and self.beats_original
+
+
+def _checked_score(score, label: str) -> float:
+    # Only the DE proposal objective may turn an exception into a penalty.
+    if not np.isfinite(score) or score <= -1e6:
+        raise ValueError(f"{label}: invalid robust score (non-finite or DE penalty)")
+    return float(score)
+
+
+def _require_starts(data, matrix, regime_scope, label):
+    """The exploratory sampler can shorten draws or include cold rows. Never here."""
+    days = len(data.prices) - FEATURE_WARMUP_DAYS
+    specs = {(c["horizon_days"], c["n_windows"]) for c in matrix}
+    if not specs or any(h <= 0 or count <= 0 for h, count in specs):
+        raise ValueError(f"{label}: empty or invalid run matrix")
+    for horizon, count in sorted(specs, reverse=True):
+        required = horizon + count - 1
+        if days < required:
+            raise ValueError(
+                f"{label}: {days} warmed days; need at least {required} for "
+                f"{count} distinct {horizon}d starts per seed. Load more history."
+            )
+        starts, _ = eligible_window_starts(data, horizon, regime_scope)
+        if len(starts) < count or starts[0] < FEATURE_WARMUP_DAYS:
+            raise ValueError(
+                f"{label}: need {count} warmed {horizon}d starts in {regime_scope}, "
+                f"found {len(starts)}"
+            )
+
+
+def confirmation_preflight(precomp, regime_scope="all", train_frac=0.70):
+    """Check the loaded rows, not the requested days. Never move the split to fit.
+
+    Include exactly one warm-up prefix for the frozen regime classifier. The sampler
+    excludes this context, so its first possible scored row is the original split.
+    """
+    n = len(precomp.prices)
+    split = int(n * train_frac)
+    if not FEATURE_WARMUP_DAYS < split < n:
+        raise ValueError(f"Insufficient warmed train/holdout history: split={split}, loaded={n}")
+    matrix = _shifted_run_matrix(expand_run_matrix("standard", "mixed"))
+    if len(matrix) != 18 or total_simulations(matrix) != 180:
+        raise ValueError("Incomplete standard/mixed matrix: expected 18 cells and 180 windows")
+    holdout = _slice_window_precomp(precomp, slice(split - FEATURE_WARMUP_DAYS, n))
+    _require_starts(holdout, matrix, regime_scope, "standard/mixed terminal holdout")
+    bench = precomp.benchmark_prices
+    if len(bench) != n or not np.isfinite(bench).all() or np.any(bench <= 0):
+        raise ValueError("Missing or invalid benchmark prices for paired validation")
+    return split, holdout, matrix
 
 
 def _robust_score(
@@ -124,24 +178,19 @@ def _robust_score(
 ) -> float:
     from .robust_scan import run_robust_scan
 
-    try:
-        scan = run_robust_scan(
-            precomp,
-            params=params,
-            run_matrix=run_matrix,
-            scope=scope,
-            regime_scope=regime_scope,
-            oc_enabled_override=oc_enabled_override,
-        )
-        if capture is not None:
-            with telemetry.diagnostic():
-                capture.extend(w for cell in scan.cells for w in cell.summary.window_results)
-        return float(scan.overall_robust_score)
-    except Exception:
-        # Score space is higher-is-better and robust scores are routinely NEGATIVE,
-        # so returning 0.0 here made a crashing config outrank every valid
-        # negative-scoring config. A crash must rank below anything valid.
-        return -1e6
+    scan = run_robust_scan(
+        precomp,
+        params=params,
+        run_matrix=run_matrix,
+        scope=scope,
+        regime_scope=regime_scope,
+        oc_enabled_override=oc_enabled_override,
+    )
+    _window_keys(scan, run_matrix, len(precomp.prices), scope)
+    if capture is not None:
+        with telemetry.diagnostic():
+            capture.extend(w for cell in scan.cells for w in cell.summary.window_results)
+    return float(scan.overall_robust_score)
 
 
 @_reuse_window_slices()
@@ -160,7 +209,7 @@ def run_staged_tune(
     resume: bool = False,
     max_seconds: float | None = None,
 ) -> StagedTuneResult:
-    """Staged coordinate-ascent over the selected clusters. progress_callback(done,total,label).
+    """Staged discovery over the selected clusters. progress_callback(done,total,label).
 
     Overfit guards:
       - Tuning only sees the FIRST `train_frac` of the history; the terminal segment is
@@ -191,10 +240,9 @@ def run_staged_tune(
 
     # Restrict tuning to the leading train_frac of the history (random_window_backtest
     # has no max-start constraint, so we slice the substrate itself).
-    n_days = int(precomp.prices.shape[0])
-    split = int(n_days * train_frac)
-    if 0 < split < n_days:
-        precomp = _slice_window_precomp(precomp, slice(0, split))
+    split, _, _ = confirmation_preflight(precomp, regime_scope, train_frac)
+    precomp = _slice_window_precomp(precomp, slice(0, split))
+    _require_starts(precomp, run_matrix, regime_scope, "discovery train")
 
     # Run selected clusters in the fixed leverage order; unknowns appended at the end.
     ordered = [c for c in _CLUSTER_ORDER if c in clusters]
@@ -240,7 +288,14 @@ def run_staged_tune(
         if ckpt is None:
             ckpt = ckpt_mod.new_checkpoint(checkpoint, identity, baseline)
 
-    out = StagedTuneResult(final_params=baseline, final_score=0.0, baseline_score=0.0)
+    out = StagedTuneResult(
+        final_params=baseline,
+        original_params=baseline.copy(),
+        oc_enabled_override=_oc_ov,
+        scope=scope,
+        regime_scope=regime_scope,
+        train_frac=train_frac,
+    )
 
     # The ORIGINAL incumbent is frozen for the whole run: every cluster is a marginal
     # against IT, never against an evolving vector (see the docstring's path-bias note),
@@ -252,7 +307,7 @@ def run_staged_tune(
     control = [] if study else None
     resumed_stages = 0
     if ckpt is not None and ckpt.stage_index > 0:
-        orig_score = ckpt.orig_score
+        orig_score = _checked_score(ckpt.orig_score, "original incumbent")
         baseline_check = ckpt.baseline_check
         marginals = dict(ckpt.marginals or {})
         resumed_stages = int(ckpt.stage_index)
@@ -266,6 +321,7 @@ def run_staged_tune(
         orig_score = _robust_score(
             precomp, original, run_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
         )
+        _checked_score(orig_score, "original incumbent")
         baseline_check = _robust_score(
             precomp,
             original,
@@ -275,6 +331,10 @@ def run_staged_tune(
             capture=control,
             oc_enabled_override=_oc_ov,
         )
+    _checked_score(baseline_check, "incumbent replication")
+    for name, saved in marginals.items():
+        _checked_score(saved["score"], name)
+        _checked_score(saved["check"], f"{name} replication")
     if study:
         study.anchor = orig_score
     out.baseline_score = orig_score
@@ -315,6 +375,7 @@ def run_staged_tune(
         check = _robust_score(
             precomp, params, check_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
         )
+        _checked_score(check, "candidate replication")
         return check > baseline_check + min_improve, check
 
     def _stage_hooks(cluster: str):
@@ -367,6 +428,7 @@ def run_staged_tune(
         if progress_callback:
             progress_callback(done, total, f"stage: {c}")
         if m is not None:
+            _checked_score(m.score, c)
             replicated, check = _replicates(m.params)
             marginals[c] = {
                 "score": float(m.score),
@@ -495,7 +557,7 @@ def run_staged_tune(
         top = max((marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"])
         best = np.asarray(top["params"], dtype=float)
         best_score = top["score"]
-        if joint is not None and joint.score > best_score + min_improve:
+        if joint is not None and _checked_score(joint.score, joint_name) > best_score + min_improve:
             joint_ok, _ = _replicates(joint.params)
             if joint_ok:
                 best = joint.params.copy()
@@ -508,6 +570,7 @@ def run_staged_tune(
     # one. Without this, running rounds back-to-back walks uphill on noise — each round
     # compares against a vector that was itself selected as a maximum.
     if out.accepted_clusters:
+        _checked_score(best_score, "final candidate")
         candidate = [] if study else None
         final_vs_orig = _robust_score(
             precomp,
@@ -518,6 +581,7 @@ def run_staged_tune(
             capture=candidate,
             oc_enabled_override=_oc_ov,
         )
+        _checked_score(final_vs_orig, "anti-ratchet replication")
         if study and control and candidate and final_vs_orig > baseline_check + min_improve:
             with telemetry.diagnostic():
                 study.pairs = telemetry.matched(candidate, control)
@@ -560,181 +624,224 @@ def _uniform_weight_variant(params: np.ndarray) -> np.ndarray:
     return control
 
 
-def _weights_are_uniform(params: np.ndarray, tol: float = 0.02) -> bool:
-    w = np.asarray(params[:4], dtype=float)
-    total = float(w.sum())
-    if total <= 0:
-        return True
-    return bool(np.max(np.abs(w / total - 0.25)) <= tol)
+def _window_keys(scan, matrix, n_days, scope):
+    """Verify actual draws, not just common seeds or the requested window count."""
+    if scan.failed_cells or len(scan.cells) != len(matrix) or scan.scope != scope:
+        raise ValueError("incomplete robust matrix")
+    active = scope == "active_sleeve_compounding"
+    keys = []
+    for cell, spec in zip(scan.cells, matrix, strict=True):
+        h, seed, count = spec["horizon_days"], spec["seed"], spec["n_windows"]
+        s = cell.summary
+        if (
+            (cell.horizon_days, cell.seed) != (h, seed)
+            or s.n_failed_windows
+            or not (s.requested_windows == s.n_windows == len(s.window_results) == count)
+            or len({w.start_day for w in s.window_results}) != count
+        ):
+            raise ValueError(f"incomplete or mismatched cell {h}d seed={seed}")
+        _checked_score(s.active_robust_score if active else s.robust_score, f"{h}d seed={seed}")
+        for w in s.window_results:
+            if not (FEATURE_WARMUP_DAYS <= w.start_day and w.start_day + h == w.end_day <= n_days):
+                raise ValueError(f"invalid or cold window {h}d seed={seed}")
+            excess = w.active_excess_return if active else w.excess_return
+            if excess is None or not np.isfinite(excess):
+                raise ValueError(f"missing excess vs SPY {h}d seed={seed}")
+            keys.append((h, seed, w.start_day, w.end_day))
+    return keys
+
+
+def _report(precomp, params, split, scope, override):
+    from backtesting.simulator import run_backtest_report
+
+    report = run_backtest_report(
+        precomp,
+        params,
+        slice(FEATURE_WARMUP_DAYS, split),
+        slice(split, len(precomp.prices)),
+        scope=scope,
+        oc_enabled_override=override,
+    )
+    for result in (report.train_result, report.validation_result):
+        if result is None:
+            raise ValueError("missing train/validation result")
+        metrics = [result.total_return, result.sharpe, result.max_drawdown, result.benchmark_twr]
+        if not np.isfinite(metrics).all():
+            raise ValueError("missing or non-finite train/validation metrics")
+        if scope == "active_sleeve_compounding" and (
+            result.active_excess_return is None or not np.isfinite(result.active_excess_return)
+        ):
+            raise ValueError("missing active excess vs SPY")
+    if not np.isfinite(report.validation_benchmark_return):
+        raise ValueError("invalid validation benchmark")
+    return report
 
 
 @_reuse_window_slices()
 def validate_full_windowed(
     precomp,
     params: np.ndarray,
-    run_matrix: list[dict],
+    run_matrix: list[dict] | None = None,
     scope: BacktestScope = "active_sleeve_compounding",
     regime_scope: str = "all",
     holdout_start_frac: float = 0.70,
     weight_control: bool = True,
     oc_enabled_override: bool | None = None,
+    *,
+    original: np.ndarray | None = None,
 ) -> dict:
-    """
-    Full windowed confirmation of a candidate config: OOS train/val gate + robust scan
-    across horizons/seeds on the full universe. Returns a verdict dict (never writes config).
+    """Authoritative paired verdict. Legacy run_matrix describes discovery only.
 
-    The robust-scan windows are DISJOINT from the tuning windows: they are sampled from
-    the terminal (1 - holdout_start_frac) segment of the history — the segment
-    run_staged_tune (train_frac=holdout_start_frac) never tunes on — with seeds offset
-    from the tuning matrix. Previously this step re-ran the IDENTICAL windows the
-    parameters were tuned on, so the robust/overfit verdicts were in-sample.
-
-    EQUAL-WEIGHT CONTROL (weight_control=True, 2026-08-13). A candidate that proposes a
-    non-uniform score weighting is ALSO scored with slots 0-3 flattened to equal weights,
-    everything else identical, on the same windows. If the weighting cannot beat uniform
-    it fails confirmation. Measured that day: the live incumbent (.25/.40/.25/.10) scored
-    0.2387 against equal-weight's 0.2379 — a 0.3% gap, i.e. the weighting bought nothing —
-    while every DE-tuned weighting scored strictly BELOW both. Without this control,
-    "beats the incumbent" reads as a finding when it is a draw against a naive baseline.
-    Candidates already ~uniform skip the control (nothing to justify).
+    Both arms run the standard/mixed matrix regardless of discovery budget. The
+    contiguous OOS gate uses the same chronological split, never a regime resplit.
+    Only the challenger must pass absolute gates; controls must be measurable.
+    Legacy weight_control cannot waive a required comparison.
     """
-    from backtesting.simulator import run_backtest_report, split_price_window
+    from backtesting.validator import WalkForwardValidator
     from util import BACKTEST_PARAMS as bp
 
+    from .constants import _current_params, oc_force_enable_for
     from .robust_scan import run_robust_scan
 
-    if regime_scope != "all":
-        from backtesting.regime_scope import apply_regime_scope
-
-        precomp, _ = apply_regime_scope(precomp, regime_scope)
-
-    out: dict = {}
-
-    # 1. Out-of-sample train/val gate (same gate auto-tune uses before writing config).
-    try:
-        n = int(precomp.prices.shape[0])
-        train_sl, val_sl = split_price_window(n, bp.get("train_pct", 0.70))
-        report = run_backtest_report(
-            precomp,
-            np.asarray(params, dtype=float),
-            train_sl,
-            val_sl,
-            scope=scope,
-            oc_enabled_override=oc_enabled_override,
-        )
-        from backtesting.validator import WalkForwardValidator
-
-        passed, reasons = WalkForwardValidator().validate_report(report, bp)
-        out["oos_passed"] = bool(passed)
-        out["oos_reasons"] = list(reasons)
-        out["report"] = report
-    except Exception as exc:
-        out["oos_passed"] = False
-        out["oos_reasons"] = [f"validation error: {exc}"]
-
-    # 2. Robust scan confirmation on tuning-disjoint windows: terminal holdout segment
-    # + disjoint seeds. Horizons too long for the holdout are dropped; if NONE fit, fall
-    # back to full-history windows with disjoint seeds only — still different windows,
-    # but drawn from the period the optimizer saw, an honest residual overlap recorded
-    # in validation_note.
-    n_total = int(precomp.prices.shape[0])
-    split = int(n_total * holdout_start_frac)
-    holdout_days = n_total - split
-    val_matrix = _shifted_run_matrix(run_matrix)
-    fitting = [c for c in val_matrix if int(c["horizon_days"]) + 1 <= holdout_days]
-    if fitting and 0 < split < n_total:
-        scan_precomp = _slice_window_precomp(precomp, slice(split, n_total))
-        val_matrix = fitting
-        out["validation_note"] = (
-            f"validation windows drawn from the terminal holdout segment "
-            f"(days {split}-{n_total}, excluded from tuning) with disjoint seeds "
-            f"(+{_VALIDATION_SEED_OFFSET}); {len(fitting)}/{len(run_matrix)} matrix cells fit"
-        )
-    else:
-        scan_precomp = precomp
-        out["validation_note"] = (
-            "RESIDUAL OVERLAP: no run-matrix horizon fits the terminal holdout segment "
-            f"({holdout_days} days), so validation windows use the FULL history with "
-            f"disjoint seeds (+{_VALIDATION_SEED_OFFSET}) — different windows than tuning, "
-            "but drawn from a period the optimizer saw. Treat the verdict as weaker."
-        )
-    try:
-        scan = run_robust_scan(
-            scan_precomp,
-            params=np.asarray(params, dtype=float),
-            run_matrix=val_matrix,
-            scope=scope,
-            oc_enabled_override=oc_enabled_override,
-        )
-        out["robust_score"] = float(scan.overall_robust_score)
-        out["overfit_score"] = float(scan.overfit_warning_score())
-        out["horizon_df"] = scan.horizon_heatmap_df()
-        out["scan"] = scan
-    except Exception as exc:
-        # Crash penalty, NOT 0.0: robust scores are routinely negative, and a 0.0
-        # here let a candidate whose confirmation scan crashed outrank a valid
-        # negative-scoring incumbent in mechanical consumers (gauntlet_compare
-        # ranks on robust_score; `confirmed` alone guards only the CLI/UI paths).
-        out["robust_score"] = -1e6
-        out["overfit_score"] = 1.0
-        out["scan_error"] = str(exc)
-
-    # 3. Equal-weight control — a non-uniform weighting must earn its keep against the
-    # naive baseline, scored on the SAME windows so the comparison is paired.
-    if not weight_control:
-        out["weight_control"] = "skipped (disabled by caller)"
-        out["weight_control_passed"] = True
-    elif _weights_are_uniform(params):
-        out["weight_control"] = "skipped (candidate weights already ~uniform)"
-        out["weight_control_passed"] = True
-    elif "scan_error" in out:
-        out["weight_control"] = "skipped (candidate scan failed)"
-        out["weight_control_passed"] = True
-    else:
-        try:
-            ctrl_scan = run_robust_scan(
-                scan_precomp,
-                params=_uniform_weight_variant(params),
-                run_matrix=val_matrix,
-                scope=scope,
-                oc_enabled_override=oc_enabled_override,
-            )
-            ctrl = float(ctrl_scan.overall_robust_score)
-            cand = float(out.get("robust_score", 0.0))
-            out["control_robust_score"] = ctrl
-            out["weight_control_passed"] = bool(cand > ctrl)
-            out["weight_control"] = (
-                f"candidate {cand:.4f} vs equal-weight {ctrl:.4f} "
-                f"({'beats' if cand > ctrl else 'LOSES TO'} the naive baseline)"
-            )
-            if not out["weight_control_passed"]:
-                out.setdefault("oos_reasons", []).append(
-                    f"weighting does not beat equal weights ({cand:.4f} <= {ctrl:.4f})"
-                )
-                logger.warning(
-                    "equal-weight control: candidate robust %.4f <= uniform %.4f — "
-                    "the proposed weighting is not earning its keep",
-                    cand,
-                    ctrl,
-                )
-        except Exception as exc:
-            # Fail CLOSED: the ladder says a non-uniform weighting must BEAT the
-            # equal-weight control; an unmeasurable control cannot be beaten. The
-            # old vacuous pass let one failed cell (now raise-by-default) waive
-            # Tier 5 entirely.
-            out["weight_control"] = f"control scan failed: {exc}"
-            out["weight_control_passed"] = False
-            # Surface the reason where the UI verdict reads it — otherwise the
-            # panel blames a passing overfit score for the NOT CONFIRMED.
-            out.setdefault("oos_reasons", []).append(
-                f"equal-weight control scan failed: {exc}"
-            )
-
-    # Overall confirmation: OOS gate passes, not strongly overfit across horizons, AND
-    # (when it proposes one) its weighting beats the equal-weight control.
-    out["confirmed"] = (
-        bool(out.get("oos_passed"))
-        and out.get("overfit_score", 1.0) <= 0.5
-        and bool(out.get("weight_control_passed", True))
+    reasons: list[str] = []
+    out: dict = dict(
+        verdict="INCONCLUSIVE",
+        confirmed=False,
+        oos_passed=False,
+        oos_reasons=reasons,
+        weight_control_passed=False,
     )
+    phase = "confirmation preflight"
+    try:
+        split, holdout, matrix = confirmation_preflight(precomp, regime_scope, holdout_start_frac)
+        params = np.asarray(params, dtype=float)
+        base = np.asarray(_current_params() if original is None else original, dtype=float)
+        if params.ndim != 1 or params.shape != base.shape or not np.isfinite([base, params]).all():
+            raise ValueError("invalid or mismatched incumbent and candidate vectors")
+        # A fixed-vector comparison has no preset. Infer forced OC from changed slots;
+        # staged callers supply the run-wide override even if another cluster won.
+        if oc_enabled_override is None:
+            oc_enabled_override = oc_force_enable_for(np.flatnonzero(params != base).tolist())
+        out["oc_enabled_override"] = oc_enabled_override
+        out["validation_note"] = (
+            f"standard/mixed: {total_simulations(matrix)} windows per arm, "
+            f"terminal holdout [{split}, {len(precomp.prices)}), regime={regime_scope}, "
+            f"seeds +{_VALIDATION_SEED_OFFSET}; no training windows included."
+        )
+        arms = [
+            ("incumbent", base, oc_enabled_override),
+            ("candidate", params, oc_enabled_override),
+        ]
+        if not np.array_equal(params[:4], base[:4]):
+            if not weight_control:
+                logger.warning("Ignoring weight_control=False: changed weights require a control")
+            arms.append(("control", _uniform_weight_variant(params), oc_enabled_override))
+        if oc_enabled_override:
+            arms.append(("deployed", base, False))
+
+        reference = None
+        for label, vector, override in arms:
+            prefix = "" if label == "candidate" else label + "_"
+            if label != "control":
+                phase = f"{label} OOS report"
+                out[prefix + "report"] = _report(precomp, vector, split, scope, override)
+            phase = f"{label} scan"
+            scan = run_robust_scan(
+                holdout,
+                params=vector,
+                run_matrix=matrix,
+                scope=scope,
+                regime_scope=regime_scope,
+                oc_enabled_override=override,
+            )
+            score = _checked_score(scan.overall_robust_score, label)
+            keys = _window_keys(scan, matrix, len(holdout.prices), scope)
+            if reference is not None and keys != reference:
+                raise ValueError("window spans differ from the original incumbent")
+            reference = keys
+            overfit = float(scan.overfit_warning_score())
+            if not 0 <= overfit <= 1:
+                raise ValueError("invalid overfit score")
+            out[prefix + "robust_score"] = score
+            out[prefix + "overfit_score"] = overfit
+            out[prefix + "scan"] = scan
+        out["horizon_df"] = out["scan"].horizon_heatmap_df()
+        phase = "candidate OOS gate"
+        passed, failures = WalkForwardValidator().validate_report(out["report"], bp)
+        out["oos_passed"] = bool(passed)
+        if not passed:
+            reasons.extend(failures or ["OOS gate failed"])
+    except Exception as exc:
+        out["scan_error"] = f"{phase} failed: {exc}"
+        reasons.append(out["scan_error"])
+        return out
+
+    score = out["robust_score"]
+    if np.array_equal(params, base) or score <= out["incumbent_robust_score"]:
+        reasons.append("Candidate does not beat the ORIGINAL incumbent on paired robust score.")
+    if out["overfit_score"] > 0.5:
+        reasons.append(f"Overfit warning score {out['overfit_score']:.0%} exceeds 50%.")
+    if "deployed_robust_score" in out and score <= out["deployed_robust_score"]:
+        reasons.append("OC-enabled candidate does not beat the deployed OC-off incumbent.")
+    control = out.get("control_robust_score")
+    out["weight_control_passed"] = control is None or score > control
+    out["weight_control"] = "skipped (weights unchanged)"
+    if control is not None:
+        relation = "beats" if score > control else "does not beat"
+        out["weight_control"] = f"candidate {score:.4f} {relation} equal weights {control:.4f}"
+        if score <= control:
+            reasons.append(out["weight_control"])
+    out["confirmed"] = not reasons
+    out["verdict"] = "REJECT" if reasons else "PASS"
     return out
+
+
+def confirm_staged(precomp, staged: StagedTuneResult) -> dict:
+    """Carry discovery's frozen incumbent, split, regime and OC environment across tiers."""
+    if staged.original_params is None or staged.final_params is None or not staged.stages:
+        reason = "No completed discovery comparison."
+        return dict(
+            verdict="INCONCLUSIVE",
+            confirmed=False,
+            oos_passed=False,
+            scan_error=reason,
+            oos_reasons=[reason],
+        )
+    verdict = validate_full_windowed(
+        precomp,
+        staged.final_params,
+        original=staged.original_params,
+        scope=staged.scope,
+        regime_scope=staged.regime_scope,
+        holdout_start_frac=staged.train_frac,
+        oc_enabled_override=staged.oc_enabled_override,
+    )
+    if not staged.promotable and verdict["verdict"] != "INCONCLUSIVE":
+        verdict.update(confirmed=False, verdict="REJECT")
+        verdict["oos_reasons"].insert(
+            0, staged.promotion_blocked_reason or "No cluster cleared replication and noise checks."
+        )
+    if (study := telemetry.current()) is not None and "report" in verdict:
+        with telemetry.diagnostic():
+            from types import SimpleNamespace
+
+            from backtesting.regime_scope import regime_labels
+
+            # Reports already exclude warm-up. Supply aligned display metadata without
+            # recomputing a second incumbent or re-warming the labels in Study.compare.
+            data = SimpleNamespace(
+                dates=(precomp.dates or ())[FEATURE_WARMUP_DAYS:],
+                regime_labels_daily=regime_labels(precomp)[FEATURE_WARMUP_DAYS:],
+            )
+            study.compare(
+                "Staged" if staged.promotable else "Incumbent retained",
+                staged.original_params,
+                staged.final_params,
+                data,
+                verdict["incumbent_report"],
+                verdict["report"],
+                None if verdict["verdict"] == "INCONCLUSIVE" else verdict["confirmed"],
+                verdict["oos_reasons"],
+                note=verdict["validation_note"],
+            )
+    return verdict
