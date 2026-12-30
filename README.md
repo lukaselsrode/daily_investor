@@ -405,6 +405,9 @@ unknown rates are not estimated. Provider unavailability is not a negative verdi
 
 ## Makefile Targets
 
+Run `make` for everyday commands or `make help` for the full reference.
+Neither starts a job. `make tui` opens the interactive backtest launcher.
+
 ```bash
 # Data
 make fetch-data            # Fetch fresh fundamentals + news, save CSVs + snapshot (no trades)
@@ -433,12 +436,8 @@ DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line ou
 DAILY_INVESTOR_PLAIN=1 make run             # Plain line output — no bars or colour (automatic when piped or under cron)
 DAILY_INVESTOR_LOG_LEVEL=DEBUG make run     # Also show per-symbol detail (classification overrides, benchmark changes)
 
-# Command reference and optional research launcher
-make                       # List commands, variables and examples, then exit
-make help                  # Same as make
-make tui                   # Pick days, scope and universe; preview command or Esc to cancel
-
 # Backtesting
+make tui                   # Pick days, scope and universe; preview command or Esc to cancel
 make backtest DAYS=720 SCOPE=active_sleeve_compounding
 # Single backtests open an interactive chart on completion. Validation is shown
 # first when available. Returns exclude deposits. Zoom keeps the original basis.
@@ -490,6 +489,7 @@ make snapshot-backfill     # Backfill parquet snapshots from existing agg_data C
 make ui                    # Launch Streamlit dashboard
 
 # Development
+make check                 # Run both gates: test + hygiene
 make install               # Install / reinstall package in editable mode
 make install-system        # Install editable, bypassing Homebrew protection (macOS Homebrew Python)
 make test                  # Run full pytest suite
