@@ -212,6 +212,8 @@ def load_and_precompute(
         cache = os.environ.get("FMP_CACHE_DIR", "data/fmp_cache_adj")
         if not os.path.isdir(os.path.join(cache, "prices")) or not _pit_enabled_for(mode, True):
             raise ValueError("Confirmation requires cached survivorship-free prices and PIT fundamentals")
+        if not os.path.isfile(os.path.join(cache, "dead_universe.parquet")):
+            raise ValueError("Confirmation requires the delisted universe cache dead_universe.parquet")
     max_symbols = max_symbols if max_symbols is not None else BACKTEST_PARAMS["max_symbols"]
     mode = mode or BACKTEST_PARAMS["default_mode"]
     # Back-compat: the MEDIUM-bias mode was renamed liquid_universe_sanity_test ->
@@ -228,7 +230,7 @@ def load_and_precompute(
     # yfinance path with a warning if the FMP cache is absent, so a missing cache never hard-fails.
     if survivorship_free is None:
         survivorship_free = bool(BACKTEST_PARAMS.get("survivorship_free", False))
-    if survivorship_free:
+    if survivorship_free and not strict_tuning:
         _sf_dir = os.environ.get("FMP_CACHE_DIR", "data/fmp_cache_adj")
         if not os.path.isdir(os.path.join(_sf_dir, "prices")):
             logger.warning(
@@ -306,6 +308,7 @@ def load_and_precompute(
         [benchmark_symbol] if benchmark_symbol not in set(symbols + etf_list) else []
     )
 
+    delisted_symbols: set[str] = set()
     _sf_dollar_vol = None  # survivorship-free causal dollar-volume (symbol-keyed DataFrame)
     _sf_tradeable = None  # survivorship-free per-day tradeability (symbol-keyed DataFrame)
     if survivorship_free:
@@ -315,8 +318,10 @@ def load_and_precompute(
         from .survivorship import assemble
 
         closes, agg_df, _sf_dollar_vol, _sf_tradeable = assemble(
-            agg_df, symbols, etf_list, benchmark_symbol, n_days
+            agg_df, symbols, etf_list, benchmark_symbol, n_days, strict_tuning=strict_tuning
         )
+        if strict_tuning:
+            delisted_symbols = set(agg_df["symbol"]).difference(symbols, etf_list, [benchmark_symbol])
         symbols = agg_df["symbol"].tolist()
         # Keep the universe-selection caveat even if PIT panels subsequently succeed.
         source = (
@@ -465,6 +470,20 @@ def load_and_precompute(
                 shares = np.where(tradeable_mask_daily, dollar_volume_daily / stock_prices, np.nan)
             tradeable_mask_daily &= trailing_dollar_volume_panel(shares) >= min_volume
             del shares
+    if strict_tuning:
+        from .regime_scope import FEATURE_WARMUP_DAYS
+
+        # Check the final PIT universe, not the roster or forward-filled marks.
+        # Warm-up history alone never participates in a scored tuning window.
+        if tradeable_mask_daily is None or not any(
+            tradeable_mask_daily[FEATURE_WARMUP_DAYS:, j].any()
+            for j, sym in enumerate(stock_cols)
+            if sym in delisted_symbols
+        ):
+            raise ValueError(
+                "Confirmation requires a delisted stock from dead_universe.parquet with a "
+                "tradeable positive native print in the scored span after feature warm-up"
+            )
     # ffill ETF columns: the SF loader only ffills dead STOCKS, and the simulator's
     # ETF valuation line (sum of shares x price) has no per-day valid-mask — a single
     # missing ETF print would NaN the portfolio value and poison every chained metric

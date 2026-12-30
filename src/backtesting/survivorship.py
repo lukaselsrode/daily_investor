@@ -78,6 +78,24 @@ def dead_universe() -> pd.DataFrame:
     return pd.DataFrame(columns=["symbol", "first_date", "delist_date", "max_adv"])
 
 
+def _confirmation_roster(end: str) -> pd.DataFrame:
+    """Require actual historical delistings, not future or undated roster entries."""
+    try:
+        roster = dead_universe()
+    except Exception as exc:
+        raise ValueError(f"Confirmation cannot read dead_universe.parquet: {exc}") from exc
+    if roster.empty or not {"symbol", "delist_date"}.issubset(roster.columns):
+        raise ValueError(
+            "Confirmation requires nonempty dead_universe.parquet with symbol and delist_date"
+        )
+    roster = roster.dropna(subset=["symbol", "delist_date"]).copy()
+    roster["symbol"] = roster["symbol"].str.strip().str.upper()
+    for col in ("first_date", "delist_date"):
+        if col in roster:
+            roster[col] = pd.to_datetime(roster[col], errors="coerce").dt.strftime("%Y-%m-%d")
+    return roster.loc[(roster["symbol"] != "") & (roster["delist_date"] <= end)]
+
+
 def assemble(
     agg_df: pd.DataFrame,
     symbols: list[str],
@@ -85,6 +103,8 @@ def assemble(
     benchmark_symbol: str,
     n_days: int,
     add_dead: bool = True,
+    *,
+    strict_tuning: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Build survivorship-free (closes, extended_agg_df, dollar_volume, tradeable) from the FMP cache.
 
@@ -103,6 +123,8 @@ def assemble(
             "Backfill it first (data.fmp_client.eod_prices)."
         )
     cal = bench.index.tolist()[-n_days:]
+    if strict_tuning and not cal:
+        raise ValueError(f"Empty benchmark calendar for {benchmark_symbol}")
 
     want = list(dict.fromkeys(symbols + etf_list + [benchmark_symbol]))
     close_cols: dict[str, pd.Series] = {}
@@ -146,8 +168,9 @@ def assemble(
     dead_added: list[str] = []
     if add_dead:
         have = set(close_cols)
-        start = cal[0]
-        for _, row in dead_universe().iterrows():
+        start = str(cal[0])[:10] if strict_tuning else cal[0]
+        roster = _confirmation_roster(str(cal[-1])[:10]) if strict_tuning else dead_universe()
+        for _, row in roster.iterrows():
             sym = str(row["symbol"])
             if sym in have:
                 continue
@@ -163,6 +186,12 @@ def assemble(
             s = _load_series(sym)
             if s is None or s.empty:
                 continue
+            if strict_tuning:
+                # A recycled ticker's later quotes are not prints for this listing.
+                first = row.get("first_date")
+                s = s.loc[first if pd.notna(first) else None : row["delist_date"]]
+                if s.empty:
+                    continue
             close_cols[sym] = s["close"].astype(float)
             vol_cols[sym] = s["volume"].astype(float) if "volume" in s.columns else s["close"] * 0.0
             dead_added.append(sym)
