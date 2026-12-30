@@ -2,7 +2,7 @@
 
 Held non-stock names (SPY, ...) are in the universe only because they are held.
 When build_holdings raises, the held set is seeded from the newest plausible
-data/holdings_*.csv instead of being left empty.
+holdings export instead of being left empty.
 """
 
 from __future__ import annotations

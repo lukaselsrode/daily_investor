@@ -9,12 +9,12 @@ UI renders with plotly/networkx. SAFE: read-only, never writes config/orders/dat
 
 from __future__ import annotations
 
-import glob
 import json
-import os
 import re
 
 import pandas as pd
+
+from core.paths import csv_files
 
 
 def _data_dir():
@@ -29,8 +29,8 @@ def list_news_dates() -> list[str]:
     When multiple intraday files exist for a date, the latest is used downstream.
     """
     out: set[str] = set()
-    for f in glob.glob(os.path.join(_data_dir(), "news_2*.csv")):
-        m = re.search(r"news_(\d{4}_\d{2}_\d{2})", os.path.basename(f))
+    for f in csv_files(_data_dir(), "news"):
+        m = re.search(r"news_(\d{4}_\d{2}_\d{2})", f.name)
         if m:
             out.add(m.group(1))
     return sorted(out)
@@ -38,8 +38,10 @@ def list_news_dates() -> list[str]:
 
 def _news_file_for_date(date: str) -> str | None:
     """Latest news file for a calendar date (handles intraday suffixes)."""
-    matches = sorted(glob.glob(os.path.join(_data_dir(), f"news_{date}*.csv")))
-    return matches[-1] if matches else None
+    for path in reversed(csv_files(_data_dir(), "news")):
+        if path.name.startswith(f"news_{date}"):
+            return str(path)
+    return None
 
 
 def _load_news_for_date(date: str) -> pd.DataFrame:

@@ -17,7 +17,7 @@ import time
 
 import pandas as pd
 
-from core.paths import DATA_DIRECTORY
+from core.paths import DATA_DIRECTORY, csv_directory, csv_files
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ MIN_SNAPSHOT_ROW_RATIO = 0.60
 
 def _dated_filename(dataset: str) -> str:
     dt_str = datetime.datetime.now().strftime("%Y_%m_%d_%H_%M")
-    return os.path.join(DATA_DIRECTORY, f"{dataset}_{dt_str}.csv")
+    return str(csv_directory(DATA_DIRECTORY, dataset) / f"{dataset}_{dt_str}.csv")
 
 
 def store_data_as_csv(
@@ -53,6 +53,7 @@ def store_data_as_csv(
 
     # Refresh stages can be reading the previous copy in parallel. Make a CSV
     # visible only after it is complete; if serialization fails, keep the old one.
+    os.makedirs(os.path.dirname(filename), exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", dir=os.path.dirname(filename), prefix=f".{dataset}-", suffix=".tmp",
         newline="", encoding="utf-8", delete=False,
@@ -105,17 +106,12 @@ _NA_TOKENS = [
 
 def read_data_as_pd(dataset: str) -> pd.DataFrame | None:
     """Return the most-recent matching CSV for dataset, or None if not found."""
-    try:
-        files = sorted(os.listdir(DATA_DIRECTORY))
-    except FileNotFoundError:
-        return None
-
-    matches = [f for f in files if dataset in f and f.endswith(".csv")]
+    matches = csv_files(DATA_DIRECTORY, dataset)
     if not matches:
         logger.debug("No CSV found for dataset '%s' in %s", dataset, DATA_DIRECTORY)
         return None
 
-    path = os.path.join(DATA_DIRECTORY, matches[-1])
+    path = matches[-1]
     logger.debug("Using %s as %s data", matches[-1], dataset)
     return pd.read_csv(path, keep_default_na=False, na_values=_NA_TOKENS)
 
@@ -128,19 +124,12 @@ def read_recent_data_as_pd(dataset: str, max_age_hours: float) -> pd.DataFrame |
     filesystem mtime). Used to skip slow refetches within a freshness window (e.g. news).
     Returns None if no matching CSV exists or its timestamp can't be parsed.
     """
-    try:
-        files = sorted(os.listdir(DATA_DIRECTORY))
-    except FileNotFoundError:
-        return None
-
-    suffix = ".csv"
-    prefix = f"{dataset}_"
-    matches = [f for f in files if f.startswith(prefix) and f.endswith(suffix)]
+    matches = csv_files(DATA_DIRECTORY, dataset)
     if not matches:
         return None
 
-    newest = matches[-1]
-    stamp = newest[len(prefix) : -len(suffix)]
+    path = matches[-1]
+    stamp = path.stem.removeprefix(f"{dataset}_")
     try:
         scraped_at = datetime.datetime.strptime(stamp, "%Y_%m_%d_%H_%M")
     except ValueError:
@@ -150,8 +139,7 @@ def read_recent_data_as_pd(dataset: str, max_age_hours: float) -> pd.DataFrame |
     if age_hours > max_age_hours:
         return None
 
-    path = os.path.join(DATA_DIRECTORY, newest)
-    logger.debug("Using recent cached %s (%.1fh old): %s", dataset, age_hours, newest)
+    logger.debug("Using recent cached %s (%.1fh old): %s", dataset, age_hours, path)
     return pd.read_csv(path, keep_default_na=False, na_values=_NA_TOKENS)
 
 

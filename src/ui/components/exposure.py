@@ -23,16 +23,17 @@ import streamlit as st
 def _load_universe() -> pd.DataFrame:
     """Load the most recent scored universe (CSV or snapshot parquet)."""
     try:
+        from core.paths import csv_files
         from util import DATA_DIRECTORY
 
         data_dir = Path(DATA_DIRECTORY)
     except ImportError:
         return pd.DataFrame()
 
-    csvs = sorted(data_dir.glob("agg_data_*.csv"), reverse=True)
+    csvs = csv_files(data_dir, "agg_data")
     if csvs:
         try:
-            return pd.read_csv(csvs[0])
+            return pd.read_csv(csvs[-1])
         except Exception:
             pass
 

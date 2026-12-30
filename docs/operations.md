@@ -69,6 +69,34 @@ Reddit account, browser session or API key is needed for the activity summary.
 - Set `social_news.wsb_activity_fallback: false` to skip third-party summaries, or
   `social_news.disable_social_news_enrichment: true` to skip all social enrichment.
 
+## Local data layout
+
+`data/` is private to this checkout. Don't commit it. For a quick inventory use
+`make data-status`; it doesn't log in, refresh prices or send notifications.
+
+| Look here | Contents |
+| --- | --- |
+| `data/history/scores/` | Scored universes (`agg_data_*.csv`) |
+| `data/history/holdings/` | Account snapshots (`holdings_*.csv`) |
+| `data/history/fundamentals/` | Broker fundamentals (`robinhood_data_*.csv`) |
+| `data/history/universe/` | Ticker lists (`stock_tickers_*.csv`) |
+| `data/history/news/` | News and sentiment (`news_*.csv`) |
+| `data/snapshots/` | Scored Parquet snapshots used for research |
+| `data/run_reports/` | Run summaries and order records |
+| `data/backups/` | Recovery copies and migration manifests, never active inputs |
+
+Single files at the root include the account ledgers, journals, current state,
+research database and tuning inputs. **Do not clear `data/` to refresh a cache.**
+The manual trade ledger, order registry and deposit marker are not disposable.
+
+New CSV exports go straight into the matching history folder. Older checkouts
+can keep dated CSVs in the root: readers combine both locations by filename,
+not file modification time. An identical filename in `history/` takes precedence.
+If organizing an older checkout, move only dated exports into the matching
+folders above, without renaming or overwriting files. Stop writers first.
+For scripts, use `core.paths.csv_files(DATA_DIR, "agg_data")` rather than a
+recursive glob that could accidentally include a backup.
+
 ## Historical data
 
 The backtester needs a scored `agg_data` dataset. A snapshot by itself is not a

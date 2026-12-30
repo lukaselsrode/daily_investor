@@ -24,6 +24,7 @@ import robin_stocks.robinhood as rb
 import yfinance as yf
 
 from core.display import format_age
+from core.paths import csv_files
 from core.utils import run_async
 from data.cache import read_data_as_pd, read_recent_data_as_pd, store_data_as_csv
 
@@ -404,16 +405,14 @@ def _data_dir() -> str:
 def _latest_scrape_time() -> float | None:
     """Epoch seconds of the newest news_YYYY_MM_DD_HH_MM.csv (from its filename)."""
     try:
-        names = sorted(
-            f for f in os.listdir(_data_dir()) if f.startswith("news_") and f.endswith(".csv")
-        )
+        names = csv_files(_data_dir(), "news")
     except OSError:
         return None
     if not names:
         return None
     try:
         return datetime.strptime(
-            names[-1][len("news_") : -len(".csv")], "%Y_%m_%d_%H_%M"
+            names[-1].stem.removeprefix("news_"), "%Y_%m_%d_%H_%M"
         ).timestamp()
     except ValueError:
         return None

@@ -231,7 +231,7 @@ def load_and_precompute(
     agg_df = read_data_as_pd("agg_data")
     if agg_df is None or agg_df.empty:
         raise RuntimeError(
-            "No fundamental data in data/agg_data.csv. "
+            "No scored CSV found in data/history/scores/ or data/. "
             "Run the strategy without --tune first to generate data."
         )
 

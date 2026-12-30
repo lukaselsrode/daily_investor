@@ -7,7 +7,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from ui.utils import DATA_DIR, LOG_PATH
+from ui.utils import DATA_DIR, LOG_PATH, latest_csv_path
 
 
 def render() -> None:
@@ -80,9 +80,8 @@ def render() -> None:
 
     # ---- News / sentiment CSV --------------------------------------------
     st.subheader("News & sentiment")
-    news_files = sorted(DATA_DIR.glob("news_*.csv"))
-    if news_files:
-        nf = news_files[-1]
+    nf = latest_csv_path("news")
+    if nf:
         with st.expander(f"Latest news CSV: {nf.name}"):
             try:
                 ndf = pd.read_csv(nf)

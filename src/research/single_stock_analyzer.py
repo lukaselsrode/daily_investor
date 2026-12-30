@@ -5,7 +5,7 @@ Refactored from the one-off .session_tmp/baba_single_stock_analyzer.py into a re
 testable module. Given a symbol (and an optional leveraged-ETF symbol) it returns a structured
 ``SingleStockAnalysis`` assembled from:
 
-  * latest portfolio exposure from the most recent ``data/holdings_*.csv``
+  * latest portfolio exposure from the most recent ``data/history/holdings/holdings_*.csv``
   * the repo's cached ``agg_data`` row (factor scores / value metric)
   * yfinance price/trend, fundamentals, news, and an options-surface summary
   * a social scan (Reddit OAuth + X official API) via ``data.social_sentiment``,
@@ -182,7 +182,7 @@ def _load_yf():
 
 
 def holdings_exposure(symbols: list[str]) -> HoldingsExposure:
-    """Latest portfolio exposure from the most recent ``data/holdings_*.csv``. Read-only."""
+    """Latest portfolio exposure from the most recent ``data/history/holdings/holdings_*.csv``. Read-only."""
     from data.cache import read_data_as_pd
 
     try:

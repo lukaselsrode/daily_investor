@@ -30,7 +30,9 @@ if str(_SRC_DIR) not in sys.path:
 
 
 def latest_csv_path(prefix: str) -> Path | None:
-    files = sorted(DATA_DIR.glob(f"{prefix}_*.csv"))
+    from core.paths import csv_files
+
+    files = csv_files(DATA_DIR, prefix)
     return files[-1] if files else None
 
 
@@ -46,10 +48,9 @@ def load_latest_csv(prefix: str) -> pd.DataFrame | None:
 
 def list_csv_files() -> dict[str, Path]:
     """Return {display_name: path} for all CSV files in data/, newest first."""
-    out: dict[str, Path] = {}
-    for p in sorted(DATA_DIR.glob("*.csv"), reverse=True):
-        out[p.name] = p
-    return out
+    from core.paths import csv_files
+
+    return {p.name: p for p in reversed(csv_files(DATA_DIR))}
 
 
 def load_config_raw() -> dict:
@@ -145,11 +146,11 @@ def ui_config() -> dict:
 
 def data_date(prefix: str) -> str:
     p = latest_csv_path(prefix)
-    return p.stem.split("_", maxsplit=1)[1] if p else "—"
+    return p.stem.removeprefix(f"{prefix}_") if p else "—"
 
 
 def no_data_msg(prefix: str) -> str:
-    return f"No `{prefix}_*.csv` found in `data/`. Run the bot first to generate data."
+    return f"No `{prefix}_*.csv` found in `data/`. Use `make fetch-data` to refresh it."
 
 
 MODES = {

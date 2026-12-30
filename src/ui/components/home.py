@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from core.display import format_age
 from ui.utils import (
     CFG_PATH,
     LOG_PATH,
@@ -80,8 +81,7 @@ def render() -> None:
         if p:
             age = _file_age_hours(p)
             color = _freshness_color(age)
-            age_str = f"{age:.0f}h ago" if age is not None else "?"
-            _metric_card(col, prefix, f"{p.stem.split('_', 1)[1]} ({age_str})", color)
+            _metric_card(col, prefix, format_age(age) if age is not None else "Unknown", color)
         else:
             _metric_card(col, prefix, "No data", "red")
 

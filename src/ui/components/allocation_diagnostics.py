@@ -13,12 +13,10 @@ SAFE: read-only display only. Never writes scores or config.
 
 from __future__ import annotations
 
-import glob
-import os
-
 import pandas as pd
 import streamlit as st
 
+from core.paths import csv_files
 from ui.utils import DATA_DIR, load_config_raw, load_latest_csv
 
 _DRIFT_WARN_PCT = 0.05  # warn if ETF drift exceeds ±5%
@@ -57,11 +55,10 @@ def _load_allocation_history(etfs: tuple[str, ...]) -> list[dict]:
     Load all holdings snapshots and return a list of allocation state dicts
     sorted chronologically. Used for migration velocity computation.
     """
-    pattern = os.path.join(DATA_DIR, "holdings_*.csv")
+    # Use the final export of each day, including the newer intraday format.
+    daily = {p.stem.removeprefix("holdings_")[:10]: p for p in csv_files(DATA_DIR, "holdings")}
     records = []
-    for path in sorted(glob.glob(pattern)):
-        fname = os.path.basename(path)
-        date_str = fname.replace("holdings_", "").replace(".csv", "")
+    for date_str, path in daily.items():
         try:
             date = pd.to_datetime(date_str, format="%Y_%m_%d")
         except Exception:

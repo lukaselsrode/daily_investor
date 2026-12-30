@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.paths import csv_files
 from data.cache import MIN_SNAPSHOT_ROW_RATIO as MIN_SNAPSHOT_ROW_RATIO
 
 logger = logging.getLogger(__name__)
@@ -311,7 +312,7 @@ def backfill_from_csvs() -> int:
     data_dir = Path(DATA_DIRECTORY)
     written = 0
 
-    for csv_path in sorted(data_dir.glob("agg_data_*.csv")):
+    for csv_path in csv_files(data_dir, "agg_data"):
         stem_part = csv_path.stem.replace("agg_data_", "")
         try:
             dt = _stem_to_datetime(stem_part)

@@ -295,11 +295,11 @@ _TEST_HOLDINGS_PRICE = 100.0
 
 
 def _cached_held_symbols() -> set[str]:
-    """Symbols from the newest plausible data/holdings_*.csv (empty set if none)."""
-    from core.paths import DATA_DIR
+    """Symbols from the newest plausible holdings export (empty set if none)."""
+    from core.paths import DATA_DIR, csv_files
 
     # Stems are holdings_YYYY_MM_DD[_HH_MM] — lexicographic order is time order.
-    for path in sorted(DATA_DIR.glob("holdings_*.csv"), reverse=True):
+    for path in reversed(csv_files(DATA_DIR, "holdings")):
         try:
             # keep_default_na=False: "NA" is a real ticker (see data.cache).
             df = pd.read_csv(path, keep_default_na=False, na_values=[""])

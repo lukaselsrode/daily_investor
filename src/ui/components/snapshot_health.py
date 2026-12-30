@@ -15,6 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from core.paths import csv_files
 from ui.components.common import empty_state, metric_row, section
 from ui.utils import DATA_DIR
 
@@ -29,8 +30,8 @@ def _file_size(p: Path) -> str:
 
 
 def _render_csv_inventory() -> None:
-    section("CSV File Inventory", "All dated CSV files in data/")
-    files = sorted(DATA_DIR.glob("*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+    section("CSV File Inventory", "Current files and dated history (excludes backups)")
+    files = sorted(csv_files(DATA_DIR), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         empty_state("No CSV files", "Run the bot to generate data.")
         return
@@ -39,7 +40,7 @@ def _render_csv_inventory() -> None:
     for p in files:
         rows.append(
             {
-                "File": p.name,
+                "File": str(p.relative_to(DATA_DIR)),
                 "Size": _file_size(p),
                 "Modified": pd.Timestamp(p.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"),
             }

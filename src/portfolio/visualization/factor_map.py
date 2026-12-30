@@ -23,7 +23,7 @@ CLI (via daily-investor):
 
 __main__:
     python -m portfolio.visualization.factor_map \\
-        --input data/agg_data_2026_05_27.csv --method pca \\
+        --input data/history/scores/agg_data_2026_05_27.csv --method pca \\
         --output reports/factor_map.html
 
 SAFE: read-only. Never modifies config, factor scores, or portfolio state.
@@ -1346,7 +1346,7 @@ def _cli_main() -> None:
     parser.add_argument(
         "--input",
         default=None,
-        help="Path to agg_data CSV (default: latest data/agg_data_*.csv)",
+        help="Path to agg_data CSV (default: latest data/history/scores/agg_data_*.csv)",
     )
     parser.add_argument(
         "--method",

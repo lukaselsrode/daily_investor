@@ -62,6 +62,10 @@ An empty inventory is normal on first use. To rebuild a broken environment,
 > Neither `SKIP_DATA=1` nor `OP_MODE=no-sentiment` disables trading.
 > Read [live execution](docs/operations.md#live-execution) before using it.
 
+Dated CSVs are grouped in `data/history/` by scores, holdings, fundamentals,
+news and universe. See the [local data layout](docs/operations.md#local-data-layout)
+for the files to keep when refreshing or backing up a checkout.
+
 ### Manual trades on Robinhood / other platforms
 
 Use `make backfill-manual` to preview the last 90 days of Robinhood stock and ETF

@@ -148,8 +148,8 @@ def main() -> None:
 
     # ── Safety check 3: holdings sell-floor dry check ─────────────────────────
     try:
-        import glob
-        hp = sorted(glob.glob("data/holdings_*.csv"))
+        from core.paths import DATA_DIR, csv_files
+        hp = csv_files(DATA_DIR, "holdings")
         holdings = pd.read_csv(hp[-1]) if hp else pd.DataFrame()
         # Sell floors apply to the ACTIVE sleeve only — exclude the ETF core.
         from util import _app as _cfg

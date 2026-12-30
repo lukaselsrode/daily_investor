@@ -14,10 +14,7 @@ without a data file.
 """
 from __future__ import annotations
 
-import glob
-import os
-
-from core.paths import DATA_DIRECTORY
+from core.paths import DATA_DIRECTORY, csv_files
 from data.valuation import _resolve_sector_key, get_investment_ratios
 
 # Committed baseline of source (Robinhood/TRBC) sectors observed in the live universe.
@@ -34,7 +31,7 @@ _KNOWN_LIVE_SECTORS = {
 
 def _live_sectors() -> set[str]:
     """Distinct non-empty sectors from the most recent agg_data CSV, if any."""
-    matches = sorted(glob.glob(os.path.join(DATA_DIRECTORY, "agg_data_*.csv")))
+    matches = csv_files(DATA_DIRECTORY, "agg_data")
     if not matches:
         return set()
     import pandas as pd
