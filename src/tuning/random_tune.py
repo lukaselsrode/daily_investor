@@ -30,7 +30,7 @@ from backtesting.random_walk import RandomWindowSummary, random_window_backtest
 from backtesting.types import BacktestScope, PrecomputedData
 from tuning.constants import _CONFIG_PATH_TO_PARAM_IDX as _C2I
 from tuning.reports import _set_config_path
-from tuning.robust_scan import RobustScanResult
+from tuning.robust_scan import RobustScanResult, _new_window_scan, _reuse_window_slices
 
 logger = logging.getLogger(__name__)
 
@@ -287,6 +287,7 @@ class RandomTuneResult:
 # ---------------------------------------------------------------------------
 
 
+@_reuse_window_slices()
 def run_random_weight_tune(
     precomp: PrecomputedData,
     base_params: np.ndarray | None = None,
@@ -393,6 +394,7 @@ def run_random_weight_tune(
                 rebalance_frequency_days=rebalance_frequency_days,
                 scope=scope,
                 regime_scope=regime_scope,
+                _scan=_new_window_scan(),
             )
             rank_score = (
                 summary.active_robust_score

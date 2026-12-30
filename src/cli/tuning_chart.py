@@ -204,7 +204,7 @@ class TuningChart(App):
         )
         rows.append(
             Text(
-                f" {len(s.scores):,} evaluations incl. polish  ·  best so far, higher is better",
+                f" {len(s.scores):,} evaluations incl. polish  ·  {s.rate:.2f} eval/s  ·  {s.elapsed:.1f}s  ·  higher is better",
                 DIM,
             )
         )

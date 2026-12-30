@@ -31,6 +31,14 @@ rebalance dates, then one cross-sectional scoring per rebalance date.
 from __future__ import annotations
 
 import logging
+import multiprocessing as mp
+import os
+import sys
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from functools import partial
+from itertools import islice
 
 import numpy as np
 import pandas as pd
@@ -114,6 +122,54 @@ def _value_components(
     return pe_c, pb_c, penalty
 
 
+def _pit_workers(n_symbols: int) -> int:
+    """Amortize spawn only on large loads, never nest pools or replay arbitrary scripts."""
+    from data.pit_fundamentals import panel_cache_spawn_safe
+
+    if n_symbols < 256 or mp.parent_process() is not None or mp.current_process().daemon:
+        return 1
+    if not panel_cache_spawn_safe():
+        return 1
+    main = sys.modules["__main__"]
+    module = getattr(getattr(main, "__spec__", None), "name", None)
+    script = os.path.basename(getattr(main, "__file__", "") or "")
+    # Spawn re-imports the entrypoint. Stick to guarded CLI entrypoints and -c;
+    # stdin, notebooks, Streamlit and unknown host programs stay in-process.
+    if not (
+        module in {"cli.__main__", "cli.main", "cli.launcher"}
+        or script in {"daily-investor", "gauntlet_tune_peer3.py"}
+        or (not script and sys.argv[:1] == ["-c"])
+    ):
+        return 1
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return min(6, max(1, cpu_count - 1))
+
+
+def _bounded_map(pool, limit, fn, items):
+    """Ordered map with backpressure (Executor.map is eager before Python 3.14)."""
+    items = iter(items)
+    pending = deque(pool.submit(fn, item) for item in islice(items, limit))
+    while pending:
+        yield pending.popleft().result()
+        for item in items:
+            pending.append(pool.submit(fn, item))
+            break
+
+
+def _score_rebalance(frame, *, scoring_cfg):
+    """Score a whole date together: no sharding of cross-sectional peer ranks."""
+    from strategy.scoring.income import apply_income
+    from strategy.scoring.quality import apply_quality
+
+    if frame is None:
+        return None
+    idx, fr = frame
+    pe_c, pb_c, pen = _value_components(fr, scoring_cfg)
+    apply_quality(fr, scoring_cfg)
+    apply_income(fr, scoring_cfg)
+    return idx, pe_c, pb_c, pen, fr["quality_score"].to_numpy(), fr["income_score"].to_numpy()
+
+
 def build_pit_factor_panels(
     symbols: list[str],
     dates: pd.DatetimeIndex,
@@ -130,14 +186,55 @@ def build_pit_factor_panels(
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily}, each float64 (n_days, n_symbols). Raises RuntimeError if NO
     symbol has usable PIT data (so the loader can hard-raise rather than silently degrade)."""
+    build = partial(
+        _build_panels,
+        symbols,
+        dates,
+        prices,
+        sectors,
+        industries,
+        position_52w_daily,
+        volume,
+        rebalance_freq,
+        scoring_cfg,
+        tradeable_mask_daily,
+    )
+    workers = _pit_workers(len(symbols))
+    if workers > 1:
+        # One short-lived pool for both stages. Neither prices nor the full
+        # precompute is copied to workers; all progress stays in the parent.
+        try:
+            pool = ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"))
+        except (OSError, ValueError, ImportError) as exc:
+            logger.warning("PIT worker pool unavailable; using serial preparation: %s", exc)
+        else:
+            try:
+                with pool:
+                    return build(partial(_bounded_map, pool, 3 * workers))
+            except BrokenProcessPool as exc:
+                logger.warning("PIT worker pool failed; retrying serially: %s", exc)
+    return build(map)
+
+
+def _build_panels(
+    symbols,
+    dates,
+    prices,
+    sectors,
+    industries,
+    position_52w_daily,
+    volume,
+    rebalance_freq,
+    scoring_cfg,
+    tradeable_mask_daily,
+    ordered_map,
+):
     from data.fundamental_features import (
         _DIV_STREAK_MAX_GAP_DAYS,
         _MAX_FILING_AGE_DAYS,
-        FundamentalsCache,
         dividend_streak_at_ex,
     )
-    from strategy.scoring.income import apply_income
-    from strategy.scoring.quality import apply_quality
+    from data.pit_fundamentals import panel_history
 
     n_days, n_sym = prices.shape
     # Coerce the calendar to datetime64 (the loader's index may be object/string dtype) so
@@ -146,8 +243,6 @@ def build_pit_factor_panels(
     rebal = list(range(0, n_days, max(1, rebalance_freq)))
     rebal_ts = dates[rebal].to_numpy()  # datetime64 at each rebalance date
     n_rebal = len(rebal)
-
-    cache = FundamentalsCache()
 
     # ── Per-symbol causal step series (one cache read per symbol) ──────────────
     ttm_eps_panel = np.full((n_rebal, n_sym), np.nan)  # TTM EPS as-of each rebalance
@@ -161,16 +256,18 @@ def build_pit_factor_panels(
     streak_gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
 
     n_with_fund = 0
+    columns = {}
+    for j, sym in enumerate(symbols):
+        columns.setdefault(sym, []).append(j)
+    histories = ordered_map(panel_history, columns)
     if progress.observation_scope() is not None:
         progress.stage("Fundamentals", "Point-in-time filings and dividends")
-        symbols_iter = progress.tracked(symbols, "Filing history", unit="stocks")
-    else:
-        symbols_iter = symbols
-    for j, sym in enumerate(symbols_iter):
-        tl = cache.timeline(sym)
-        if tl is not None and len(tl):
-            n_with_fund += 1
-            fd = pd.to_datetime(tl["_fd"]).to_numpy()  # ensure datetime64 for searchsorted
+        histories = progress.tracked(histories, "Filing history", total=len(columns), unit="stocks")
+    for indices, (tl, records) in zip(columns.values(), histories, strict=True):
+        j = indices[0]
+        if tl is not None:
+            n_with_fund += len(indices)
+            fd = tl["_fd"]
             # index of the LATEST filing strictly before each rebalance date (side="left")
             pos = np.searchsorted(fd, rebal_ts, side="left") - 1
             valid = pos >= 0
@@ -184,15 +281,12 @@ def build_pit_factor_panels(
                 ("shares", shares_panel),
                 ("book", book_panel),
             ):
-                if col in tl.columns:
-                    arr = tl[col].to_numpy()
-                    panel[fresh, j] = arr[safe_pos[fresh]]
+                if col in tl:
+                    panel[fresh, j] = tl[col][safe_pos[fresh]]
             for col in _TL_FEATURES:
-                if col in tl.columns:
-                    arr = tl[col].to_numpy()
-                    feat_panels[col][fresh, j] = arr[safe_pos[fresh]]
+                if col in tl:
+                    feat_panels[col][fresh, j] = tl[col][safe_pos[fresh]]
 
-        records = cache.dividends(sym)
         if records is not None:
             ddates, damts = records
             cum = np.concatenate([[0.0], np.cumsum(damts)])
@@ -213,6 +307,18 @@ def build_pit_factor_panels(
             recent = has_hist & ((rebal_ts - ddates[safe_last]) <= streak_gap)
             div_streak_panel[recent, j] = streaks[safe_last[recent]]
             div_streak_panel[has_hist & ~recent, j] = 0.0
+
+        for duplicate in indices[1:]:
+            for panel in (
+                ttm_eps_panel,
+                shares_panel,
+                book_panel,
+                *feat_panels.values(),
+                div_panel,
+                div_growth_panel,
+                div_streak_panel,
+            ):
+                panel[:, duplicate] = panel[:, j]
 
     if n_with_fund == 0:
         raise RuntimeError(
@@ -246,12 +352,8 @@ def build_pit_factor_panels(
     val_pen_r = np.zeros((n_rebal, n_sym))
     qual_r = np.zeros((n_rebal, n_sym))
     inc_r = np.zeros((n_rebal, n_sym))
-    if progress.observation_scope() is not None:
-        progress.stage("Peer scores", f"{n_rebal} rebalance dates")
-        rebalance_iter = progress.tracked(rebal, "Scoring factors", unit="dates")
-    else:
-        rebalance_iter = rebal
-    for ri, d in enumerate(rebalance_iter):
+
+    def _frame(ri, d):
         px = prices[d, :]
         tradeable = np.isfinite(px) & (px > 0)
         if tradeable_mask_daily is not None:
@@ -261,7 +363,7 @@ def build_pit_factor_panels(
             # distorting live names' percentile ranks more and more over time.
             tradeable &= tradeable_mask_daily[d]
         if not tradeable.any():
-            continue
+            return None
         idx = np.where(tradeable)[0]
         pos52 = (
             position_52w_daily[d, idx]
@@ -284,15 +386,24 @@ def build_pit_factor_panels(
         )
         for col in _TL_FEATURES:
             fr[col] = feat_panels[col][ri, idx]
+        return idx, fr
 
-        pe_c, pb_c, pen = _value_components(fr, scoring_cfg)
-        apply_quality(fr, scoring_cfg)
-        apply_income(fr, scoring_cfg)
+    scores = ordered_map(
+        partial(_score_rebalance, scoring_cfg=scoring_cfg),
+        (_frame(ri, d) for ri, d in enumerate(rebal)),
+    )
+    if progress.observation_scope() is not None:
+        progress.stage("Peer scores", f"{n_rebal} rebalance dates")
+        scores = progress.tracked(scores, "Scoring factors", total=n_rebal, unit="dates")
+    for ri, result in enumerate(scores):
+        if result is None:
+            continue
+        idx, pe_c, pb_c, pen, quality, income = result
         pe_comp_r[ri, idx] = np.nan_to_num(pe_c, nan=0.0)
         pb_comp_r[ri, idx] = np.nan_to_num(pb_c, nan=0.0)
         val_pen_r[ri, idx] = pen
-        qual_r[ri, idx] = np.nan_to_num(fr["quality_score"].to_numpy(), nan=0.0)
-        inc_r[ri, idx] = np.nan_to_num(fr["income_score"].to_numpy(), nan=0.0)
+        qual_r[ri, idx] = np.nan_to_num(quality, nan=0.0)
+        inc_r[ri, idx] = np.nan_to_num(income, nan=0.0)
 
     # ── Forward-fill rebalance scores to every day ────────────────────────────
     def _ffill_daily(rebal_vals: np.ndarray) -> np.ndarray:

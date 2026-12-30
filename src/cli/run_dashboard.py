@@ -1097,7 +1097,7 @@ def _build_app(state: RunState, fn: Callable[[], Any], title: str, subtitle: str
                 label.update(
                     Text(
                         f"{live['name']}   Inc {score(live['incumbent'])}   Best {score(live['best'])}\n"
-                        f"{live['count']:,} evals · DE budget {live['budget']:,} · est. DE ETA {eta} · last 120"
+                        f"{live['count']:,} evals · {live['rate']:.2f} eval/s · DE budget {live['budget']:,} · est. DE ETA {eta}"
                     )
                 )
                 self.query_one(Sparkline).data = live["values"] or []
@@ -1422,6 +1422,26 @@ def run_with_dashboard(
 
     state = _active_run or RunState()
     command = title.removeprefix("daily-investor ")
+    if (
+        command
+        in (
+            "backtest",
+            "tune",
+            "auto-tune",
+            "auto-tune-all",
+            "stability-scan",
+            "interaction-screen",
+        )
+        and os.name == "posix"
+    ):
+        # Start spawn's resource tracker while stderr is still a real descriptor.
+        # Textual's capture returns -1 from fileno(), invalid for POSIX pass_fds.
+        import multiprocessing as mp
+
+        try:
+            mp.get_context("spawn").Lock()
+        except (OSError, ValueError, ImportError):
+            pass  # The PIT loader can still use its serial fallback.
     if command in ("tune", "auto-tune", "auto-tune-all", "stability-scan"):
         from tuning.telemetry import Study
 

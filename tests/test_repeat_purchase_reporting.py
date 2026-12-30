@@ -74,8 +74,8 @@ def test_pre_reporting_baseline(market, monkeypatch):
     trace, scores = [], []
     score = sim.score_stocks_at_day
 
-    def observe(precomp, params, day):
-        actual = score(precomp, params, day)
+    def observe(precomp, params, day, **kwargs):
+        actual = score(precomp, params, day, **kwargs)
         scores.append((day, actual.tolist()))
         return actual
 

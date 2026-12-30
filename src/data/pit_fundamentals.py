@@ -20,10 +20,40 @@ so the caller can neutral-score exactly as the live path does.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 
 from data import fmp_client as fmp
+
+
+def panel_cache_spawn_safe() -> bool:
+    """A fresh interpreter must see the same cache, including any path overrides."""
+    root = os.environ.get("FMP_CACHE_DIR", "data/fmp_cache_adj")
+    return fmp._STMT_DIR == os.path.join(root, "statements") and fmp._META_DIR == os.path.join(
+        root, "meta"
+    )
+
+
+def panel_history(
+    symbol: str,
+) -> tuple[dict[str, np.ndarray] | None, tuple[np.ndarray, np.ndarray] | None]:
+    """One independent, cache-only PIT panel input, suitable for a spawned worker.
+
+    Keep the canonical timeline (including filer cadence and restatements). Pass
+    arrays rather than pandas objects back to the caller and release the cache
+    immediately: panels only need a single pass through the distinct symbols.
+    """
+    from data.fundamental_features import FundamentalsCache
+
+    cache = FundamentalsCache()
+    tl = cache.timeline(symbol)
+    columns = None
+    if tl is not None and len(tl):
+        columns = {col: tl[col].to_numpy() for col in tl.columns}
+        columns["_fd"] = pd.to_datetime(tl["_fd"]).to_numpy()
+    return columns, cache.dividends(symbol)
 
 
 def _causal_income(symbol: str, asof: str) -> pd.DataFrame | None:

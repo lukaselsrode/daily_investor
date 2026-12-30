@@ -28,6 +28,7 @@ from backtesting.random_walk import _slice_precomp as _slice_window_precomp
 from backtesting.types import BacktestScope
 
 from . import telemetry
+from .robust_scan import _reuse_window_slices
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +144,7 @@ def _robust_score(
         return -1e6
 
 
+@_reuse_window_slices()
 def run_staged_tune(
     precomp,
     clusters,
@@ -566,6 +568,7 @@ def _weights_are_uniform(params: np.ndarray, tol: float = 0.02) -> bool:
     return bool(np.max(np.abs(w / total - 0.25)) <= tol)
 
 
+@_reuse_window_slices()
 def validate_full_windowed(
     precomp,
     params: np.ndarray,

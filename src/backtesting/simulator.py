@@ -29,6 +29,7 @@ from util import (
     SLEEVE_VOL_OVERLAY,
 )
 
+from .search_workspace import memoize_rank
 from .types import (
     BacktestReport,
     CandidatePoolDiagnostics,
@@ -160,6 +161,7 @@ def _momentum_score_warmup_vec(
     return base
 
 
+@memoize_rank
 def _pct_rank_vec(arr: np.ndarray) -> np.ndarray:
     """Cross-sectional percentile rank scaled to [-1, 1]. NaN → 0.0 (neutral)."""
     out = np.zeros(len(arr))
@@ -167,7 +169,10 @@ def _pct_rank_vec(arr: np.ndarray) -> np.ndarray:
     if finite.sum() < 2:
         return out
     vals = arr[finite]
-    ranks = (vals.argsort().argsort() + 1) / (finite.sum() + 1)
+    # Invert the same permutation directly, preserving ties without a second sort.
+    ranks = np.empty(len(vals), dtype=float)
+    ranks[vals.argsort()] = np.arange(1, len(vals) + 1)
+    ranks /= len(vals) + 1
     out[finite] = ranks * 2 - 1
     return out
 
@@ -698,7 +703,13 @@ def _pit_or_static(precomp: PrecomputedData, day: int):
     return (precomp.pe_comp, precomp.pb_comp, None, precomp.quality_scores, precomp.income_scores)
 
 
-def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) -> np.ndarray:
+def score_stocks_at_day(
+    precomp: PrecomputedData,
+    params: np.ndarray,
+    day: int,
+    *,
+    momentum_score: np.ndarray | None = None,
+) -> np.ndarray:
     """
     Score stocks using day-specific rolling momentum features.
 
@@ -715,18 +726,8 @@ def score_stocks_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) 
         # penalties then the factor clamp (mirrors strategy.scoring.value.apply_value).
         value_score = np.clip(value_score - _val_pen, _VALUE_CLAMP[0], _VALUE_CLAMP[1])
 
-    if precomp.ret_3m_daily is not None:
-        momentum_score = _momentum_score_multifactor_vec(
-            day, precomp, _mom_weights_with_rel_volume(params)
-        )
-    else:
-        momentum_score = _momentum_score_warmup_vec(
-            precomp.bin_indices_daily[day],
-            precomp.has_position_52w_daily[day],
-            precomp.position_52w_daily[day],
-            precomp.return_1m_daily[day],
-            _MBIN_SCORES,
-        )
+    if momentum_score is None:
+        momentum_score = _momentum_score_at_day(precomp, params, day)
 
     # Residual-momentum blend (slot 49, frozen-by-default = 0.0). Blends a causal
     # cross-sectional residual-momentum score (beta-stripped, crash-resistant) into the
@@ -815,6 +816,8 @@ def select_candidates(
     precomp: PrecomputedData,
     params: np.ndarray,
     cs_params: dict | None = None,
+    *,
+    mom_scores: np.ndarray | None = None,
 ) -> tuple[np.ndarray, CandidatePoolDiagnostics]:
     """
     Choose the buy-eligible candidate mask.
@@ -889,7 +892,8 @@ def select_candidates(
         quality_gate = _qual_c >= min_qual
     qual_excluded = int((score_mask & ~quality_gate).sum())
 
-    mom_scores = _momentum_score_at_day(precomp, params, day)
+    if mom_scores is None:
+        mom_scores = _momentum_score_at_day(precomp, params, day)
     if min_mom <= 0.0:
         mom_gate = np.ones(n, dtype=bool)
     else:
@@ -1090,6 +1094,9 @@ def _build_archetype_thresholds(
     arch_cfg_override: dict | None = None,
     params: np.ndarray | None = None,
     default_trim_gain: float | None = None,
+    *,
+    lazy: bool = False,
+    initial_momentum: np.ndarray | None = None,
 ) -> dict:
     """
     Classify each stock archetype from precomp quality/income/momentum scores.
@@ -1132,23 +1139,24 @@ def _build_archetype_thresholds(
         arch_cfg = arch_cfg_override
     else:
         arch_cfg = ARCHETYPE_PARAMS if ARCHETYPE_PARAMS.get("enabled", False) else None
+    arrays = {
+        "tp": tp_arr,
+        "stop": stop_arr,
+        "harvest": harvest_arr,
+        "trim": trim_arr,
+        "min_hold": min_hold_arr,
+        "enabled": enabled_arr,
+        "score_mult": score_mult_arr,
+        "pos_mult": pos_mult_arr,
+        "max_sleeve": max_sleeve_arr,
+        "min_score": min_score_arr,
+        "confirm": confirm_arr,
+        "deepdd": deepdd_arr,
+        "labels": labels,
+        "buckets": buckets,
+    }
     if arch_cfg is None:
-        return {
-            "tp": tp_arr,
-            "stop": stop_arr,
-            "harvest": harvest_arr,
-            "trim": trim_arr,
-            "min_hold": min_hold_arr,
-            "enabled": enabled_arr,
-            "score_mult": score_mult_arr,
-            "pos_mult": pos_mult_arr,
-            "max_sleeve": max_sleeve_arr,
-            "min_score": min_score_arr,
-            "confirm": confirm_arr,
-            "deepdd": deepdd_arr,
-            "labels": labels,
-            "buckets": buckets,
-        }
+        return arrays
 
     yt_mask = (
         precomp.yield_trap_mask if precomp.yield_trap_mask is not None else np.zeros(n, dtype=bool)
@@ -1184,10 +1192,15 @@ def _build_archetype_thresholds(
         # day-0 PIT quality/income above. precomp.momentum_scores comes from the
         # CURRENT snapshot, so using it classified a historical window's archetypes
         # (and their caps/exits/min_score policies) with future momentum.
-        _mom_scores = _momentum_score_at_day(precomp, params, 0)
+        _mom_scores = (
+            initial_momentum
+            if initial_momentum is not None
+            else _momentum_score_at_day(precomp, params, 0)
+        )
     else:
         _mom_scores = precomp.momentum_scores if precomp.momentum_scores is not None else None
-    for i in range(n):
+
+    def classify(i):
         try:
             _sec = _sec_labels[i] if i < len(_sec_labels) else None
             _ind = _ind_labels[i] if i < len(_ind_labels) else None
@@ -1234,22 +1247,23 @@ def _build_archetype_thresholds(
         except Exception:
             pass
 
-    return {
-        "tp": tp_arr,
-        "stop": stop_arr,
-        "harvest": harvest_arr,
-        "trim": trim_arr,
-        "min_hold": min_hold_arr,
-        "enabled": enabled_arr,
-        "score_mult": score_mult_arr,
-        "pos_mult": pos_mult_arr,
-        "max_sleeve": max_sleeve_arr,
-        "min_score": min_score_arr,
-        "confirm": confirm_arr,
-        "deepdd": deepdd_arr,
-        "labels": labels,
-        "buckets": buckets,
-    }
+    if lazy:
+        # Every position starts flat and enters through _do_buy. Classify BEFORE
+        # applying any policy to eligible names, always using the original window's
+        # day-zero signals (not the later date the name first qualified).
+        ready = np.zeros(n, dtype=bool)
+
+        def ensure(eligible):
+            indices = np.flatnonzero(eligible & ~ready)
+            for i in indices:
+                classify(i)
+            ready[indices] = True
+
+        arrays["ensure"] = ensure
+    else:
+        for i in range(n):
+            classify(i)
+    return arrays
 
 
 def resolve_archetype_aware(flag: bool | None) -> bool:
@@ -1509,6 +1523,7 @@ def run_simulation(
             _arch_cfg_override = archetype_cfg_from_params(params)
         except Exception:
             _arch_cfg_override = None
+    current_mom = _momentum_score_at_day(precomp, params, 0)
     if archetype_aware:
         _arch = _build_archetype_thresholds(
             precomp,
@@ -1518,6 +1533,8 @@ def run_simulation(
             arch_cfg_override=_arch_cfg_override,
             params=params,
             default_trim_gain=_trim_min_gain,
+            lazy=True,
+            initial_momentum=current_mom,
         )
         _arch_take_profit_arr = _arch["tp"]
         _arch_trailing_stop_arr = _arch["stop"]
@@ -1617,12 +1634,13 @@ def run_simulation(
             cluster_tracking = False
 
     _cs_params = cs_params if cs_params is not None else CANDIDATE_SELECTION_PARAMS
-    current_scores = score_stocks_at_day(precomp, params, 0)
-    # Per-day momentum, cached on the same cadence as current_scores (recomputed on
-    # contribution days). Feeds the faithful DAE soft-exit tree. Quality is static
-    # (precomp.quality_scores), mirroring how the live composite consumes quality.
-    current_mom = _momentum_score_at_day(precomp, params, 0)
-    candidate_mask, _init_diag = select_candidates(0, current_scores, precomp, params, _cs_params)
+    # One raw momentum panel feeds composite, candidate gates and soft exits.
+    # Any residual blend stays local to the composite.
+    current_scores = score_stocks_at_day(precomp, params, 0, momentum_score=current_mom)
+    candidate_mask, _init_diag = select_candidates(
+        0, current_scores, precomp, params, _cs_params, mom_scores=current_mom
+    )
+    _rank01 = None
 
     stock_shares = np.zeros(n_stocks)
     stock_avg_cost = np.zeros(n_stocks)
@@ -1773,8 +1791,8 @@ def run_simulation(
         prices_d = precomp.prices[day]
         valid = np.isfinite(prices_d) & (prices_d > 0)
         total = 0.0
-        for k in range(len(_arch_labels)):
-            if _arch_labels[k] == label and stock_shares[k] > 0:
+        for k in np.flatnonzero(stock_shares > 0):
+            if _arch_labels[k] == label:
                 total += float(stock_shares[k]) * _mark_price_i(k, prices_d, valid)
         return total
 
@@ -1796,6 +1814,8 @@ def run_simulation(
 
         # Apply per-archetype enabled-flag and min_score_to_buy filter
         if _arch_enabled_arr is not None and _arch_labels:
+            if "ensure" in _arch:
+                _arch["ensure"](eligible)
             eligible = eligible & _arch_enabled_arr
             ms = _arch_min_score_arr
             if ms is not None:
@@ -2333,7 +2353,8 @@ def run_simulation(
             _exit_held & (current_scores < sell_weak_below) & (days_held >= _eff_value_min_days)
         )
         if _weak_cand.any():
-            _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
+            if _rank01 is None:
+                _rank01 = (_pct_rank_vec(current_scores) + 1.0) / 2.0
             _tis = _thesis_intact_vec(_qual_d, current_mom, pct_from_avg, _rank01)
             weak_val_mask = _dae_soft_exit_full_exit(
                 _weak_cand,
@@ -2740,9 +2761,12 @@ def run_simulation(
             except Exception as exc:
                 logger.debug("Cluster snapshot failed at day %d: %s", d, exc)
         if is_contrib_day:
-            current_scores = score_stocks_at_day(precomp, params, d)
             current_mom = _momentum_score_at_day(precomp, params, d)
-            candidate_mask, _ = select_candidates(d, current_scores, precomp, params, _cs_params)
+            current_scores = score_stocks_at_day(precomp, params, d, momentum_score=current_mom)
+            candidate_mask, _ = select_candidates(
+                d, current_scores, precomp, params, _cs_params, mom_scores=current_mom
+            )
+            _rank01 = None
             cash += contrib_today
             total_contributions += contrib_today
 
@@ -2911,7 +2935,7 @@ def run_simulation(
 
         # Per-archetype daily sleeve value (used for max DD + final sleeve weight)
         if archetype_aware and _arch_labels:
-            for k in range(len(_arch_labels)):
+            for k in np.flatnonzero(stock_shares > 0):
                 _ak = _arch_labels[k]
                 if not _ak or stock_shares[k] <= 0:
                     continue
@@ -2977,7 +3001,7 @@ def run_simulation(
         last_prices = precomp.prices[-1] if n_days > 0 else None
         if last_prices is not None:
             valid_last = np.isfinite(last_prices) & (last_prices > 0)
-            for i in range(len(_arch_labels)):
+            for i in np.flatnonzero(stock_shares > 0):
                 _al = _arch_labels[i]
                 if not _al or stock_shares[i] <= 0:
                     continue

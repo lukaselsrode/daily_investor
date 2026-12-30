@@ -13,14 +13,38 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
+from backtesting.random_walk import _WindowScan, _WindowSlices
+from backtesting.search_workspace import reuse_ranks
 from backtesting.types import BacktestScope
 
 logger = logging.getLogger(__name__)
+
+_shared_slices: ContextVar[_WindowSlices | None] = ContextVar("window_slices", default=None)
+
+
+@contextmanager
+def _reuse_window_slices():
+    """Scope views to one staged run, including its nested DE objective calls."""
+    if _shared_slices.get() is not None:
+        yield
+        return
+    token = _shared_slices.set(_WindowSlices())
+    try:
+        with reuse_ranks():
+            yield
+    finally:
+        _shared_slices.reset(token)
+
+
+def _new_window_scan():
+    return _WindowScan(_shared_slices.get() or _WindowSlices())
 
 
 @dataclass
@@ -192,6 +216,12 @@ def run_robust_scan(
     total = len(run_matrix)
     cells: list[ScanCell] = []
     failed = 0
+    # A callback can change config or the vector between cells. Otherwise all
+    # inputs except the sampled span are fixed for this call (never across DE
+    # proposals, control arms, replication scans or the final re-check).
+    scan = None
+    if progress_callback is None:
+        scan = _new_window_scan()
 
     for i, cell_cfg in enumerate(run_matrix):
         if progress_callback is not None:
@@ -219,6 +249,7 @@ def run_robust_scan(
                 scope=scope,
                 regime_scope=regime_scope,
                 oc_enabled_override=oc_enabled_override,
+                _scan=scan,
             )
             cells.append(ScanCell(horizon_days=horizon, seed=seed, summary=summary))
         except Exception as exc:
@@ -232,6 +263,8 @@ def run_robust_scan(
                     f"robust scan cell (horizon={horizon}, seed={seed}) failed: {exc}"
                 ) from exc
             failed += 1
+            if scan is not None:
+                scan.results.clear()  # Never reuse partial work from a failed cell.
             logger.warning("Cell (horizon=%d, seed=%d) failed: %s", horizon, seed, exc)
 
     if progress_callback is not None:

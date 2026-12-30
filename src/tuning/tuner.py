@@ -14,6 +14,7 @@ from typing import Literal
 import numpy as np
 
 from backtesting.data_loader import load_and_precompute
+from backtesting.search_workspace import reuse_ranks
 from backtesting.simulator import run_backtest_report, run_simulation
 from backtesting.types import BacktestReport, BacktestScope, SimResult
 from backtesting.validator import WalkForwardValidator
@@ -681,32 +682,56 @@ def run_candidate_tournament(
     backtest_cfg: dict,
     incumbent_report: BacktestReport,
     oc_enabled_override: bool | None = None,
+    *,
+    incumbent_params: np.ndarray | None = None,
 ) -> list[dict]:
     """Evaluate every candidate (id → {params, source}) on the same split and
     gate each with validate_tuned_params (absolute + incumbent-relative +
     turnover). Returns rows of {candidate_id, source, params, report, metrics,
-    gates_passed, reasons, score}; score is -inf without validation metrics."""
+    gates_passed, reasons, score}; score is -inf without validation metrics.
+    Supply incumbent_params only for an incumbent run on this same split and settings.
+    """
+
+    def vector_key(params: np.ndarray) -> tuple:
+        # No rounding: even adjacent floats can fall on opposite sides of a gate.
+        vec = np.asarray(params)
+        return vec.dtype, vec.shape, vec.tobytes()
+
+    incumbent_key = vector_key(incumbent_params) if incumbent_params is not None else None
+    # Only this call shares a panel, split, scope, OC override and incumbent.
+    evaluations = {}
     rows: list[dict] = []
     for cid, entry in candidate_pool.items():
         params = entry["params"]
-        report = run_backtest_report(
-            precomp, params, train_sl, val_slice, scope=scope,
-            oc_enabled_override=oc_enabled_override,
-        )
-        passed, reasons = validate_tuned_params(report, backtest_cfg, incumbent_report)
-        metrics = _candidate_metrics(report, incumbent_report)
+        key = vector_key(params)
+        if key not in evaluations:
+            if key == incumbent_key:
+                report = incumbent_report
+            else:
+                report = run_backtest_report(
+                    precomp,
+                    params,
+                    train_sl,
+                    val_slice,
+                    scope=scope,
+                    oc_enabled_override=oc_enabled_override,
+                )
+            passed, reasons = validate_tuned_params(report, backtest_cfg, incumbent_report)
+            metrics = _candidate_metrics(report, incumbent_report)
+            score = candidate_selection_score(metrics) if metrics is not None else float("-inf")
+            evaluations[key] = report, passed, reasons, metrics, score
+
+        report, passed, reasons, metrics, score = evaluations[key]
         rows.append(
             {
                 "candidate_id": cid,
                 "source": entry.get("source", "de"),
                 "params": params,
                 "report": report,
-                "metrics": metrics,
+                "metrics": metrics.copy() if metrics is not None else None,
                 "gates_passed": passed,
-                "reasons": reasons,
-                "score": candidate_selection_score(metrics)
-                if metrics is not None
-                else float("-inf"),
+                "reasons": list(reasons),
+                "score": score,
             }
         )
     return rows
@@ -936,14 +961,17 @@ def run_auto_tune(
 
     precomp, n_days = _load_tune_precomp(n_days, mode, preset, regime_scope)
 
-    from backtesting.simulator import split_price_window
+    from backtesting import simulator
 
-    train_sl, val_sl = split_price_window(n_days, train_pct)
+    train_sl, val_sl = simulator.split_price_window(n_days, train_pct)
 
     # The canonical slicer — a hand-rolled field list here silently left newer per-day
     # panels (PIT factors, dollar volume, VIX, dates) in full-load coordinates.
-    from backtesting.regime_scope import slice_precomp
+    from backtesting.regime_scope import regime_labels, slice_precomp
 
+    # Match run_backtest_report's full-panel labeling once, before either path slices.
+    if precomp.regime_labels_daily is None:
+        precomp = precomp._replace(regime_labels_daily=regime_labels(precomp))
     tune_precomp = slice_precomp(precomp, train_sl)
     train_days = tune_precomp.prices.shape[0]
 
@@ -955,15 +983,32 @@ def run_auto_tune(
     print(f"scipy differential_evolution: popsize={popsize}, maxiter={maxiter}")
     _preset_label = f", preset={preset}" if preset else ""
 
-    print(f"\n[1/2] Optimizing for Sharpe (scope={scope}{_preset_label}) …\n")
-    sharpe_params, sharpe_result = _run_single(
-        tune_precomp, "sharpe", starting_capital, maxiter, popsize, scope=scope, preset=preset
-    )
+    training_cache = {}
+    with reuse_ranks():
+        print(f"\n[1/2] Optimizing for Sharpe (scope={scope}{_preset_label}) …\n")
+        sharpe_params, sharpe_result = _run_single(
+            tune_precomp,
+            "sharpe",
+            starting_capital,
+            maxiter,
+            popsize,
+            scope=scope,
+            preset=preset,
+            training_cache=training_cache,
+        )
 
-    print(f"\n[2/2] Optimizing for Calmar (scope={scope}{_preset_label}) …\n")
-    calmar_params, calmar_result = _run_single(
-        tune_precomp, "calmar", starting_capital, maxiter, popsize, scope=scope, preset=preset
-    )
+        print(f"\n[2/2] Optimizing for Calmar (scope={scope}{_preset_label}) …\n")
+        calmar_params, calmar_result = _run_single(
+            tune_precomp,
+            "calmar",
+            starting_capital,
+            maxiter,
+            popsize,
+            scope=scope,
+            preset=preset,
+            training_cache=training_cache,
+        )
+    del training_cache
 
     val_slice = val_sl if use_val else None
 
@@ -984,8 +1029,13 @@ def run_auto_tune(
             "gate). Shipping the result requires exit_decision.opportunity_cost."
             "enabled: true, confirmed by a challenger-config A/B."
         )
+    report_bp = simulator.BACKTEST_PARAMS.copy()
     incumbent_report = run_backtest_report(
-        precomp, incumbent_params, train_sl, val_slice, scope=scope,
+        precomp,
+        incumbent_params,
+        train_sl,
+        val_slice,
+        scope=scope,
         oc_enabled_override=_oc_ov,
     )
 
@@ -1021,22 +1071,35 @@ def run_auto_tune(
         bp,
         incumbent_report,
         oc_enabled_override=_oc_ov,
+        incumbent_params=incumbent_params,
     )
     selected, _ = _select_tournament_winner(rows)
 
     selected_params = selected["params"]
     _save_selected_lead(selected_params, n_days)
     train_report = selected["report"]
-    selected_result = run_simulation(
-        tune_precomp,
-        selected_params,
-        starting_capital,
-        slippage_bps=bp["slippage_bps"],
-        commission_per_trade=bp["commission_per_trade"],
-        weekly_contribution=bp["weekly_contribution"],
-        rebalance_frequency_days=bp["rebalance_frequency_days"],
-        oc_enabled_override=_oc_ov,
-    )
+    # This tournament used the same precomp, train_sl, scope and OC override.
+    # Reports use simulator config capital, not necessarily the caller's capital.
+    selected_result = getattr(train_report, "train_result", None)
+    if not (
+        selected_result is not None
+        and getattr(selected_result, "scope", None) == scope
+        and getattr(train_report, "n_days", None) == train_days
+        and getattr(train_report, "mode", None) == precomp.mode
+        and report_bp == bp == simulator.BACKTEST_PARAMS
+        and starting_capital == report_bp["starting_capital"]
+    ):
+        selected_result = run_simulation(
+            tune_precomp,
+            selected_params,
+            starting_capital,
+            slippage_bps=bp["slippage_bps"],
+            commission_per_trade=bp["commission_per_trade"],
+            weekly_contribution=bp["weekly_contribution"],
+            rebalance_frequency_days=bp["rebalance_frequency_days"],
+            scope=scope,
+            oc_enabled_override=_oc_ov,
+        )
 
     _sel_vr = train_report.validation_result
     _inc_vr = incumbent_report.validation_result

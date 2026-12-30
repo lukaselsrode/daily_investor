@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -35,6 +37,7 @@ import pandas as pd
 
 from util import BACKTEST_PARAMS
 
+from .cluster_tracker import cluster_window
 from .regime_scope import eligible_window_starts, regime_labels, slice_precomp
 from .simulator import run_simulation
 from .types import BacktestScope, PrecomputedData
@@ -214,6 +217,79 @@ def compute_robust_score(
 _slice_precomp = slice_precomp
 
 
+class _WindowSlices:
+    """Bounded views of ONE immutable substrate, never simulation outputs.
+
+    Stable slice identity lets cluster_tracker reuse its walk-forward fits. It
+    still owns the label cache and keys it by actual rebalance days and k.
+    """
+
+    def __init__(self):
+        self.source: PrecomputedData | None = None
+        self.prepared: PrecomputedData | None = None
+        self.views: dict[tuple[int, int], PrecomputedData] = {}
+        self.starts: dict[tuple[int, str], np.ndarray] = {}
+        self.cluster_rows: dict[tuple[int, int], np.ndarray] = {}
+
+    def eligible(self, source: PrecomputedData, days: int, scope: str) -> np.ndarray:
+        if source is not self.source:
+            self.starts.clear()
+            self.views.clear()
+            self.prepared = None
+            self.source = source
+        # Only scoped draws need the expensive frozen classifier. Keep the
+        # normal all-days path (including its short-history warnings) intact.
+        if scope == "all":
+            return eligible_window_starts(source, days, scope)[0]
+        key = days, scope
+        if key not in self.starts:
+            starts = eligible_window_starts(source, days, scope)[0]
+            if len(self.starts) >= 16:
+                self.starts.pop(next(iter(self.starts)))
+            self.starts[key] = starts
+        return self.starts[key]
+
+    def prepare(self, source: PrecomputedData) -> PrecomputedData:
+        # Re-evaluate missing labels once per scan: the active classifier
+        # can change independently of the frozen eligibility classifier.
+        prepared = source
+        if source.regime_labels_daily is None:
+            labels = regime_labels(source)
+            if (
+                source is self.source
+                and self.prepared is not None
+                and np.array_equal(self.prepared.regime_labels_daily, labels)
+            ):
+                return self.prepared
+            prepared = source._replace(regime_labels_daily=labels)
+        if prepared is not self.prepared:
+            self.views.clear()
+            self.cluster_rows.clear()
+            self.prepared = prepared
+        return prepared
+
+    def window(self, source: PrecomputedData, start: int, end: int) -> PrecomputedData:
+        if source is not self.prepared:
+            return _slice_precomp(source, slice(start, end))
+        key = start, end
+        if key not in self.views:
+            view = _slice_precomp(source, slice(start, end))
+            # Cover both standard matrices without retaining arbitrary custom grids.
+            if len(self.views) >= 512:
+                self.views.pop(next(iter(self.views)))
+            self.views[key] = view
+        return self.views[key]
+
+
+class _WindowScan:
+    """One fixed vector/config/schedule. Only the slices can outlive this scan."""
+
+    def __init__(self, slices: _WindowSlices):
+        self.slices = slices
+        self.prepared: PrecomputedData | None = None
+        self.results: dict[tuple[int, int], WindowResult] = {}
+
+
 # ---------------------------------------------------------------------------
 # Core engine
 # ---------------------------------------------------------------------------
@@ -235,6 +311,8 @@ def random_window_backtest(
     regime_scope: str = "all",
     on_window_error: str = "raise",
     oc_enabled_override: bool | None = None,
+    *,
+    _scan: _WindowScan | None = None,
 ) -> RandomWindowSummary:
     """
     Sample n_windows random sub-windows of window_days each from precomp and
@@ -295,12 +373,22 @@ def random_window_backtest(
         )
 
     rng = np.random.default_rng(seed)
-    eligible_starts, _regime_meta = eligible_window_starts(precomp, window_days, regime_scope)
+    # Do not let an invalid slice index (e.g. 10.0) alias a valid integer key.
+    if not isinstance(window_days, (int, np.integer)):
+        _scan = None
+    if _scan is None:
+        eligible_starts, _regime_meta = eligible_window_starts(precomp, window_days, regime_scope)
+    else:
+        eligible_starts = _scan.slices.eligible(precomp, window_days, regime_scope)
     # ALWAYS attach point-in-time regime labels computed on the FULL load before slicing.
     # Short sliced windows have no 200DMA history of their own, so without precomputed
     # labels every day of every window would default to "bullish" — structurally
     # disabling regime tilts/defensive logic in exactly this harness.
-    if precomp.regime_labels_daily is None:
+    if _scan is not None:
+        if _scan.prepared is None:
+            _scan.prepared = _scan.slices.prepare(precomp)
+        precomp = _scan.prepared
+    elif precomp.regime_labels_daily is None:
         precomp = precomp._replace(regime_labels_daily=regime_labels(precomp))
     n_possible = len(eligible_starts)
 
@@ -339,20 +427,37 @@ def random_window_backtest(
         s = slice(start, end)
 
         try:
-            win_precomp = _slice_precomp(precomp, s)
+            if _scan is None:
+                win_precomp = _slice_precomp(precomp, s)
+            else:
+                cached = _scan.results.get((start, end))
+                if cached is not None:
+                    # Each draw still owns its position in this cell and its
+                    # mutable curves, even if another seed drew the same span.
+                    draw = deepcopy(cached)
+                    draw.window_id = wid
+                    results.append(draw)
+                    continue
+                win_precomp = _scan.slices.window(precomp, start, end)
             # archetype_aware is left at its config-following default on purpose: the
             # robust scan must simulate the same per-archetype exit ladder live runs.
-            sim = run_simulation(
-                win_precomp,
-                params,
-                starting_capital=starting_capital,
-                slippage_bps=slippage_bps,
-                commission_per_trade=commission_per_trade,
-                weekly_contribution=weekly_contribution,
-                rebalance_frequency_days=rebalance_frequency_days,
-                scope=scope,
-                oc_enabled_override=oc_enabled_override,
+            context = (
+                cluster_window(win_precomp, start, _scan.slices.cluster_rows)
+                if _scan is not None and precomp is _scan.slices.prepared
+                else nullcontext()
             )
+            with context:
+                sim = run_simulation(
+                    win_precomp,
+                    params,
+                    starting_capital=starting_capital,
+                    slippage_bps=slippage_bps,
+                    commission_per_trade=commission_per_trade,
+                    weekly_contribution=weekly_contribution,
+                    rebalance_frequency_days=rebalance_frequency_days,
+                    scope=scope,
+                    oc_enabled_override=oc_enabled_override,
+                )
 
             bench_arr = precomp.benchmark_prices[s]
             if len(bench_arr) >= 2 and np.isfinite(bench_arr).all() and bench_arr[0] > 0:
@@ -414,6 +519,9 @@ def random_window_backtest(
                     active_turnover=getattr(sim, "active_turnover_estimate", None),
                 )
             )
+            if _scan is not None:
+                # Index only completed, validated results already held by summaries.
+                _scan.results[start, end] = results[-1]
         except Exception as exc:
             if on_window_error == "raise":
                 # Silently dropping failed windows scored configs on SURVIVOR windows:

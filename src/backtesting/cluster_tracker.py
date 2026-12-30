@@ -14,6 +14,8 @@ Usage in run_simulation():
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -79,6 +81,17 @@ class ClusterTrackingResult:
 _LABEL_CACHE: dict[tuple, np.ndarray] = {}
 _LABEL_CACHE_REFS: dict[tuple, object] = {}  # keep precomp alive so id() can't be reused
 _LABEL_CACHE_MAXSIZE = 32
+_window_labels = ContextVar("window_labels", default=None)
+
+
+@contextmanager
+def cluster_window(view, start, rows):
+    """Share date-local fits only within slices of one immutable full panel."""
+    token = _window_labels.set((view, start, rows))
+    try:
+        yield
+    finally:
+        _window_labels.reset(token)
 
 
 def _precomp_fingerprint(precomp, rebalance_days: list[int], n_clusters: int) -> tuple:
@@ -95,8 +108,8 @@ def _precomp_fingerprint(precomp, rebalance_days: list[int], n_clusters: int) ->
         id(precomp),
         prices.shape,
         int(prices.dtype.itemsize),
-        float(prices[0, 0]) if prices.size else 0.0,
-        float(prices[-1, -1]) if prices.size else 0.0,
+        prices[0, 0].tobytes() if prices.size else 0.0,
+        prices[-1, -1].tobytes() if prices.size else 0.0,
         tuple(rebalance_days),
         int(n_clusters),
     )
@@ -113,6 +126,26 @@ def precompute_cluster_labels(
     compute, but caches by a content fingerprint so repeated calls during tuning
     (same precomp + cadence, different strategy params) reuse the fitted labels.
     """
+    local = _window_labels.get()
+    if local is not None and local[0] is precomp and len(rebalance_days):
+        # Each fit reads just this session's features and the static cross-section.
+        # Different cadences/windows may thus safely share the same absolute date.
+        _, start, rows = local
+        keys = [(start + day, n_clusters) for day in rebalance_days]
+        missing = [day for day, key in zip(rebalance_days, keys) if key not in rows]
+        new = {}
+        if missing:
+            fitted = _compute_cluster_labels(precomp, missing, n_clusters)
+            # Copy admitted rows so a partial hit never retains the whole matrix.
+            limit = min(16384, (128 * 1024**2) // max(1, fitted[0].nbytes))
+            for day, row in zip(missing, fitted, strict=True):
+                key = (start + day, n_clusters)
+                if len(rows) < limit:
+                    rows[key] = row.copy()
+                else:
+                    new[key] = row
+        return np.stack([rows[key] if key in rows else new[key] for key in keys])
+
     key = _precomp_fingerprint(precomp, rebalance_days, n_clusters)
     cached = _LABEL_CACHE.get(key)
     if cached is not None:

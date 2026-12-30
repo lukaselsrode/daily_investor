@@ -29,6 +29,7 @@ from itertools import combinations
 import numpy as np
 
 from . import telemetry
+from .robust_scan import _reuse_window_slices
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ def _verdict(interaction: float, displacement: float) -> str:
     return "⚪ ~independent"
 
 
+@_reuse_window_slices()
 def _tune_subset(
     precomp,
     preset,
@@ -302,6 +304,7 @@ def _displacement(
     return float(np.mean(moves)) if moves else 0.0
 
 
+@_reuse_window_slices()
 def screen_interactions(
     precomp,
     run_matrix: list[dict],

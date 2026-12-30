@@ -33,6 +33,12 @@ class Search:
     started: float = field(default_factory=time.monotonic)
     scores: list[float] = field(default_factory=list)
     done: bool = False
+    elapsed: float = 0.0
+
+    @property
+    def rate(self):
+        seconds = self.elapsed if self.done else time.monotonic() - self.started
+        return len(self.scores) / seconds if seconds > 0 else 0.0
 
 
 @contextmanager
@@ -55,6 +61,7 @@ def track_search(fn, name, incumbent, bounds, maxiter, popsize):
     try:
         yield observe
     finally:
+        search.elapsed = time.monotonic() - search.started
         search.done = True
 
 
@@ -103,6 +110,7 @@ class Study:
             best=s.scores[n - 1] if n else None,
             values=[v for v in s.scores[max(0, n - 120) : n] if np.isfinite(v)],
             count=n,
+            rate=s.rate,
             budget=s.budget,
             eta=eta,
         )

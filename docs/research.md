@@ -132,6 +132,27 @@ write. `LLM=1` also requests application, not just a review. Check configuration
 and the generated command with `make -n auto-tune` before running a job. Never use
 `--force-apply` to turn a failed validation into a passing one.
 
+### Tuning speed and the optimizer display
+
+The live optimizer shows **eval/s** (completed objective calls per second),
+including any reused proposals. The DE estimate covers the current search,
+not data preparation, final polishing, later stages or validation. In results,
+press `1` for the measured search time and average rate, `Tab` for another
+search. Compare the same preset, data, scope, seeds and window matrix: one
+robust evaluation can represent many backtests.
+
+- Large CLI loads use up to six workers for point-in-time histories and
+  cross-sectional scoring, with a serial path for small loads or unsupported
+  hosts. Complete peer groups stay together on each date.
+- The search keeps the seeded differential-evolution update order. Simulations
+  reuse exact ranks and fit each overlapping session's market clusters once per
+  cluster count while cached. The portfolio still starts fresh in every distinct
+  window; duplicate draws retain their original weight.
+- Auto-tune shares training metrics for identical proposals across Sharpe and
+  Calmar, not across holdouts. Tournament ties retain their candidate IDs.
+  Streamlit's robust optimizer searches only active slots, leaving frozen values
+  at the incumbent. No cache is written to disk by these optimizations.
+
 ### Validation and long runs
 
 Review the checks that actually ran: held-out floors, performance and turnover

@@ -5,7 +5,7 @@ Three modes:
   Manual        — set value/quality/income/momentum weights with sliders, run preview.
   Random Search — sample N weight combos, rank by robust_score (random windows) or
                   Sharpe (full history).
-  scipy         — differential evolution over all 15 params, full history or random
+  scipy         — differential evolution over active params, full history or random
                   windows objective.
 """
 
@@ -1041,24 +1041,20 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
 def _render_scipy_mode(
     scope: str = "overall_strategy", preset: str | None = None, regime_scope: str = "all"
 ):
-    from tuning.profiles import (
-        expand_run_matrix,
-    )
-
-    st.subheader("scipy Optimizer")
-    from tuning.constants import PARAM_NAMES as _PN
-    from tuning.constants import _get_active_indices as _gai
+    from tuning.constants import PARAM_NAMES, _get_active_indices
+    from tuning.profiles import expand_run_matrix, projected_tune_cost
     from util import BACKTEST_PARAMS as _BP
 
-    _n_active = len(_gai(scope=scope, preset=preset))
+    st.subheader("scipy Optimizer")
+    active_idxs = _get_active_indices(scope=scope, preset=preset)
     _univ = (
         "full liquid universe"
         if not _BP.get("max_symbols")
         else f"capped at {_BP['max_symbols']} (smoke-test)"
     )
     st.caption(
-        f"Differential evolution over the **{_n_active}** active parameter(s) "
-        f"({'preset: ' + preset if preset else 'scope default'}, {len(_PN)} total slots). "
+        f"Differential evolution over the **{len(active_idxs)}** active parameter(s) "
+        f"({'preset: ' + preset if preset else 'scope default'}, {len(PARAM_NAMES)} total slots). "
         f"Runs on the **{_univ}**."
     )
 
@@ -1075,6 +1071,11 @@ def _render_scipy_mode(
 
     # ── Profile selectors (primary inputs) ────────────────────────────────
     if use_random_windows:
+        if not active_idxs:
+            st.warning(
+                "No active parameters for this scope and preset. Check tuning.frozen_parameters."
+            )
+            return
         robustness, horizon = profile_selectors(*st.columns(2), "sp")
 
     # ── Advanced expander (manual overrides) ──────────────────────────────
@@ -1155,16 +1156,13 @@ def _render_scipy_mode(
             custom_seeds=custom_s,
             windows_override=adv_n_windows,
         )
-        from tuning.constants import _effective_bounds as _eb
-
         n_cells = len(effective_run_matrix)
-        per_eval = sum(c["n_windows"] for c in effective_run_matrix)
-        n_active = len(_eb(scope=scope, preset=preset))
-        evals_est = maxiter * popsize * max(n_active, 1)
-        total_sims = evals_est * per_eval
+        cost = projected_tune_cost(
+            effective_run_matrix, maxiter=maxiter, popsize=popsize, n_params=len(active_idxs)
+        )
         st.caption(
             f"{n_cells} cells × {effective_run_matrix[0]['n_windows']} windows/cell "
-            f"× ~{evals_est} DE evaluations ≈ **{total_sims:,} simulations** "
+            f"× ~{cost['evals_per_stage'][0]} DE evaluations ≈ **{cost['sims_total']:,} simulations** "
             f"(each candidate scored across {n_cells} horizon-seed combinations)"
         )
         _max_horizon = max(c["horizon_days"] for c in effective_run_matrix)
@@ -1189,17 +1187,23 @@ def _render_scipy_mode(
                 try:
                     from scipy.optimize import differential_evolution
 
-                    from tuning.constants import _effective_bounds, oc_force_enable_for
-                    from tuning.constants import _get_active_indices as _gai_de
-                    from tuning.robust_scan import run_robust_scan
+                    from tuning.constants import (
+                        _current_params,
+                        _effective_bounds,
+                        _expand_params,
+                        oc_force_enable_for,
+                    )
+                    from tuning.robust_scan import _reuse_window_slices, run_robust_scan
 
+                    incumbent = _current_params()
                     bounds = _effective_bounds(scope=scope, preset=preset)
+                    active_bounds = [bounds[i] for i in active_idxs]
                     # OC slots searched with the exit off in config: force-enable
                     # for every evaluation so the dimensions are live.
-                    _oc_ov_de = oc_force_enable_for(_gai_de(scope=scope, preset=preset))
+                    _oc_ov_de = oc_force_enable_for(active_idxs)
                     call_count = [0]
 
-                    def _obj(params_arr):
+                    def _obj(reduced):
                         call_count[0] += 1
                         if call_count[0] % 10 == 0:
                             bar.progress(
@@ -1208,7 +1212,7 @@ def _render_scipy_mode(
                         try:
                             scan = run_robust_scan(
                                 precomp,
-                                params=np.array(params_arr),
+                                params=_expand_params(reduced, active_idxs, incumbent),
                                 run_matrix=effective_run_matrix,
                                 scope=scope,
                                 regime_scope=regime_scope,
@@ -1221,23 +1225,25 @@ def _render_scipy_mode(
                             # configs. Crashes must rank last.
                             return 1e6
 
-                    opt = differential_evolution(
-                        _obj,
-                        bounds,
-                        maxiter=maxiter,
-                        popsize=popsize,
-                        seed=42,
-                        workers=1,
-                        tol=0.005,
-                    )
+                    with _reuse_window_slices():
+                        opt = differential_evolution(
+                            _obj,
+                            active_bounds,
+                            maxiter=maxiter,
+                            popsize=popsize,
+                            seed=42,
+                            workers=1,
+                            tol=0.005,
+                        )
                     bar.empty()
 
                     # Final scan with best params to populate horizon / seed heatmaps
+                    best_params = _expand_params(opt.x, active_idxs, incumbent)
                     final_scan = None
                     try:
                         final_scan = run_robust_scan(
                             precomp,
-                            params=np.array(opt.x),
+                            params=best_params,
                             run_matrix=effective_run_matrix,
                             scope=scope,
                             regime_scope=regime_scope,
@@ -1249,11 +1255,8 @@ def _render_scipy_mode(
                     except Exception:
                         pass
 
-                    from tuning.constants import PARAM_NAMES, _get_active_indices
-
-                    active_idxs = _get_active_indices(scope=scope, preset=preset)
                     st.session_state["sp_result"] = {
-                        "params": opt.x,
+                        "params": best_params,
                         "score": -opt.fun,
                         "n_evals": call_count[0],
                         "mode": "random_windows",

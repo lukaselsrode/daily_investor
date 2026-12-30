@@ -8,10 +8,12 @@ _run_single():     runs differential_evolution for one objective
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Literal
 
 import numpy as np
 
+from backtesting.search_workspace import reuse_ranks
 from backtesting.simulator import run_simulation
 from backtesting.types import BacktestScope, PrecomputedData, SimResult
 from util import BACKTEST_PARAMS
@@ -97,6 +99,9 @@ def make_objective(
     rebalance_frequency_days: int = 5,
     scope: BacktestScope = "overall_strategy",
     incumbent_turnover: float | None = None,
+    *,
+    oc_enabled_override: bool | None = None,
+    training_cache: dict | None = None,
 ) -> Callable[[np.ndarray], float]:
     """Return the function scipy minimizes (−metric + diversification penalty)."""
     call_count = [0]
@@ -111,16 +116,55 @@ def make_objective(
             result = reference
         else:
             call_count[0] += 1
-            result = run_simulation(
-                precomp,
-                params,
-                starting_capital,
-                slippage_bps=slippage_bps,
-                commission_per_trade=commission_per_trade,
-                weekly_contribution=weekly_contribution,
-                rebalance_frequency_days=rebalance_frequency_days,
-                scope=scope,
-            )
+            # The Sharpe and Calmar searches start from the same seeded population.
+            # Share only scalar simulation outputs within that training split. Never
+            # memoize a penalized score, a rounded proposal or a validation run.
+            key = None
+            if training_cache is not None:
+                key = (
+                    id(precomp),
+                    starting_capital,
+                    slippage_bps,
+                    commission_per_trade,
+                    weekly_contribution,
+                    rebalance_frequency_days,
+                    scope,
+                    oc_enabled_override,
+                    params.dtype,
+                    params.shape,
+                    params.tobytes(),
+                )
+            if training_cache is not None and key in training_cache:
+                result = training_cache[key]
+            else:
+                result = run_simulation(
+                    precomp,
+                    params,
+                    starting_capital,
+                    slippage_bps=slippage_bps,
+                    commission_per_trade=commission_per_trade,
+                    weekly_contribution=weekly_contribution,
+                    rebalance_frequency_days=rebalance_frequency_days,
+                    scope=scope,
+                    oc_enabled_override=oc_enabled_override,
+                )
+                if training_cache is not None and len(training_cache) < 4096:
+                    training_cache[key] = SimpleNamespace(
+                        **{
+                            name: getattr(result, name, None)
+                            for name in (
+                                "total_return",
+                                "trades_made",
+                                "average_positions",
+                                "turnover_estimate",
+                                "sharpe",
+                                "calmar",
+                                "active_sharpe",
+                                "active_calmar",
+                                "active_information_ratio",
+                            )
+                        }
+                    )
 
         if result.total_return < -0.95:
             return 10.0
@@ -186,6 +230,7 @@ def make_objective(
     return _obj
 
 
+@reuse_ranks()
 def _run_single(
     precomp: PrecomputedData,
     objective: Literal["sharpe", "calmar", "info_ratio"],
@@ -194,6 +239,8 @@ def _run_single(
     popsize: int,
     scope: BacktestScope = "overall_strategy",
     preset: str | None = None,
+    *,
+    training_cache: dict | None = None,
 ) -> tuple[np.ndarray, SimResult]:
     from scipy.optimize import differential_evolution
 
@@ -248,6 +295,8 @@ def _run_single(
         rebalance_frequency_days=bp["rebalance_frequency_days"],
         scope=scope,
         incumbent_turnover=incumbent_turnover,
+        oc_enabled_override=_oc_ov,
+        training_cache=training_cache,
     )
 
     def _obj(reduced: np.ndarray) -> float:
