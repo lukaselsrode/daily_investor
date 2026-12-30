@@ -85,7 +85,7 @@ summary = run_random_windows(n_days=..., n_windows=..., window_days=..., mode=..
 | `regime.defensive.falling_knife_guard` / `falling_knife_top_frac` | LIVE only (currently off) |
 | `scoring.factors.value.benchmark_blend` (slot 103) | LIVE only — FROZEN in `tuning.frozen_parameters` 2026-12-29 |
 | `regime.defensive.mean_reversion_blend` (slot 47) | SIM only (no live consumer) |
-| `exit_decision.opportunity_cost.*` thresholds (slots 54-56) | Honored only when `exit_decision.opportunity_cost.enabled: true` — the sim does NOT force-enable |
+| `exit_decision.opportunity_cost.*` thresholds (slots 54-56) | Plain backtests honor them only when `exit_decision.opportunity_cost.enabled: true`. The TUNER entry points (staged tune, auto-tune, gates, validation) force-enable the exit for the whole run when these slots are actively tuned (`constants.oc_force_enable_for` → `oc_enabled_override`), both arms, every tier — so the preset is a live search and OC can be re-enabled on evidence. Shipping tuned thresholds still requires `enabled: true` in the config bundle, confirmed by a challenger-config A/B vs the OC-off incumbent |
 | `risk.min_liquidity_volume` (share floor) | LIVE pre-filter; the sim's universe filter reads `backtest.min_volume` — keep the two aligned |
 | yield-trap entry gate | Sim uses the ETL-stamped static flag (time-constant); PIT income scores move, the gate does not |
 

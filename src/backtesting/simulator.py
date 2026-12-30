@@ -1273,6 +1273,7 @@ def run_simulation(
     cluster_tracking: bool = False,
     scope: str = "overall_strategy",
     accounting_trace: list | None = None,
+    oc_enabled_override: bool | None = None,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1409,13 +1410,18 @@ def run_simulation(
     # Culls positions that make NO progress for _oc_stall_max_days, to recycle
     # active-sleeve capacity. The stall clock resets whenever a position makes
     # progress (fresh high within band OR momentum >= floor), so a running winner
-    # is never culled. Frozen OFF by default — `_oc_enabled` is strictly config-
-    # driven so it can never leak into unrelated preset tunes (every tune passes
-    # the full 104-slot vector). The active_opportunity_cost preset tunes the three
-    # thresholds below; it takes effect only when opportunity_cost.enabled is true
-    # in config (set it for the tuning run).
+    # is never culled. Frozen OFF by default — `_oc_enabled` follows config so it
+    # can never leak into unrelated preset tunes (every tune passes the full
+    # 104-slot vector). The active_opportunity_cost preset tunes the three
+    # thresholds below; the TUNER entry points pass oc_enabled_override=True when
+    # those slots are actively searched (constants.oc_force_enable_for), so the
+    # search runs live while plain backtests keep the config behavior.
     _oc_cfg = _trim_cfg.get("opportunity_cost", {}) or {}
-    _oc_enabled = bool(_oc_cfg.get("enabled", False))
+    _oc_enabled = (
+        bool(_oc_cfg.get("enabled", False))
+        if oc_enabled_override is None
+        else bool(oc_enabled_override)
+    )
     _oc_stall_max_days = int(_oc_cfg.get("stall_max_days", 120))
     _oc_reclaim_band = float(_oc_cfg.get("reclaim_band", 0.03))
     _oc_mom_floor = float(_oc_cfg.get("progress_momentum_floor", 0.10))
@@ -3258,6 +3264,7 @@ def run_backtest_report(
     val_slice: slice | None,
     cluster_tracking: bool = False,
     scope: str = "overall_strategy",
+    oc_enabled_override: bool | None = None,
 ) -> BacktestReport:
     """
     Run strategy on train window, optionally evaluate on validation window.
@@ -3294,6 +3301,7 @@ def run_backtest_report(
         archetype_aware=_arch_enabled,
         cluster_tracking=cluster_tracking,
         scope=scope,
+        oc_enabled_override=oc_enabled_override,
     )
     train_result = run_simulation(train_precomp, params, **_sim_kwargs)
 

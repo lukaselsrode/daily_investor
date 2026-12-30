@@ -127,6 +127,7 @@ def _tune_subset(
     checkpoint_cb=None,
     x0=None,
     max_seconds=None,
+    oc_enabled_override: bool | None = None,
 ):
     """
     Optimize a preset's active subset over the robust_scan objective, holding all
@@ -177,7 +178,12 @@ def _tune_subset(
         full = _expand_params(reduced, active, frozen)
         try:
             scan = run_robust_scan(
-                precomp, params=full, run_matrix=run_matrix, scope=scope, regime_scope=regime_scope
+                precomp,
+                params=full,
+                run_matrix=run_matrix,
+                scope=scope,
+                regime_scope=regime_scope,
+                oc_enabled_override=oc_enabled_override,
             )
             return -float(scan.overall_robust_score)
         except Exception:

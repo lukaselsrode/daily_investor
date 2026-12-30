@@ -234,6 +234,7 @@ def random_window_backtest(
     scope: BacktestScope = "overall_strategy",
     regime_scope: str = "all",
     on_window_error: str = "raise",
+    oc_enabled_override: bool | None = None,
 ) -> RandomWindowSummary:
     """
     Sample n_windows random sub-windows of window_days each from precomp and
@@ -350,6 +351,7 @@ def random_window_backtest(
                 weekly_contribution=weekly_contribution,
                 rebalance_frequency_days=rebalance_frequency_days,
                 scope=scope,
+                oc_enabled_override=oc_enabled_override,
             )
 
             bench_arr = precomp.benchmark_prices[s]

@@ -24,6 +24,7 @@ from .constants import (
     PARAM_NAMES,
     _current_params,
     _get_active_indices,
+    oc_force_enable_for,
 )
 from .gauntlet import print_gauntlet_table, stress_gauntlet
 from .objective import _run_single, gate_simulation
@@ -110,6 +111,7 @@ def paired_random_window_gate(
     mode: str | None = None,
     scope: BacktestScope = "overall_strategy",
     precomp=None,
+    oc_enabled_override: bool | None = None,
 ) -> tuple[bool, list[str], dict]:
     """
     Reproducibility gate: tuned vs incumbent params on the SAME random sub-windows
@@ -155,6 +157,7 @@ def paired_random_window_gate(
         commission_per_trade=backtest_cfg.get("commission_per_trade", 0.0),
         rebalance_frequency_days=backtest_cfg.get("rebalance_frequency_days", 5),
         scope=scope,
+        oc_enabled_override=oc_enabled_override,
     )
     tuned_sum = random_window_backtest(precomp, tuned_params, **common)
     incumbent_sum = random_window_backtest(precomp, incumbent_params, **common)
@@ -205,6 +208,7 @@ def multi_horizon_confirm(
     backtest_cfg: dict,
     mode: str | None = None,
     scope: BacktestScope = "overall_strategy",
+    oc_enabled_override: bool | None = None,
 ) -> tuple[bool, list[str], list[dict]]:
     """
     Final confirmation tier — runs ONLY after the split, incumbent-relative,
@@ -253,8 +257,8 @@ def multi_horizon_confirm(
         if w > n_full:
             continue
         pc = full if w == n_full else slice_precomp(full, slice(n_full - w, n_full))
-        sel = gate_simulation(pc, selected_params, backtest_cfg, scope)
-        inc = gate_simulation(pc, incumbent_params, backtest_cfg, scope)
+        sel = gate_simulation(pc, selected_params, backtest_cfg, scope, oc_enabled_override)
+        inc = gate_simulation(pc, incumbent_params, backtest_cfg, scope, oc_enabled_override)
         sel_exc = sel.total_return - sel.benchmark_twr
         inc_exc = inc.total_return - inc.benchmark_twr
         delta = sel_exc - inc_exc
@@ -445,6 +449,7 @@ def _post_selection_gates(
     backtest_cfg: dict,
     mode: str | None,
     scope: BacktestScope,
+    oc_enabled_override: bool | None = None,
 ) -> tuple[bool, list[str]]:
     """The gate chain AFTER tournament selection: the candidate's own split-gate
     outcome, then the paired random-window gate, then multi-horizon confirmation.
@@ -466,6 +471,7 @@ def _post_selection_gates(
                 backtest_cfg,
                 mode=mode,
                 scope=scope,
+                oc_enabled_override=oc_enabled_override,
             )
             if rw_stats and not rw_stats.get("skipped"):
                 print(
@@ -492,6 +498,7 @@ def _post_selection_gates(
                 backtest_cfg,
                 mode=mode,
                 scope=scope,
+                oc_enabled_override=oc_enabled_override,
             )
             _print_multi_horizon_table(mh_rows)
             validation_passed = mh_passed
@@ -673,6 +680,7 @@ def run_candidate_tournament(
     scope: BacktestScope,
     backtest_cfg: dict,
     incumbent_report: BacktestReport,
+    oc_enabled_override: bool | None = None,
 ) -> list[dict]:
     """Evaluate every candidate (id → {params, source}) on the same split and
     gate each with validate_tuned_params (absolute + incumbent-relative +
@@ -681,7 +689,10 @@ def run_candidate_tournament(
     rows: list[dict] = []
     for cid, entry in candidate_pool.items():
         params = entry["params"]
-        report = run_backtest_report(precomp, params, train_sl, val_slice, scope=scope)
+        report = run_backtest_report(
+            precomp, params, train_sl, val_slice, scope=scope,
+            oc_enabled_override=oc_enabled_override,
+        )
         passed, reasons = validate_tuned_params(report, backtest_cfg, incumbent_report)
         metrics = _candidate_metrics(report, incumbent_report)
         rows.append(
@@ -964,8 +975,20 @@ def run_auto_tune(
     # an active-sleeve preset tune gated at "overall_strategy" is ~77% benchmark
     # (index_pct frozen), so the gates would pass/fail on index noise.
     incumbent_params = _current_params()
+    # OC slots actively tuned with the exit disabled: force-enable it for EVERY
+    # simulation in this run — search, tournament, incumbent arm, all gates — so
+    # the dimensions are live and both arms score in the same environment.
+    _oc_ov = oc_force_enable_for(_get_active_indices(scope, preset=preset))
+    if _oc_ov:
+        print(
+            "NOTE: opportunity-cost slots are tuned while the exit is disabled in "
+            "config — force-enabling the OC exit for this run (both arms, every "
+            "gate). Shipping the result requires exit_decision.opportunity_cost."
+            "enabled: true, confirmed by a challenger-config A/B."
+        )
     incumbent_report = run_backtest_report(
-        precomp, incumbent_params, train_sl, val_slice, scope=scope
+        precomp, incumbent_params, train_sl, val_slice, scope=scope,
+        oc_enabled_override=_oc_ov,
     )
 
     # ── Candidate tournament (multi-source) ───────────────────────────────────
@@ -999,6 +1022,7 @@ def run_auto_tune(
         scope,
         bp,
         incumbent_report,
+        oc_enabled_override=_oc_ov,
     )
     selected, _ = _select_tournament_winner(rows)
 
@@ -1013,6 +1037,7 @@ def run_auto_tune(
         commission_per_trade=bp["commission_per_trade"],
         weekly_contribution=bp["weekly_contribution"],
         rebalance_frequency_days=bp["rebalance_frequency_days"],
+        oc_enabled_override=_oc_ov,
     )
 
     _sel_vr = train_report.validation_result
@@ -1033,6 +1058,7 @@ def run_auto_tune(
         bp,
         mode,
         scope,
+        oc_enabled_override=_oc_ov,
     )
 
     if reasons:

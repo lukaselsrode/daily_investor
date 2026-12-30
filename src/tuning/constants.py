@@ -312,11 +312,14 @@ def exit_floors_cfg_from_params(params) -> dict:
 # ── Append opportunity-cost ("max hold without progress") slots 54-56 ──────
 # Three tunable thresholds for the stall exit (the `enabled` flag stays a config
 # toggle, not a tuned slot). Frozen by default; the `active_opportunity_cost`
-# preset unfreezes them. The slots tune THRESHOLDS ONLY — the simulator does NOT
-# force-enable the exit when they are present (`_oc_enabled` is strictly
-# config-driven), so unless `exit_decision.opportunity_cost.enabled` is true for
-# the tuning run the optimizer is moving dead knobs (_get_active_indices warns
-# loudly when that happens).
+# preset unfreezes them. The slots tune THRESHOLDS ONLY — the simulator follows
+# `exit_decision.opportunity_cost.enabled` unless a caller passes
+# `oc_enabled_override`. The tuner entry points (staged tune, auto-tune preset
+# DE, tournament gates, validation) force-enable the exit for the WHOLE run when
+# these slots are actively tuned (`oc_force_enable_for`), so the search is live
+# and both arms score under the same environment; promoting the thresholds still
+# requires shipping `enabled: true` alongside them, confirmed by a challenger-
+# config A/B against the OC-off incumbent.
 _OC_SLOT_OFFSET = len(PARAM_NAMES)
 _OC_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
@@ -678,7 +681,17 @@ def _warn_dead_active_dimensions(active: list[int]) -> None:
         if enabled:
             continue
         dead = [offset + i for i in range(len(fields)) if offset + i in active_set]
-        if dead:
+        if dead and label == "opportunity-cost":
+            logger.warning(
+                "opportunity-cost slot(s) %s are active with the feature DISABLED in "
+                "config: the tuner entry points force-enable the OC exit for this run "
+                "(both arms, every tier) so the search is live. Shipping the tuned "
+                "thresholds still requires `exit_decision.opportunity_cost.enabled: "
+                "true` — confirm via a challenger-config A/B vs the OC-off incumbent. "
+                "Callers outside the tuners (plain backtests) keep it off.",
+                [PARAM_NAMES[i] for i in dead],
+            )
+        elif dead:
             logger.warning(
                 "tuning %d DEAD dimension(s): %s slot(s) %s are active but the %s "
                 "feature is DISABLED in config — the simulator never force-enables it, "
@@ -689,6 +702,22 @@ def _warn_dead_active_dimensions(active: list[int]) -> None:
                 [PARAM_NAMES[i] for i in dead],
                 label,
             )
+
+
+def oc_force_enable_for(active: list[int] | set[int]) -> bool | None:
+    """True when the active subset tunes OC slots while config ships the exit
+    DISABLED — tuner entry points then pass oc_enabled_override=True through the
+    whole run so slots 54-56 are live in every simulation (both arms, every tier:
+    search, replication, anti-ratchet, gates, validation). None otherwise: follow
+    config. Contribution timing deliberately has NO such override — it was
+    rejected outright (2026-06), not parked pending thresholds."""
+    enabled = bool(
+        ((EXIT_DECISION_PARAMS or {}).get("opportunity_cost", {}) or {}).get("enabled", False)
+    )
+    if enabled:
+        return None
+    oc_slots = {_OC_SLOT_OFFSET + i for i in range(len(_OC_FIELDS))}
+    return True if oc_slots & set(active) else None
 
 
 def _expand_params(reduced: np.ndarray, active: list[int], frozen_vals: np.ndarray) -> np.ndarray:

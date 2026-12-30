@@ -112,13 +112,25 @@ class StagedTuneResult:
 
 
 def _robust_score(
-    precomp, params, run_matrix, scope, regime_scope: str = "all", *, capture=None
+    precomp,
+    params,
+    run_matrix,
+    scope,
+    regime_scope: str = "all",
+    *,
+    capture=None,
+    oc_enabled_override: bool | None = None,
 ) -> float:
     from .robust_scan import run_robust_scan
 
     try:
         scan = run_robust_scan(
-            precomp, params=params, run_matrix=run_matrix, scope=scope, regime_scope=regime_scope
+            precomp,
+            params=params,
+            run_matrix=run_matrix,
+            scope=scope,
+            regime_scope=regime_scope,
+            oc_enabled_override=oc_enabled_override,
         )
         if capture is not None:
             with telemetry.diagnostic():
@@ -187,6 +199,22 @@ def run_staged_tune(
     ordered += [c for c in clusters if c not in _CLUSTER_ORDER]
 
     check_matrix = _shifted_run_matrix(run_matrix)
+    # OC slots in ANY selected cluster while the exit is disabled in config:
+    # force-enable it for EVERY simulation of this run — marginals (all clusters,
+    # so stage gains stay comparable), replication, joint pass, anti-ratchet —
+    # otherwise the active_opportunity_cost dimensions are dead and the search is
+    # theater. Shipping the result still requires enabled: true in the config
+    # bundle, confirmed by a challenger-config A/B vs the OC-off incumbent.
+    from .constants import _get_active_indices as _gai
+    from .constants import oc_force_enable_for as _oc_force
+
+    _oc_ov = _oc_force(_gai(scope, preset="+".join(clusters))) if clusters else None
+    if _oc_ov:
+        logger.warning(
+            "staged tune: opportunity-cost slots are tuned with the exit DISABLED in "
+            "config — force-enabling the OC exit for this entire run (both arms, "
+            "every tier)."
+        )
     baseline = _current_params().copy()
 
     ckpt = None
@@ -233,9 +261,17 @@ def run_staged_tune(
             ckpt.updated_at,
         )
     else:
-        orig_score = _robust_score(precomp, original, run_matrix, scope, regime_scope)
+        orig_score = _robust_score(
+            precomp, original, run_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
+        )
         baseline_check = _robust_score(
-            precomp, original, check_matrix, scope, regime_scope, capture=control
+            precomp,
+            original,
+            check_matrix,
+            scope,
+            regime_scope,
+            capture=control,
+            oc_enabled_override=_oc_ov,
         )
     if study:
         study.anchor = orig_score
@@ -274,7 +310,9 @@ def run_staged_tune(
 
     def _replicates(params) -> tuple[bool, float]:
         """Disjoint-seed re-evaluation: does the candidate also beat the incumbent there?"""
-        check = _robust_score(precomp, params, check_matrix, scope, regime_scope)
+        check = _robust_score(
+            precomp, params, check_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
+        )
         return check > baseline_check + min_improve, check
 
     def _stage_hooks(cluster: str):
@@ -321,6 +359,7 @@ def run_staged_tune(
             checkpoint_cb=cb,
             x0=warm,
             max_seconds=max_seconds,
+            oc_enabled_override=_oc_ov,
         )
         done += 1
         if progress_callback:
@@ -448,6 +487,7 @@ def run_staged_tune(
             checkpoint_cb=cb,
             x0=warm,
             max_seconds=max_seconds,
+            oc_enabled_override=_oc_ov,
         )
         # Start from the best single marginal, so a failed joint pass never loses ground.
         top = max((marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"])
@@ -468,7 +508,13 @@ def run_staged_tune(
     if out.accepted_clusters:
         candidate = [] if study else None
         final_vs_orig = _robust_score(
-            precomp, best, check_matrix, scope, regime_scope, capture=candidate
+            precomp,
+            best,
+            check_matrix,
+            scope,
+            regime_scope,
+            capture=candidate,
+            oc_enabled_override=_oc_ov,
         )
         if study and control and candidate and final_vs_orig > baseline_check + min_improve:
             with telemetry.diagnostic():
@@ -528,6 +574,7 @@ def validate_full_windowed(
     regime_scope: str = "all",
     holdout_start_frac: float = 0.70,
     weight_control: bool = True,
+    oc_enabled_override: bool | None = None,
 ) -> dict:
     """
     Full windowed confirmation of a candidate config: OOS train/val gate + robust scan
@@ -565,7 +612,12 @@ def validate_full_windowed(
         n = int(precomp.prices.shape[0])
         train_sl, val_sl = split_price_window(n, bp.get("train_pct", 0.70))
         report = run_backtest_report(
-            precomp, np.asarray(params, dtype=float), train_sl, val_sl, scope=scope
+            precomp,
+            np.asarray(params, dtype=float),
+            train_sl,
+            val_sl,
+            scope=scope,
+            oc_enabled_override=oc_enabled_override,
         )
         from backtesting.validator import WalkForwardValidator
 
@@ -605,7 +657,11 @@ def validate_full_windowed(
         )
     try:
         scan = run_robust_scan(
-            scan_precomp, params=np.asarray(params, dtype=float), run_matrix=val_matrix, scope=scope
+            scan_precomp,
+            params=np.asarray(params, dtype=float),
+            run_matrix=val_matrix,
+            scope=scope,
+            oc_enabled_override=oc_enabled_override,
         )
         out["robust_score"] = float(scan.overall_robust_score)
         out["overfit_score"] = float(scan.overfit_warning_score())
@@ -638,6 +694,7 @@ def validate_full_windowed(
                 params=_uniform_weight_variant(params),
                 run_matrix=val_matrix,
                 scope=scope,
+                oc_enabled_override=oc_enabled_override,
             )
             ctrl = float(ctrl_scan.overall_robust_score)
             cand = float(out.get("robust_score", 0.0))

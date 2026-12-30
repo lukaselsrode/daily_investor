@@ -620,3 +620,60 @@ def test_robust_score_excess_dominates_sharpe():
     high_excess = compute_robust_score(median_excess=0.03, median_sharpe=1.0, **common)
     high_sharpe = compute_robust_score(median_excess=0.00, median_sharpe=1.5, **common)
     assert high_excess > high_sharpe
+
+
+# ---------------------------------------------------------------------------
+# OC tuning override (2026-12-29): the sim honors oc_enabled_override=True even
+# with the exit DISABLED in config — and stays inert without it. The tuner entry
+# points pass the override when slots 54-56 are actively searched
+# (constants.oc_force_enable_for), which is what makes the active_opportunity_cost
+# preset a real search instead of theater; a re-enable decision rests on this.
+# ---------------------------------------------------------------------------
+
+def test_oc_enabled_override_activates_stall_exit_without_config_flip():
+    from backtesting.simulator import get_default_params, run_simulation
+    from util import EXIT_DECISION_PARAMS, RISK_LIMITS, SELL_RULES
+
+    saved = EXIT_DECISION_PARAMS.get("opportunity_cost")
+    assert not bool((saved or {}).get("enabled", False)), (
+        "live config must ship the OC exit disabled for this test to mean anything"
+    )
+
+    min_hold = int(RISK_LIMITS["minimum_hold_days"])
+    stall_max = min_hold + 2
+    n_days = stall_max + 8
+
+    # Flat, slowly sagging tape: never trips stop/trail/weak exits, never makes
+    # progress (no fresh high; the momentum floor below is unreachable).
+    last = 97.0
+    prices = np.full((n_days, 1), np.nan)
+    prices[:, 0] = np.linspace(100.0, last, n_days)
+    decline = last / 100.0 - 1.0
+    assert decline > float(SELL_RULES["stop_loss_pct"])
+    assert decline > float(SELL_RULES["trailing_stop_pct"])
+
+    pc = _make_precomp(n_days, 1, prices=prices)
+
+    # Thresholds in config, enable flag OFF — exactly the state a tune runs in.
+    EXIT_DECISION_PARAMS["opportunity_cost"] = {
+        "enabled": False, "stall_max_days": stall_max,
+        "reclaim_band": 0.0, "progress_momentum_floor": 0.99,
+    }
+    try:
+        with_override = run_simulation(
+            pc, get_default_params(), **_sim_kwargs(oc_enabled_override=True)
+        )
+        without = run_simulation(pc, get_default_params(), **_sim_kwargs())
+    finally:
+        if saved is None:
+            EXIT_DECISION_PARAMS.pop("opportunity_cost", None)
+        else:
+            EXIT_DECISION_PARAMS["opportunity_cost"] = saved
+
+    oc_sells = [t for t in with_override.trade_log if t.side == "sell"]
+    assert len(oc_sells) == 1, "the override must make the config-disabled stall exit fire"
+    assert int(oc_sells[0].date) >= stall_max
+
+    assert not [t for t in without.trade_log if t.side == "sell"], (
+        "without the override the config-disabled OC exit must stay inert"
+    )

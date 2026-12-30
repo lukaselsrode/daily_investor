@@ -25,6 +25,7 @@ from .constants import (
     _effective_bounds,
     _expand_params,
     _get_active_indices,
+    oc_force_enable_for,
 )
 
 
@@ -68,6 +69,7 @@ def gate_simulation(
     params: np.ndarray,
     backtest_cfg: dict,
     scope: BacktestScope = "overall_strategy",
+    oc_enabled_override: bool | None = None,
 ) -> SimResult:
     """One simulation under the live backtest cost/contribution config — the
     shared evaluator for the post-selection gates (multi-horizon confirm and
@@ -81,6 +83,7 @@ def gate_simulation(
         weekly_contribution=backtest_cfg.get("weekly_contribution", 0.0),
         rebalance_frequency_days=backtest_cfg.get("rebalance_frequency_days", 5),
         scope=scope,
+        oc_enabled_override=oc_enabled_override,
     )
 
 
@@ -199,6 +202,9 @@ def _run_single(
     frozen_vals = _current_params()
     eff_bounds = _effective_bounds(scope, preset=preset)
     active_bounds = [eff_bounds[i] for i in active]
+    # OC slots actively searched with the exit disabled in config: force-enable it
+    # for every evaluation in this run so the dimensions are live (None otherwise).
+    _oc_ov = oc_force_enable_for(active)
 
     def _simulate(full_params: np.ndarray) -> SimResult:
         return run_simulation(
@@ -210,6 +216,7 @@ def _run_single(
             weekly_contribution=bp["weekly_contribution"],
             rebalance_frequency_days=bp["rebalance_frequency_days"],
             scope=scope,
+            oc_enabled_override=_oc_ov,
         )
 
     # Incumbent turnover anchor for the incumbent-relative churn penalty —

@@ -1189,10 +1189,14 @@ def _render_scipy_mode(
                 try:
                     from scipy.optimize import differential_evolution
 
-                    from tuning.constants import _effective_bounds
+                    from tuning.constants import _effective_bounds, oc_force_enable_for
+                    from tuning.constants import _get_active_indices as _gai_de
                     from tuning.robust_scan import run_robust_scan
 
                     bounds = _effective_bounds(scope=scope, preset=preset)
+                    # OC slots searched with the exit off in config: force-enable
+                    # for every evaluation so the dimensions are live.
+                    _oc_ov_de = oc_force_enable_for(_gai_de(scope=scope, preset=preset))
                     call_count = [0]
 
                     def _obj(params_arr):
@@ -1208,6 +1212,7 @@ def _render_scipy_mode(
                                 run_matrix=effective_run_matrix,
                                 scope=scope,
                                 regime_scope=regime_scope,
+                                oc_enabled_override=_oc_ov_de,
                             )
                             return -float(scan.overall_robust_score)
                         except Exception:
@@ -1239,6 +1244,7 @@ def _render_scipy_mode(
                             # Display-only heatmap: show the surviving cells rather
                             # than nothing (failed_cells is surfaced in the result).
                             on_cell_error="skip",
+                            oc_enabled_override=_oc_ov_de,
                         )
                     except Exception:
                         pass
@@ -1546,11 +1552,18 @@ def _render_auto_tune_all() -> None:
                     )
                 bar.progress(99, text="Validating (full windowed confirmation)…")
                 with st.spinner("Validating…"):
+                    from tuning.constants import _get_active_indices as _gai_ata
+                    from tuning.constants import oc_force_enable_for as _oc_force_ata
+
                     validation = validate_full_windowed(
                         precomp,
                         staged.final_params,
                         run_matrix=run_matrix,
                         scope="active_sleeve_compounding",
+                        # Same OC environment as the staged run it validates.
+                        oc_enabled_override=_oc_force_ata(
+                            _gai_ata("active_sleeve_compounding", preset="+".join(clusters))
+                        ),
                     )
                 bar.empty()
                 st.session_state["ata_result"] = {

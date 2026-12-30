@@ -157,6 +157,7 @@ def run_robust_scan(
     starting_capital: float | None = None,
     weekly_contribution: float | None = None,
     on_cell_error: str = "raise",
+    oc_enabled_override: bool | None = None,
 ) -> RobustScanResult:
     """
     Run random_window_backtest() once per (horizon, seed) cell in run_matrix.
@@ -217,6 +218,7 @@ def run_robust_scan(
                 rebalance_frequency_days=int(_bp.get("rebalance_frequency_days", 5)),
                 scope=scope,
                 regime_scope=regime_scope,
+                oc_enabled_override=oc_enabled_override,
             )
             cells.append(ScanCell(horizon_days=horizon, seed=seed, summary=summary))
         except Exception as exc:

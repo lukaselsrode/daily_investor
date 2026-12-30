@@ -132,11 +132,22 @@ def run_identity(
     _bp = BACKTEST_PARAMS or {}
     _oc = (EXIT_DECISION_PARAMS or {}).get("opportunity_cost") or {}
     _ct = CONTRIBUTION_TIMING_PARAMS or {}
+    # EFFECTIVE OC flag: the staged tuner force-enables the OC exit when any
+    # selected cluster tunes slots 54-56 while config ships it off — the identity
+    # must hash what the run actually simulates, not just the config bit.
+    from .constants import oc_force_enable_for
+
+    _union_active: set[int] = set()
+    for _c in active_space.values():
+        _union_active.update(_c["active"])
+    _oc_effective = bool(_oc.get("enabled", False)) or bool(
+        oc_force_enable_for(_union_active)
+    )
     objective_env = {
         "slippage_bps": round(float(_bp.get("slippage_bps", 10.0)), 6),
         "commission_per_trade": round(float(_bp.get("commission_per_trade", 0.0)), 6),
         "rebalance_frequency_days": int(_bp.get("rebalance_frequency_days", 5)),
-        "opportunity_cost_enabled": bool(_oc.get("enabled", False)),
+        "opportunity_cost_enabled": _oc_effective,
         "contribution_timing_enabled": bool(_ct.get("enabled", False)),
     }
 

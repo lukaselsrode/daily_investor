@@ -575,12 +575,19 @@ def cmd_auto_tune_all(
     _stage_bar.close()
     _progress.stage("Validate", "full windowed confirmation on the standard matrix")
     print("\nValidating (full windowed confirmation) …")
+    # Same OC environment as the staged run: slots 54-56 actively tuned with the
+    # exit disabled force-enable it, so validation scores what the tune searched.
+    from tuning.constants import _get_active_indices as _gai_v
+    from tuning.constants import oc_force_enable_for as _oc_force_v
+
+    _oc_ov_v = _oc_force_v(_gai_v("active_sleeve_compounding", preset="+".join(sel)))
     v = validate_full_windowed(
         precomp,
         staged.final_params,
         run_matrix=run_matrix,
         scope="active_sleeve_compounding",
         regime_scope=regime_scope,
+        oc_enabled_override=_oc_ov_v,
     )
     from tuning import telemetry
 

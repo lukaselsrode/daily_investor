@@ -420,7 +420,7 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
 
     def fake_tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize,
                          seed=42, baseline=None, regime_scope="all",
-                         checkpoint_cb=None, x0=None, max_seconds=None):
+                         checkpoint_cb=None, x0=None, max_seconds=None, **_kw):
         assert precomp is train_obj
         calls.append(preset)
         if checkpoint_cb is not None:      # exercise the generation-level hook
@@ -673,7 +673,7 @@ def _band_scaffold(monkeypatch, per_cluster):
 
     def fake_tune_subset(precomp, preset, run_matrix, scope, maxiter, popsize,
                          seed=42, baseline=None, regime_scope="all",
-                         checkpoint_cb=None, x0=None, max_seconds=None):
+                         checkpoint_cb=None, x0=None, max_seconds=None, **_kw):
         p = np.asarray(baseline, dtype=float).copy()
         if preset in sigs:                       # a marginal
             p[sigs[preset]] = 99.0
@@ -1177,3 +1177,56 @@ def test_invalid_on_cell_error_mode_raises():
 
     with pytest.raises(ValueError, match="on_cell_error"):
         run_robust_scan(None, params=None, run_matrix=[], on_cell_error="skp")
+
+
+# ---------------------------------------------------------------------------
+# OC force-enable (2026-12-29): tuning the active_opportunity_cost preset with the
+# exit disabled in config force-enables it for the run — the slots are live, not
+# theater. The flag follows config when the exit is already enabled, and stays
+# None for presets that never touch slots 54-56.
+# ---------------------------------------------------------------------------
+
+def test_oc_force_enable_for_fires_only_on_oc_slots_with_feature_off(monkeypatch):
+    import tuning.constants as tc
+
+    oc_slots = [tc._OC_SLOT_OFFSET + i for i in range(len(tc._OC_FIELDS))]
+
+    monkeypatch.setattr(
+        tc, "EXIT_DECISION_PARAMS", {"opportunity_cost": {"enabled": False}}
+    )
+    assert tc.oc_force_enable_for(oc_slots) is True
+    assert tc.oc_force_enable_for([oc_slots[0]]) is True
+    assert tc.oc_force_enable_for([0, 1, 2, 3]) is None, "non-OC presets follow config"
+    assert tc.oc_force_enable_for([]) is None
+
+    monkeypatch.setattr(
+        tc, "EXIT_DECISION_PARAMS", {"opportunity_cost": {"enabled": True}}
+    )
+    assert tc.oc_force_enable_for(oc_slots) is None, "already enabled: nothing to force"
+
+
+def test_robust_scan_forwards_oc_override_to_every_cell(monkeypatch):
+    import backtesting.random_walk as rw
+    from tuning.robust_scan import run_robust_scan
+
+    seen = []
+
+    def fake_rw(precomp, params, **kw):
+        seen.append(kw.get("oc_enabled_override"))
+        return SimpleNamespace(
+            summary_dict=lambda: {}, window_results=[], n_windows=0,
+        )
+
+    monkeypatch.setattr(rw, "random_window_backtest", fake_rw)
+    run_matrix = [
+        {"horizon_days": 20, "seed": 1, "n_windows": 2},
+        {"horizon_days": 40, "seed": 2, "n_windows": 2},
+    ]
+    run_robust_scan(
+        SimpleNamespace(prices=np.zeros((100, 2))),
+        params=np.zeros(16),
+        run_matrix=run_matrix,
+        oc_enabled_override=True,
+        on_cell_error="skip",
+    )
+    assert seen == [True, True], "every cell must simulate under the forced OC env"
