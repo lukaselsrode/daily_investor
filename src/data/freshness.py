@@ -293,10 +293,23 @@ class RefreshSession:
                     if min(counts.values()) < 0:
                         return None
                     value = {"summary": counts} if sum(counts.values()) else {}
-                elif kind == "earnings" and value:
+                elif kind == "earnings" and not value:
+                    # A blank response must not erase published quarters (actual EPS
+                    # is a historical fact): keep serving the stored history and do
+                    # not re-stamp, so the next run retries the fetch.
+                    _stamp, old = self.records.get((kind, sym), (0, []))
+                    if old:
+                        self.note(kind, fallback=1)
+                        with self.lock:
+                            self.shared[kind, sym] = old
+                        return old
+                elif kind == "earnings":
                     value = [
                         {
-                            "date": r.get("date"),
+                            # robin_stocks nests the report date under "report";
+                            # top-level "date" kept as fallback (and matches our
+                            # own normalized records).
+                            "date": (r.get("report") or {}).get("date") or r.get("date"),
                             "eps": {k: (r["eps"] or {}).get(k) for k in ("estimate", "actual")},
                         }
                         for r in value
