@@ -126,23 +126,27 @@ def test_cluster_fits_only_eligible_daily_rows_and_preserves_indices(monkeypatch
         return fit(self, x)
 
     monkeypatch.setattr(sklearn.StandardScaler, "fit_transform", capture)
-    pc = _mk_precomp(4, 10, with_pit=True)
-    pc.quality_scores_daily[1] = np.arange(10)
-    pc.income_scores_daily[1] = np.arange(10) ** 2
+    pc = _mk_precomp(4, 11, with_pit=True)
+    pc.quality_scores_daily[1] = np.arange(11)
+    pc.income_scores_daily[1] = np.arange(11) ** 2
     pc.prices[1, [1, 7, 9]] = [np.nan, 0, np.inf]
     mask = np.ones_like(pc.prices, bool)
     mask[1, 4] = False
     mask[2] = False
-    pc = pc._replace(tradeable_mask_daily=mask, excluded_mask=np.arange(10) == 5)
+    adv = np.ones_like(mask)
+    adv[1, 10] = False  # Native print, but outside the investable cluster fit.
+    pc = pc._replace(
+        tradeable_mask_daily=mask, share_adv_mask_daily=adv, excluded_mask=np.arange(11) == 5,
+    )
     idx = np.array([0, 2, 3, 6, 8])
     labels = ct.precompute_cluster_labels(pc, [1, 2], 2)
     assert labels is ct.precompute_cluster_labels(pc, [1, 2], 2)
-    assert labels.dtype == np.int32 and labels.shape == (2, 10)
+    assert labels.dtype == np.int32 and labels.shape == (2, 11)
     np.testing.assert_array_equal(np.flatnonzero(labels[0] >= 0), idx)
     assert (labels[1] == -1).all() and len(seen) == 1
     np.testing.assert_array_equal(seen[0], np.column_stack([idx, idx**2]))
     changed = slice_precomp(pc, slice(1, 2))._replace(
-        quality_scores=np.arange(10)[::-1], income_scores=np.arange(10) * 10,
+        quality_scores=np.arange(11)[::-1], income_scores=np.arange(11) * 10,
     )
     rows = {}
     with ct.cluster_window(changed, 1, rows):
@@ -168,7 +172,8 @@ def test_native_membership_does_not_look_for_next_quote(monkeypatch):
     assert mask["A"].tolist() == [True, False, True]
 
 
-def test_loader_uses_historical_liquidity_not_snapshot(monkeypatch, tmp_path, filings):
+@pytest.fixture
+def local_history(monkeypatch, tmp_path, filings):
     (tmp_path / "prices").mkdir()
     monkeypatch.setenv("FMP_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(fmp_client, "eod_prices", lambda *a, **kw: None)
@@ -176,13 +181,18 @@ def test_loader_uses_historical_liquidity_not_snapshot(monkeypatch, tmp_path, fi
     monkeypatch.setattr(survivorship, "dead_universe", pd.DataFrame)
     dates = pd.bdate_range("2024-02-01", periods=24).strftime("%Y-%m-%d")
     frame = pd.DataFrame({"close": 40.0, "volume": 1e6}, index=dates)
-    thin = frame.copy()
-    thin.iloc[:16, 1] = 100
-    series = {"B": thin, "ETF": frame.iloc[:16]}
+    series = {"B": frame.copy(), "ETF": frame.iloc[:16]}
     monkeypatch.setattr(survivorship, "_load_series", lambda s: series.get(s, frame))
     agg = pd.DataFrame({"symbol": ["A", "B"], "volume": [1, 1e7], "market_cap": 1e12,
                         "value_metric": 1.0, "dollar_vol_63d": 1e8, "dividend_yield": 0.5})
     monkeypatch.setattr(data_loader, "read_data_as_pd", lambda _: agg.copy())
+    return agg, series, frame
+
+
+def test_loader_uses_historical_liquidity_not_snapshot(local_history, filings):
+    agg, series, frame = local_history
+    dates = frame.index
+    series["B"].loc[dates[:16], "volume"] = 100
     filings["dividends"] = [{"date": dates[15], "adjDividend": 8.0}]
     first = data_loader.load_and_precompute(len(dates), survivorship_free=True, min_volume=500_000)
     agg["volume"] = [1e7, 1]
@@ -194,14 +204,62 @@ def test_loader_uses_historical_liquidity_not_snapshot(monkeypatch, tmp_path, fi
     assert first.symbols == second.symbols == ["A", "B"]
     assert first.etf_symbols == second.etf_symbols == ["ETF"]
     np.testing.assert_array_equal(first.tradeable_mask_daily, second.tradeable_mask_daily)
-    assert not first.tradeable_mask_daily[:12].any()
-    assert first.tradeable_mask_daily[12:].all(axis=0).tolist() == [True, False]
+    assert first.tradeable_mask_daily.all()
+    np.testing.assert_array_equal(first.share_adv_mask_daily, second.share_adv_mask_daily)
+    assert not first.share_adv_mask_daily[:12].any()
+    np.testing.assert_array_equal(first.share_adv_mask_daily[12:], np.tile([True, False], (12, 1)))
     for key in ("yield_trap_mask", "market_caps", "volume_arr", "quality_scores_daily", "income_scores_daily",
                 "yield_trap_mask_daily", "market_caps_daily", "baseline_scores"):
         np.testing.assert_equal(getattr(first, key), getattr(second, key))
     assert not first.yield_trap_mask_daily[15, 0] and first.yield_trap_mask_daily[20, 0]
     assert first.market_caps_daily[15, 0] == 40 * 107
-    assert np.isnan(first.market_caps_daily[15, 1])
+    assert first.market_caps_daily[15, 1] == 40 * 107
+
+
+def test_share_adv_drop_blocks_adds_not_held_scores_or_exits(local_history, monkeypatch):
+    _, series, frame = local_history
+    monkeypatch.setitem(simulator.RISK_LIMITS, "min_dollar_volume", 1_000_000)
+    series["B"]["volume"] = 500_000
+
+    def load(floor):
+        return data_loader.load_and_precompute(len(frame), survivorship_free=True, min_volume=floor)
+
+    before = load(500_000)
+    series["B"].loc[frame.index[15:], "volume"] = 100_000  # Still clears the dollar floor.
+    after = load(500_000)
+    control = load(0)
+    params = simulator.get_default_params()[:16].copy()
+    params[:5] = [0, 1, 0, 0, 0]  # Quality only, no ETF allocation.
+    params[7] = -1.0  # Isolate the hard quality exit from weak-value rules.
+    # Rebalance after the drop: real PIT scores and cross-sectional ranks, not zombie floors.
+    assert after.quality_scores_daily[20, 1] == control.quality_scores_daily[20, 1] > 0
+    for score in (simulator._momentum_score_at_day, simulator.score_stocks_at_day):
+        np.testing.assert_array_equal(score(after, params, 20), score(control, params, 20))
+    assert control.share_adv_mask_daily is None
+    np.testing.assert_array_equal(after.share_adv_mask_daily[:16], before.share_adv_mask_daily[:16])
+    window = slice_precomp(after, slice(15, None))
+    assert window.share_adv_mask_daily[:, 1].tolist() == [True] + [False] * 8
+    assert window.tradeable_mask_daily.all()
+    assert (window.dollar_vol_21d_daily > 1_000_000).all()
+
+    # Open on the last eligible day. Only a subsequent real quality breach can force a sale.
+    monkeypatch.setattr(simulator, "_SELL_LOW_QUALITY_BELOW", 0.1)
+    quality = window.quality_scores_daily.copy()
+    quality[7:, 1] = -1.0
+
+    def trades_for_b(pc):
+        result = simulator.run_simulation(
+            pc._replace(quality_scores_daily=quality), params, weekly_contribution=5_000,
+            rebalance_frequency_days=5, exit_check_frequency_days=1, cs_params=_loose_cs(0),
+            archetype_aware=False, scope="active_sleeve_compounding",
+        )
+        return [t for t in result.trade_log if t.symbol == "B"]
+
+    ungated = trades_for_b(window._replace(share_adv_mask_daily=None))
+    assert [int(t.date) for t in ungated if t.side == "buy"] == [0, 5]
+    trades = trades_for_b(window)
+    assert [(t.side, int(t.date)) for t in trades] == [("buy", 0), ("sell", 7)]
+    assert trades[-1].exit_type == "quality_floor"
 
 
 def test_pit_consumers_ignore_poisoned_static_inputs(monkeypatch):

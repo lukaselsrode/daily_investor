@@ -918,14 +918,14 @@ def select_candidates(
     allow_def = cs_params["allow_income_defensive_exception"]
     is_defensive = _detect_regime(precomp, day) == "defensive"
 
-    # Per-day tradeability (survivorship-free loads): dead names' prices are ffilled
-    # past their delist date so held positions can mark, but they must never be BOUGHT
-    # there — and they must not sit in the percentile pool either, or the entry cutoff
-    # drifts with accumulated dead mass (live percentiles only over live names).
+    # Keep the entry percentile on the share-eligible universe, not the broader
+    # native-print peer pool used to score stocks and manage existing positions.
     _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
-    alive_gate = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
+    entry_universe = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
+    if precomp.share_adv_mask_daily is not None:
+        entry_universe = entry_universe & precomp.share_adv_mask_daily[day]
 
-    valid = np.isfinite(composite_scores) & alive_gate
+    valid = np.isfinite(composite_scores) & entry_universe
     if mode == "percentile":
         top_pct = cs_params["top_percentile"]
         valid_scores = composite_scores[valid]
@@ -978,12 +978,11 @@ def select_candidates(
     _disc_mask = getattr(precomp, "excluded_mask", None)
     disc_gate = ~_disc_mask if _disc_mask is not None else np.ones(n, dtype=bool)
 
-    # Live liquidity gate (risk.min_dollar_volume). Applied BEFORE the max_candidates
-    # truncation below, like the live pre-filter, so thin names cannot occupy slots.
+    # Require both share and dollar liquidity before truncation so thin names cannot occupy slots.
     liq_gate = _liquidity_gate(precomp, day, n)
 
     final_mask = (
-        score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & alive_gate & liq_gate
+        score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & entry_universe & liq_gate
     )
 
     if np.count_nonzero(final_mask) > max_cands:
@@ -1874,6 +1873,8 @@ def run_simulation(
         # candidate_mask is refreshed on rebalance days only, so re-gate per buy day.
         if precomp.tradeable_mask_daily is not None:
             eligible = eligible & precomp.tradeable_mask_daily[day]
+        if precomp.share_adv_mask_daily is not None:
+            eligible &= precomp.share_adv_mask_daily[day]
 
         # Apply per-archetype enabled-flag and min_score_to_buy filter
         if _arch_enabled_arr is not None and _arch_labels:

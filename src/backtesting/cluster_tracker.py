@@ -204,6 +204,7 @@ def _compute_cluster_labels(
         if (arr := getattr(precomp, name, None)) is not None and arr.shape == precomp.prices.shape
     ]
     tradeable = getattr(precomp, "tradeable_mask_daily", None)
+    share_adv = getattr(precomp, "share_adv_mask_daily", None)
     excluded = getattr(precomp, "excluded_mask", None)
 
     for ri, day in enumerate(rebalance_days):
@@ -214,6 +215,9 @@ def _compute_cluster_labels(
             eligible = np.isfinite(px) & (px > 0)
             if tradeable is not None:
                 eligible &= tradeable[day]
+            # Preserve the investable fit universe even though PIT now scores thin names.
+            if share_adv is not None:
+                eligible &= share_adv[day]
             if excluded is not None:
                 eligible &= ~excluded
             # Subset BEFORE imputation, scaling and fitting. Keep the original

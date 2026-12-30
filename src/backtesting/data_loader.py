@@ -456,9 +456,9 @@ def load_and_precompute(
 
         dollar_vol_21d_daily = trailing_dollar_volume_panel(dollar_volume_daily)
     # Per-day tradeability aligned to the final stock order (survivorship-free path only):
-    # True only on native prints. PIT gates both survivors and delistings on share
-    # ADV through d-1, on the same trailing window as the dollar-volume gate.
+    # Native prints alone define the peer universe for PIT and momentum scoring.
     tradeable_mask_daily = None
+    share_adv_mask_daily = None
     if _sf_tradeable is not None:
         tradeable_mask_daily = (
             _sf_tradeable.reindex(index=closes.index, columns=stock_cols)
@@ -466,9 +466,11 @@ def load_and_precompute(
             .values.astype(bool)
         )
         if pit and min_volume > 0:
+            # Buy-only: use the dollar gate's d-1 window, including its minimum history.
+            # A held name below the floor still needs its real scores for exits.
             with np.errstate(divide="ignore", invalid="ignore"):
                 shares = np.where(tradeable_mask_daily, dollar_volume_daily / stock_prices, np.nan)
-            tradeable_mask_daily &= trailing_dollar_volume_panel(shares) >= min_volume
+            share_adv_mask_daily = trailing_dollar_volume_panel(shares) >= min_volume
             del shares
     if strict_tuning:
         from .regime_scope import FEATURE_WARMUP_DAYS
@@ -476,7 +478,10 @@ def load_and_precompute(
         # Check the final PIT universe, not the roster or forward-filled marks.
         # Warm-up history alone never participates in a scored tuning window.
         if tradeable_mask_daily is None or not any(
-            tradeable_mask_daily[FEATURE_WARMUP_DAYS:, j].any()
+            np.any(
+                tradeable_mask_daily[FEATURE_WARMUP_DAYS:, j]
+                & (share_adv_mask_daily[FEATURE_WARMUP_DAYS:, j] if share_adv_mask_daily is not None else True)
+            )
             for j, sym in enumerate(stock_cols)
             if sym in delisted_symbols
         ):
@@ -732,6 +737,7 @@ def load_and_precompute(
         excluded_mask=excluded_mask_arr,
         vix_prices=vix_prices,
         tradeable_mask_daily=tradeable_mask_daily,
+        share_adv_mask_daily=share_adv_mask_daily,
         dates=tuple(str(pd.Timestamp(d).date()) for d in closes.index),
     )
     # Attach point-in-time regime labels computed on the FULL load, where the 200-day MA

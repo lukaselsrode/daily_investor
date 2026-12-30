@@ -73,7 +73,7 @@ class PrecomputedData(NamedTuple):
     # SAME VIX-primary regime classifier as live (strategy/regimes/classifier.py). None →
     # the simulator falls back to the legacy SPY-vs-200DMA rule (byte-identical to pre-VIX).
     vix_prices: np.ndarray | None = None
-    # (n_days, n_stocks) bool — a NATIVE positive print, plus historical share ADV in PIT.
+    # (n_days, n_stocks) bool — a NATIVE positive print, independent of liquidity.
     # Built by the survivorship-free loader: dead names' prices are forward-filled past their
     # delist date so held positions can mark, but they must never be BOUGHT there. None →
     # all finite-priced symbols are tradeable (default yfinance path).
@@ -111,6 +111,9 @@ class PrecomputedData(NamedTuple):
     # Aligned with the PIT scoring cadence; never substitute the latest ETL snapshot.
     yield_trap_mask_daily: np.ndarray | None = None
     market_caps_daily: np.ndarray | None = None
+    # (n_days, n_stocks) bool — PIT buy eligibility on trailing share ADV through d-1.
+    # None when the floor is disabled or applied at universe load. Never masks held scores.
+    share_adv_mask_daily: np.ndarray | None = None
 
 
 @dataclass(kw_only=True)

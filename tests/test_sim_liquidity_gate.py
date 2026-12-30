@@ -116,6 +116,18 @@ class TestTrailingPanel:
 
 class TestGate:
 
+    def test_share_adv_does_not_crowd_out_eligible_entry_percentile(self, floor, monkeypatch):
+        pc = _precomp(floor)
+        adv = np.ones_like(pc.prices, dtype=bool)
+        adv[40, 2] = False
+        pc = pc._replace(share_adv_mask_daily=adv)
+        monkeypatch.setitem(sim.RISK_LIMITS, "min_dollar_volume", 0.0)
+        scores = np.array([0.1, 0.2, 1.0, 0.6])
+        cs = dict(_OPEN_CS, top_percentile=0.1, max_candidates=1)
+        mask, diag = select_candidates(40, scores, pc, _no_exit_params(), cs)
+        assert mask.tolist() == [False, False, False, True]
+        assert diag.score_cutoff == pytest.approx(np.percentile([0.1, 0.2, 0.6], 90))
+
     def test_thin_name_fails_liquid_names_pass(self, floor):
         gate = _liquidity_gate(_precomp(floor), _LIQUID_FROM - 1, _N_STOCKS)
         assert not gate[THIN] and not gate[LATE]
@@ -166,6 +178,15 @@ class TestGate:
 
 
 class TestSimulationBuyPath:
+
+    def test_buys_require_both_share_and_dollar_volume(self, floor):
+        pc = _precomp(floor)
+        adv = np.ones_like(pc.prices, dtype=bool)
+        adv[:, 2] = False  # STK2 clears dollars only; STK0 clears shares only.
+        assert "STK2" in _bought(_run(pc))
+        first = _bought(_run(pc._replace(share_adv_mask_daily=adv)))
+        assert "STK3" in first
+        assert "STK2" not in first and "STK0" not in first
 
     def test_thin_name_is_never_bought(self, floor):
         first = _bought(_run(_precomp(floor)))
