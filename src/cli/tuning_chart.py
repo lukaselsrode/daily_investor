@@ -12,13 +12,14 @@ from textual.app import App
 from textual.widgets import Static
 
 from cli.backtest_chart import BLUE, DIM, GOLD, LEFT, MINT, Plot, _plot, curve
-from tuning.constants import BOUNDS, PARAM_NAMES
-from util import STABILITY_PARAMS
+from tuning.reports import staged_lines
 
 RED = "#ff989c"
 
 
 def load_history(study):
+    from util import STABILITY_PARAMS
+
     if study.history:
         return
     roots = {Path("reports"), Path(STABILITY_PARAMS.get("output_dir") or "reports/stability")}
@@ -60,6 +61,8 @@ class TuningChart(App):
         self.study = study
         load_history(study)
         self.tab = 2 if study.cases else 1
+        if not study.cases and not study.searches and study.staged is not None:
+            self.tab = 4
         self.index = len(study.cases) - 1
         self.search = len(study.searches) - 1
         self.drawdown = False
@@ -259,6 +262,8 @@ class TuningChart(App):
         self.graph(rows, x, y, dates)
 
     def parameters(self, rows):
+        from tuning.constants import BOUNDS, PARAM_NAMES
+
         c = self.case
         items = []
         for name, (low, high), a, b in zip(PARAM_NAMES, BOUNDS, c.base, c.proposed):
@@ -305,9 +310,8 @@ class TuningChart(App):
                 line.stylize("on #283955")
             rows.append(line)
 
-    def reliability(self, rows):
+    def _comparison_info(self, info):
         c = self.case
-        info = []
         for title, (a, b, _, labels) in reversed(c.windows.items()):
             info.append(
                 Text(
@@ -342,6 +346,17 @@ class TuningChart(App):
             info.extend(Text(f" {case.name}: {case.verdict}") for case in self.study.cases)
         if not c.reasons:
             info.append(Text(" No explanation returned by the gate.", DIM))
+
+    def reliability(self, rows):
+        info = []
+        if self.study.staged is not None:
+            for line in staged_lines(self.study.staged, compact=True):
+                color = BLUE if line.startswith("  ") else GOLD
+                info.extend(Text(" " + s, color) for s in textwrap.wrap(line, self.size.width - 1))
+        if self.case:
+            self._comparison_info(info)
+        else:
+            info.append(Text(" INCONCLUSIVE · no completed comparison", GOLD))
         height = self.size.height - len(rows) - 1
         if len(info) > height:
             height -= 1
@@ -380,14 +395,14 @@ class TuningChart(App):
             )
         if self.tab == 1:
             self.optimization(rows)
+        elif self.tab == 4:
+            self.reliability(rows)
         elif not self.case:
             rows.append(Text(" INCONCLUSIVE · no completed comparison", GOLD))
         elif self.tab == 2:
             self.comparison(rows)
-        elif self.tab == 3:
-            self.parameters(rows)
         else:
-            self.reliability(rows)
+            self.parameters(rows)
         rows.append(
             Text(
                 " 1–4 views   ↑ ↓ navigate   "

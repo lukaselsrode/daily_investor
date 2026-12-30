@@ -46,6 +46,14 @@ _CLUSTER_ORDER: tuple[str, ...] = (
 # validation) from the tuning run-matrix: same horizons/window counts, but the
 # random windows are sampled independently of the ones the optimizer fit.
 _VALIDATION_SEED_OFFSET = 10_000
+_FAILED_SCORE = -1e6
+
+
+def _gain(score: float | None, baseline: float) -> float | None:
+    """A scan penalty is a ranking sentinel, never an observed score."""
+    if score is None or _FAILED_SCORE in (score, baseline):
+        return None
+    return float(score - baseline) if np.isfinite([score, baseline]).all() else None
 
 
 def _shifted_run_matrix(
@@ -66,6 +74,27 @@ class StageResult:
     delta: float = 0.0
     noise_band: float = 0.0
     cleared_band: bool = True
+    replicated: bool | None = None
+    replication_delta: float | None = None
+    clearance: float | None = None
+
+    @property
+    def search_gain(self) -> float | None:
+        return _gain(self.score_after, self.score_before)
+
+    @property
+    def result(self) -> str:
+        if self.search_gain is None:
+            return "SEARCH FAILED"
+        if self.replicated is not None and self.replication_delta is None:
+            return "CHECK FAILED"
+        if self.accepted:
+            return "✅ accepted"
+        if self.replicated is False:
+            return "✗ did not replicate"
+        if self.replicated is True:
+            return "✗ replicated, at or below floor"
+        return "— kept prior" if self.clearance is None else "NOT TESTED"
 
 
 @dataclass
@@ -89,6 +118,10 @@ class StagedTuneResult:
     scope: BacktestScope = "active_sleeve_compounding"
     regime_scope: str = "all"
     train_frac: float = 0.70
+    noise_count: int = 0
+    min_improve: float = 0.0
+    selection_floor: float = 0.0
+    joint_delta: float | None = None
 
     def trace_df(self):
         import pandas as pd
@@ -99,17 +132,16 @@ class StagedTuneResult:
                 "cluster": s.cluster,
                 "score before": round(s.score_before, 4),
                 "score after": round(s.score_after, 4),
-                "Δ": round(s.score_after - s.score_before, 4),
-                "noise band": round(s.noise_band, 4),
-                "result": (
-                    "✅ accepted"
-                    if s.accepted
-                    else ("✗ inside noise band" if not s.cleared_band else "— kept prior")
-                ),
+                "Δ": s.search_gain,
+                "replication Δ": s.replication_delta,
+                "noise band": self.noise_band if self.noise_count else "UNMEASURED",
+                "noise draws": self.noise_count,
+                "clearance": s.clearance,
+                "result": s.result,
             }
             for i, s in enumerate(self.stages)
         ]
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows).round(4)
 
     @property
     def promotable(self) -> bool:
@@ -292,6 +324,7 @@ def run_staged_tune(
 
     out = StagedTuneResult(
         final_params=baseline,
+        min_improve=min_improve,
         original_params=baseline.copy(),
         oc_enabled_override=_oc_ov,
         scope=scope,
@@ -367,6 +400,7 @@ def run_staged_tune(
         ckpt.marginals = marginals
         ckpt.de_state = de_state
         ckpt.joint_done = joint_done
+        ckpt.joint_delta = out.joint_delta
         # The returned winner must be persisted with joint_done, or a resume of a
         # COMPLETED run rebuilds `best` from the incumbent and the anti-ratchet
         # falsely blocks a promotion it never re-measured.
@@ -384,7 +418,7 @@ def run_staged_tune(
             precomp, params, check_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
         )
         _checked_score(check, "candidate replication")
-        return check > baseline_check + min_improve, check
+        return bool(check > baseline_check + min_improve), check
 
     def _stage_hooks(cluster: str):
         """(checkpoint_cb, warm-start x0) for one cluster's DE run."""
@@ -436,8 +470,8 @@ def run_staged_tune(
             marginals[c] = {
                 "score": float(m.score),
                 "delta": float(m.score - orig_score),
-                "replicated": bool(replicated),
-                "check": float(check),
+                "replicated": replicated,
+                "check": check,
                 "params": [float(v) for v in np.asarray(m.params).ravel()],
             }
         _persist(stage_index=idx + 1, de_state=None)
@@ -452,25 +486,36 @@ def run_staged_tune(
     # looks on this substrate today, so a real winner must clear it. This is the price of
     # taking a max over N clusters — without it, promoting whichever cluster happens to
     # top the list promotes noise nearly every round.
-    noise_draws = [v["delta"] for v in marginals.values() if not v["replicated"]]
-    band = max([d for d in noise_draws if d > 0.0], default=0.0)
+    # Keep the existing conservative selection floor even if a scan crashed. Its
+    # penalty is not evidence of noise. A skipped (None) check is neither kind.
+    misses = [v for v in marginals.values() if v["replicated"] is False]
+    floor = max((v["delta"] for v in misses if v["delta"] > 0.0), default=0.0)
+    out.selection_floor = floor + min_improve
+    noise_draws = [
+        v["delta"]
+        for v in misses
+        if _gain(v["score"], orig_score) is not None
+        and _gain(v.get("check"), baseline_check) is not None
+    ]
+    out.noise_count = len(noise_draws)
+    out.noise_band = max([0.0, *noise_draws])
     if noise_draws:
         logger.info(
             "staged tune: noise band %.4f from %d non-replicating cluster(s) %s",
-            band,
+            out.noise_band,
             len(noise_draws),
             [round(d, 4) for d in noise_draws],
         )
     else:
-        logger.info("staged tune: no non-replicating clusters — noise band unmeasured (0.0)")
-    out.noise_band = band
+        logger.info("staged tune: noise band UNMEASURED — no valid non-replicating draws")
 
     for c in ordered:
         v = marginals.get(c)
         if v is None:
             continue
-        cleared = v["delta"] > band + min_improve
+        cleared = v["delta"] > out.selection_floor
         accepted = bool(v["replicated"]) and cleared
+        gain = _gain(v["score"], orig_score)
         out.stages.append(
             StageResult(
                 cluster=c,
@@ -478,17 +523,19 @@ def run_staged_tune(
                 score_after=v["score"],
                 accepted=accepted,
                 delta=v["delta"],
-                noise_band=band,
+                noise_band=out.noise_band,
                 cleared_band=cleared,
+                replicated=v["replicated"],
+                replication_delta=_gain(v.get("check"), baseline_check),
+                clearance=gain - out.selection_floor if gain is not None else None,
             )
         )
         if v["replicated"] and not cleared:
             logger.info(
-                "staged tune: %s replicated but its gain %.4f is inside the %.4f noise "
-                "band — not promoted",
+                "staged tune: %s replicated but its gain %.4f did not exceed the %.4f floor",
                 c,
                 v["delta"],
-                band,
+                out.selection_floor,
             )
 
     out.accepted_clusters = [s.cluster for s in out.stages if s.accepted]
@@ -501,6 +548,7 @@ def run_staged_tune(
         assert saved.final_score is not None
         best = np.asarray(saved.final_params, dtype=float)
         best_score = saved.final_score
+        out.joint_delta = saved.joint_delta
     elif len(out.accepted_clusters) == 1:
         only = marginals[out.accepted_clusters[0]]
         best = np.asarray(only["params"], dtype=float)
@@ -526,6 +574,8 @@ def run_staged_tune(
         top = max((marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"])
         best = np.asarray(top["params"], dtype=float)
         best_score = top["score"]
+        if joint is not None:
+            out.joint_delta = _gain(joint.score, best_score)
         if joint is not None and _checked_score(joint.score, joint_name) > best_score + min_improve:
             joint_ok, _ = _replicates(joint.params)
             if joint_ok:
@@ -571,6 +621,8 @@ def run_staged_tune(
 
     out.final_params = best
     out.final_score = best_score
+    if study is not None:
+        study.staged = out
     _persist(
         stage_index=len(ordered),
         de_state=None,

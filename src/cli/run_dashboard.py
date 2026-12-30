@@ -1485,7 +1485,10 @@ def run_with_dashboard(
     if (
         (
             state.backtest is not None
-            or (state.study is not None and (state.study.cases or state.study.searches))
+            or (
+                state.study is not None
+                and (state.study.cases or state.study.searches or state.study.staged is not None)
+            )
         )
         and not worker.is_alive()
         and state.error is None

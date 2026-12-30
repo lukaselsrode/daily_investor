@@ -418,6 +418,37 @@ def _diff_table(
     print("=" * 64)
 
 
+def staged_lines(staged, *, compact=False):
+    """The same score evidence for plain output and the scrollable Reliability view."""
+
+    def signed(value):
+        return "—" if value is None else f"{value:+.4f}"
+
+    yield "Staged score gains vs frozen incumbent (not returns)"
+    if staged.noise_count:
+        yield f"Noise band: {staged.noise_band:.4f} · measured n={staged.noise_count} (max non-replicating gain)"
+    else:
+        yield "Noise band: UNMEASURED · no valid non-replicating draws"
+    if staged.selection_floor > staged.noise_band + staged.min_improve:
+        yield "Failed checks raised the selection floor, not the noise band."
+    yield (
+        f"Clearance = search − {staged.selection_floor:.4f} floor "
+        f"(incl. min_improve {staged.min_improve:.4f})"
+    )
+    for i, stage in enumerate(staged.stages, 1):
+        scores = ""
+        if not compact and stage.search_gain is not None:
+            scores = f"  {stage.score_before:.4f} → {stage.score_after:.4f}"
+        yield f"{i}. {stage.cluster}{scores} · {stage.result}"
+        replication = "NOT TESTED" if stage.replicated is None else signed(stage.replication_delta)
+        yield (
+            f"  Search {signed(stage.search_gain)}  Replication {replication}  "
+            f"Clearance {signed(stage.clearance)}"
+        )
+    joint = signed(staged.joint_delta) if staged.joint_delta is not None else "UNMEASURED"
+    yield f"Joint search Δ vs best marginal: {joint}"
+
+
 def print_config_diff(best_params: np.ndarray, best_result: SimResult) -> None:
     """Display diff for a single-objective tune run."""
     print(f"\n{'=' * 64}")

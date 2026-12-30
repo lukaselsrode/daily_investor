@@ -550,15 +550,16 @@ def cmd_auto_tune_all(
         print(f"VERDICT: INCONCLUSIVE — data load failed: {exc}")
         return
 
-    _t = [time.time()]
+    stage_start = time.time()
     _progress.stage("Tune clusters", f"{len(sel)} clusters + final joint re-tune · {profile}")
     _stage_bar = _progress.open_track(len(sel) + 1, "Tune stages", "stages")
     _seen = [0]
 
     def _cb(done: int, total: int, label: str) -> None:
+        nonlocal stage_start
         now = time.time()
-        print(f"  [{done}/{total}] {label}  ({elapsed(now - _t[-1])})", flush=True)
-        _t.append(now)
+        print(f"  [{done}/{total}] {label}  ({elapsed(now - stage_start)})", flush=True)
+        stage_start = now
         _stage_bar.advance(max(done - _seen[0], 0), note=label)
         _seen[0] = max(done, _seen[0])
 
@@ -581,15 +582,10 @@ def cmd_auto_tune_all(
         return
     finally:
         _stage_bar.close()
-    print("\nGroup scores before and after tuning (scores are not returns)")
-    for row in staged.trace_df().to_dict("records"):
-        print(f"{row['stage']}. {row['cluster']}  ·  {row['result']}")
-        print(
-            f"   {row['score before']:.4f} → {row['score after']:.4f}  "
-            f"Change: {row['Δ']:+.4f}  Noise band: {row['noise band']:.4f}"
-        )
+    print()
+    for line in _t.staged_lines(staged):
+        print(line)
     print(f"Robustness score: {staged.baseline_score:.4f} → {staged.final_score:.4f}")
-    print(f"Noise band: {staged.noise_band:.4f} (largest improvement that did not repeat)")
     if staged.promotion_blocked_reason:
         print(
             textwrap.fill("Keeping current settings: " + staged.promotion_blocked_reason, width=78)
@@ -601,7 +597,7 @@ def cmd_auto_tune_all(
             )
         )
     else:
-        print("Keeping current settings. No repeatable gain exceeded the noise band.")
+        print("Keeping current settings. No repeatable gain exceeded the selection floor.")
 
     _progress.stage("Validate", "checking results across time windows")
     print("\nChecking paired standard/mixed holdout …", flush=True)

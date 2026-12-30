@@ -6,10 +6,14 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from core import progress
+
+if TYPE_CHECKING:
+    from .staged_tune import StagedTuneResult
 
 
 def current():
@@ -97,6 +101,7 @@ class Study:
     history: dict = field(default_factory=dict)
     source: str = ""
     anchor: float | None = None
+    staged: StagedTuneResult | None = None
 
     def live(self):
         # Only the worker appends; copy the visible tail for one consistent frame.

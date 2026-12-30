@@ -205,6 +205,8 @@ class TuneCheckpoint:
     # tuned against the FROZEN incumbent, so a resume can rebuild the noise band and the
     # promotion decision without re-running completed clusters.
     marginals: dict = field(default_factory=dict)
+    # A losing joint search cannot be reconstructed from the retained winner.
+    joint_delta: float | None = None
 
 
 def validate_anchors(
