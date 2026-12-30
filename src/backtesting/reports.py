@@ -18,27 +18,52 @@ def format_stock_buys(result: SimResult) -> str:
     )
 
 
+def print_return_summary(report: BacktestReport) -> None:
+    """Compare matched contribution-adjusted periods, not balances or deposits."""
+    print("Returns exclude deposits. Maximum drawdown is the largest drop from a peak.")
+    print(
+        f"{'Period':<12}{'Return':>10}{'Benchmark':>12}{'Drawdown':>11}"
+        f"{'Sharpe':>9}{'Calmar':>9}{'Opens':>8}"
+    )
+    for label, sim, benchmark in (
+        ("Training", report.train_result, report.train_benchmark_twr),
+        ("Validation", report.validation_result, report.val_benchmark_twr),
+    ):
+        if sim is None:
+            print("No separate validation period in this run.")
+            continue
+        print(
+            f"{label:<12}{sim.total_return:>+10.2%}{benchmark:>+12.2%}"
+            f"{sim.max_drawdown:>11.2%}{sim.sharpe:>9.3f}{sim.calmar:>9.3f}{sim.trades_made:>8,}"
+        )
+
+
 def print_backtest_report(report: BacktestReport) -> None:
     """Print a formatted BacktestReport to stdout."""
     r = report
     tr = r.train_result
     print(f"\n{'=' * 64}")
-    print(f"BACKTEST REPORT  [{r.mode}  sel={r.universe_selection}  bias={r.lookahead_bias_level}]")
+    print("BACKTEST REPORT")
+    print(f"  Universe: {r.mode.replace('_', ' ')}")
+    print(f"  Selection: {r.universe_selection.replace('_', ' ')}")
+    print(f"  Lookahead risk: {r.lookahead_bias_level}")
     print(f"{'=' * 64}")
     val_days = len(r.validation_result.equity_curve) if r.validation_result is not None else 0
     split = f" ({r.n_days} train / {val_days} validation)" if val_days else ""
-    print(f"  Universe: {r.n_symbols} symbols, {r.n_days + val_days} trading days{split}")
+    print(f"  {r.n_symbols:,} symbols, {r.n_days + val_days} trading days{split}\n")
+    print_return_summary(r)
+    print("TWR = time-weighted return. Opens count new positions, not repeat buys.\n")
 
     pc = r.peer_config or {}
     blend = pc.get("blend", {}) or {}
     engine = r.scoring_engine_version or "peer-1"
     print(
         f"  Scoring engine: {engine}"
-        f" (industry={blend.get('industry_relative', 0.0):.2f}"
+        f"\n    Peer weights (industry={blend.get('industry_relative', 0.0):.2f}"
         f" / sector={blend.get('sector_relative', 0.0):.2f}"
         f" / market={blend.get('market_relative', 0.0):.2f}"
-        f", min_group={pc.get('min_group_size', '?')},"
-        f" method={pc.get('method', 'percentile')})"
+        f")\n    Minimum group size: {pc.get('min_group_size', '?')}"
+        f"  Method: {pc.get('method', 'percentile')}"
     )
 
     pool = tr.pool_diagnostics
@@ -190,9 +215,10 @@ def print_comparison_report(comparison: dict) -> None:
     bench = comparison.get("_benchmark_return", 0.0)
     n_days = comparison.get("_n_days", "?")
     print(f"\n{'=' * 72}")
-    print(f"CANDIDATE SELECTION MODE COMPARISON  ({n_days}d train)  bench={bench:+.1%}")
+    print(f"Candidate selection  ·  {n_days} training days  ·  Benchmark: {bench:+.1%}")
+    print("DD = maximum drawdown. Pool = candidates. Momentum is the pool average.")
     print(f"{'=' * 72}")
-    hdr = f"  {'Mode':<22}  {'Return':>8}  {'Sharpe':>7}  {'DD':>7}  {'Trades':>7}  {'Cands':>6}  {'AvgMom':>7}"
+    hdr = f"  {'Mode':<22}  {'Return':>8}  {'Sharpe':>7}  {'DD':>7}  {'Opens':>7}  {'Pool':>6}  {'Momentum':>8}"
     print(hdr)
     print("  " + "-" * 68)
     labels = {
@@ -207,6 +233,6 @@ def print_comparison_report(comparison: dict) -> None:
         p = comparison[key]["pool"]
         print(
             f"  {name:<22}  {s.total_return:>+8.2%}  {s.sharpe:>+7.3f}  "
-            f"{s.max_drawdown:>7.2%}  {s.trades_made:>7d}  {p.n_candidates:>6d}  {p.avg_momentum:>+7.2f}"
+            f"{s.max_drawdown:>7.2%}  {s.trades_made:>7d}  {p.n_candidates:>6d}  {p.avg_momentum:>+8.2f}"
         )
     print("=" * 72)

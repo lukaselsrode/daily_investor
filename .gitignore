@@ -10,6 +10,7 @@ build/
 
 # Virtual environment
 .venv/
+.venv.broken_*/
 venv/
 env/
 

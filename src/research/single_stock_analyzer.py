@@ -8,7 +8,7 @@ testable module. Given a symbol (and an optional leveraged-ETF symbol) it return
   * latest portfolio exposure from the most recent ``data/holdings_*.csv``
   * the repo's cached ``agg_data`` row (factor scores / value metric)
   * yfinance price/trend, fundamentals, news, and an options-surface summary
-  * a social scan (Reddit OAuth/JSON/RSS + X official API) via ``data.social_sentiment``,
+  * a social scan (Reddit OAuth + X official API) via ``data.social_sentiment``,
     with the existing transparent spam/dedupe filters — social items are treated as ordinary
     sourced evidence (provenance preserved), never as a separate pre-aggregated score
   * leveraged-ETF diagnostics (realized daily beta/correlation, and cumulative return vs a
@@ -417,7 +417,7 @@ def social_scan(
     x_limit: int = 100,
     now_ts: float | None = None,
 ) -> SocialScan:
-    """Bounded Reddit + X scan for a single name. Uses the existing fetchers (Reddit OAuth/JSON/RSS,
+    """Bounded Reddit + X scan for a single name. Uses the existing fetchers (Reddit OAuth,
     X official API only when X_BEARER_TOKEN is set) and the transparent spam/dedupe filter. Items
     are sourced evidence — no pre-aggregated bullish/bearish label is produced for downstream use.
     """

@@ -5,11 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections import defaultdict
+from math import isfinite
 from pathlib import Path
 from statistics import median
 from threading import Event
 
 from core import progress
+from core.display import format_age, source_name
 from data import cache, fmp_refresh, freshness
 from data import fmp_client as fmp
 
@@ -91,16 +93,45 @@ def inventory():
             )
         except (ValueError, OSError, TypeError, KeyError, AttributeError):
             continue
-    yield "Data Freshness   ·   offline inventory   ·   no provider calls"
-    yield "Source                        Stored   In TTL   Due/unknown   Median     Oldest"
-    for kind, records in sorted(rows.items()):
-        ages = [a for a, _ in records if a >= 0]
-        fresh = sum(ok for _, ok in records)
-        stats = f"{median(ages):8.1f}h {max(ages):9.1f}h" if ages else " unknown"
-        yield f"{kind:<28} {len(records):7,} {fresh:8,} {len(records) - fresh:13,} {stats}"
+    yield from _inventory_lines(rows)
+
+    from data.wsb import activity
+
+    summary = activity()
+    if summary:
+        yield ""
+        yield f"Last WallStreetBets snapshot  ·  {summary}"
+
+
+def _inventory_lines(rows):
+    yield "Data freshness  ·  Offline, no provider calls"
     if not rows:
-        yield "No stored inputs found. Start with a full fetch-data."
-    yield "Check ages only. Session bars, earnings events and priority news are revalidated on use."
+        yield "No stored inputs found. Run make fetch-data to get started."
+        return
+
+    counts = {kind: sum(ok for _, ok in records) for kind, records in rows.items()}
+    total = sum(map(len, rows.values()))
+    fresh = sum(counts.values())
+    noun = "entry" if total == 1 else "entries"
+    yield f"{fresh:,} of {total:,} {noun} fresh ({fresh / total:.1%})  ·  {total - fresh:,} due"
+    yield ""
+    layout = "{:<21}  {:>7} {:>7} {:>7}  {:>14}  {:>14}"
+    yield layout.format("Source", "Stored", "Fresh", "Due", "Median age", "Oldest age")
+    for kind, records in sorted(rows.items()):
+        ages = [a for a, _ in records if a >= 0 and isfinite(a)]
+        stored, fresh = len(records), counts[kind]
+        yield layout.format(
+            source_name(kind),
+            f"{stored:,}",
+            f"{fresh:,}",
+            f"{stored - fresh:,}",
+            format_age(median(ages)) if ages else "unknown",
+            format_age(max(ages)) if ages else "unknown",
+        )
+    yield ""
+    yield "Age is time since the cache check or coverage date, not the filing date."
+    yield "Fresh means within the source's refresh window. Due includes unknown ages."
+    yield "Session prices, earnings events and priority news are checked again on use."
 
 
 def refresh_only(target):

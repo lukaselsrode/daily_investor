@@ -434,3 +434,46 @@ def test_offline_inventory_includes_legacy_and_unknown(tmp_path, monkeypatch):
     row = next(r for r in data_status.inventory() if "FMP earnings" in r)
     assert row.split()[2:5] == ["1", "0", "1"]
     assert not pc.ROOT.exists()
+
+
+@pytest.mark.parametrize(
+    ("hours", "label"),
+    [
+        (0, "today"),  # date-only records do not imply a check just now
+        (1 / 120, "<1 min"),
+        (0.5, "30 min"),
+        (3.7, "3 hr 42 min"),
+        (23.999, "23 hr 59 min"),
+        (24, "1 day"),
+        (28, "1 day 4 hr"),
+        (120, "5 days"),
+        (145.4, "6 days 1 hr"),
+        (4968, "207 days"),
+    ],
+)
+def test_inventory_age_uses_readable_units(hours, label):
+    from core.display import format_age
+
+    assert format_age(hours) == label
+
+
+def test_inventory_explains_check_ages_and_counts_unknowns(monkeypatch):
+    from data import data_status, market_structure, news
+
+    monkeypatch.setattr(market_structure, "_load_cache", pd.DataFrame)
+    monkeypatch.setattr(news, "_tail_ttl_hours", lambda: 24)
+    monkeypatch.setattr(pc, "now", lambda: 1_800_000_000)
+    stamps = {"A": pc.now() - 3600, "B": pc.now() - 86400, "C": None}
+    monkeypatch.setattr(news, "_load_fetch_state", lambda *_: stamps)
+    text = "\n".join(data_status.inventory())
+    assert "1 of 3 entries fresh" in text and "2 due" in text
+    assert "Median age" in text and "Oldest age" in text
+    assert "12 hr 30 min" in text and "1 day" in text
+    assert "TTL" not in text and max(map(len, text.splitlines())) <= 80
+    stamps.clear()
+    stamps["C"] = None
+    row = next(line for line in data_status.inventory() if line.startswith("News"))
+    assert row.split()[-5:] == ["1", "0", "1", "unknown", "unknown"]
+    stamps.clear()
+    empty = "\n".join(data_status.inventory())
+    assert "No stored inputs" in empty and "Median age" not in empty

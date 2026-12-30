@@ -23,6 +23,7 @@ import pandas as pd
 import robin_stocks.robinhood as rb
 import yfinance as yf
 
+from core.display import format_age
 from core.utils import run_async
 from data.cache import read_data_as_pd, read_recent_data_as_pd, store_data_as_csv
 
@@ -579,7 +580,7 @@ def _is_degraded_fetch(fetched: dict[str, list], prev_articles: dict[str, list[d
 
 
 def _enrich_news_with_social(news_df: pd.DataFrame) -> pd.DataFrame:
-    """ALWAYS merge normalized Reddit/X social items into the news frame (same
+    """Merge available Reddit/X social items into the news frame (same
     ["symbol","news"] schema) so the active-sleeve sentiment substrate carries social
     provenance.
 
@@ -594,9 +595,7 @@ def _enrich_news_with_social(news_df: pd.DataFrame) -> pd.DataFrame:
             return news_df
         from data.social_sentiment import enrich_news_with_social
 
-        merged = enrich_news_with_social(news_df=news_df)
-        logger.info("News enriched with social items (Reddit/X provenance).")
-        return merged
+        return enrich_news_with_social(news_df=news_df)
     except Exception as exc:
         logger.warning("social news enrichment skipped: %s", exc)
         return news_df
@@ -797,7 +796,7 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
             age_h = (time.time() - scraped_at) / 3600.0 if scraped_at is not None else None
             if session:
                 session.note("News", age_h * 3600 if age_h is not None else None, hit=len(cached))
-            age_txt = f"{age_h:.1f}h old" if age_h is not None else "age unknown"
+            age_txt = f"age: {format_age(age_h)}"
             logger.info(
                 "--skip-fetch-news: reusing latest cached news (%d symbols, %s).",
                 len(cached),
@@ -805,8 +804,8 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
             )
             if age_h is None or age_h > NEWS_SKIP_FETCH_WARN_HOURS:
                 msg = (
-                    f"--skip-fetch-news: cached news is {age_txt} "
-                    f"(> {NEWS_SKIP_FETCH_WARN_HOURS:g}h) — the sentiment gate is reading "
+                    f"--skip-fetch-news: cached news ({age_txt}) "
+                    f"(limit: {format_age(NEWS_SKIP_FETCH_WARN_HOURS)}) — sentiment is reading "
                     "stale headlines; run once without --skip-fetch-news."
                 )
                 logger.warning(msg)
@@ -841,7 +840,7 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
         if _is_valid_news_scrape(cached):
             print(
                 f"News: reusing recent cached scrape ({len(cached)} symbols, "
-                f"<{NEWS_MAX_AGE_HOURS:g}h old) — skipping fetch. "
+                f"under {format_age(NEWS_MAX_AGE_HOURS)} old) — skipping fetch. "
                 "Set NEWS_FORCE_REFETCH=1 to force."
             )
             if session:
@@ -890,7 +889,7 @@ def _refresh_news_df(tickers: list[str]) -> pd.DataFrame | None:
     if reuse:
         _note(
             f"News: fetching {len(to_fetch):,} tickers (priority tier + stale tail); "
-            f"reusing {len(reuse):,} tail tickers fetched <{_tail_ttl_hours():g}h ago"
+            f"reusing news for {len(reuse):,} symbols checked within {format_age(_tail_ttl_hours())}"
         )
 
     started = time.monotonic()

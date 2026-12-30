@@ -15,6 +15,7 @@ from threading import Event
 import pandas as pd
 
 from core import progress
+from core.display import source_name
 from data import fmp_client as fmp
 from data.background import serial_mode
 from data.fmp_ops import STATEMENT_KINDS
@@ -362,11 +363,16 @@ def catch_up(*, dry_run: bool) -> tuple[str, bool]:
         delayed = []
         tasks = plan(symbols, today, payers, held, delayed=delayed)
         counts = Counter(kind for _, kind in tasks)
-        return (
-            f"{len(symbols):,} symbols · {len(tasks):,} due · {len(delayed):,} on cooldown\n"
-            + " · ".join(f"{k}: {counts[k]:,}" for k in TTL),
-            True,
-        )
+        lines = [
+            f"{len(symbols):,} scored symbols  ·  {len(tasks):,} due checks  ·  {len(delayed):,} waiting to retry",
+            "",
+        ]
+        for kind in TTL:
+            label = source_name("FMP " + kind).removeprefix("FMP ").capitalize()
+            lines.append(f"  {label:<22} {counts[kind]:>8,}")
+        if tasks:
+            lines.append("\nRun make fmp-catch-up to refresh due data without trading.")
+        return "\n".join(lines), True
     progress.stage(progress.DATA_FRESHNESS, f"Catch-up · {len(symbols):,} symbols")
     report, finished = _refresh(symbols, today, payers, held, None)
     progress.stage_result(progress.DATA_FRESHNESS, report, warning=not finished)

@@ -321,6 +321,7 @@ class SocialNewsConfig:
     x_limit: int = 50
     core_universe: tuple[str, ...] = ("SPY", "QQQ")
     disable_social_news_enrichment: bool = False
+    wsb_activity_fallback: bool = True
     reddit_comments_enrich: bool = False
     reddit_comments_top_posts: int = 3
     reddit_comments_per_post: int = 5

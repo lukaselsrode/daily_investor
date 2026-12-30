@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import textwrap
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -177,7 +178,11 @@ def _horizon(pairs, days, through, sessions, prices):
     line = f"  {days}d matched={n} dates={len(by_date)}"
     if n:
         line += f" date mean={mean(mean(v) for v in by_date.values()):+.2f} pp"
-    return line + " " + _counts(excluded, ("immature", "missing_spy", "missing_price")), n
+    if excluded:
+        line += "\n    Excluded: " + "  ".join(
+            f"{key}={value}" for key, value in excluded.items() if value
+        )
+    return line, n
 
 
 def _counts(counts, keys):
@@ -196,29 +201,38 @@ def report(now: datetime | None = None) -> str:
     excluded = Counter()
     groups = _groups(excluded)
     lines = [
-        "Sentiment shadow | offline, same-notional decisions, not verified fills; never for live use",
-        f"Adjusted close: alternative minus selected, equal ET date weight through {through} (SPY sessions)",
-        _counts(
-            excluded, ("no_shadow", "incomplete", "duplicate", "invalid_reports", "invalid_passes")
-        ),
+        f"Sentiment comparison  ·  Offline through {through:%b %d, %Y} (Eastern)",
+        "Equal-dollar decisions, not verified fills. Not for live use.",
+        "Return gap = alternative minus selected, in percentage points (pp).",
+        "Each date counts equally. Positive means the alternative did better.",
     ]
+    if excluded["no_shadow"]:
+        lines.append(f"Reports without saved comparisons: {excluded['no_shadow']:,}")
+    if groups or any(v for k, v in excluded.items() if k != "no_shadow"):
+        lines.append("Skipped: " + _counts(excluded, ("incomplete", "duplicate")))
+        lines.append("         " + _counts(excluded, ("invalid_reports", "invalid_passes")))
     mature = 0
     sessions = sorted(prices("SPY")) if groups else []
     for (model, prompt, config, mode, threshold), passes in sorted(groups.items()):
         counts = Counter()
         dates = len({day for day, _ in passes})
         pairs = [pair for day, rows in passes for pair in _pairs(day, rows, counts)]
-        lines.append(
-            f"model={model} prompt={prompt} config={config} mode={mode} threshold={threshold}"
-        )
-        lines.append(
-            f"  passes={len(passes)} dates={dates} repeats={len(passes) - dates} pairs={len(pairs)} "
-            + _counts(counts, (*_GATES, "unpaired", "invalid_rows"))
+        lines.extend(
+            [
+                "",
+                f"model={model}  mode={mode}  threshold={threshold}",
+                f"prompt={prompt}  config={config}",
+                f"  passes={len(passes)} dates={dates} repeats={len(passes) - dates} pairs={len(pairs)}",
+                "  Sentiment: " + _counts(counts, _GATES),
+                "  Excluded: " + _counts(counts, ("unpaired", "invalid_rows")),
+            ]
         )
         for days in (7, 30, 90):
             line, n = _horizon(pairs, days, through, sessions, prices)
             mature += n
             lines.append(line)
     if not mature:
-        lines.append("No mature matched data.")
-    return "\n".join(lines)
+        lines.append("No mature matched data. No return comparison is available yet.")
+    if groups:
+        lines.append("Immature = not enough time has passed. Missing prices are not zero returns.")
+    return "\n".join(textwrap.fill(line, width=78, subsequent_indent="    ") for line in lines)

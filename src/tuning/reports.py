@@ -271,20 +271,20 @@ def _diff_table(
     mom_raw = np.abs(best_params[10:16])
     mom_norm = mom_raw / max(mom_raw.sum(), 1e-9)
 
-    header = f"AVERAGED CONFIG ({label})" if label else "SUGGESTED CONFIG"
+    header = f"PROPOSED SETTINGS ({label})" if label else "SUGGESTED CONFIG"
     print(f"\n{'=' * 64}")
     print(header)
     print("=" * 64)
 
     if sharpe_ref:
         print(
-            f"  Sharpe run:  ret={sharpe_ref.total_return:+.1%}  "
-            f"sharpe={sharpe_ref.sharpe:+.3f}  trades={sharpe_ref.trades_made}"
+            f"  Sharpe run:  return {sharpe_ref.total_return:+.1%}  "
+            f"Sharpe {sharpe_ref.sharpe:+.3f}  opens {sharpe_ref.trades_made:,}"
         )
     if calmar_ref:
         print(
-            f"  Calmar run:  ret={calmar_ref.total_return:+.1%}  "
-            f"calmar={calmar_ref.calmar:+.3f}  trades={calmar_ref.trades_made}"
+            f"  Calmar run:  return {calmar_ref.total_return:+.1%}  "
+            f"Calmar {calmar_ref.calmar:+.3f}  opens {calmar_ref.trades_made:,}"
         )
     print()
 
@@ -351,7 +351,7 @@ def _diff_table(
                 (f"candidate_selection.{_cs_field}", float(cur[_idx]), float(best_params[_idx]))
             )
 
-    print("CHANGES  (> 1% relative)")
+    print("Settings changing by more than 1%  ·  Current → Proposed")
     print("-" * 64)
     any_change = False
     for lbl, old, new in rows:
@@ -364,14 +364,14 @@ def _diff_table(
         print("  (no meaningful changes)")
 
     if sharpe_params is not None and calmar_params is not None:
-        print("\nPARAMETER STABILITY  (|sharpe_opt - calmar_opt|)")
+        print("\nStability: absolute difference between Sharpe and Calmar settings")
         print("-" * 64)
         for i, name in enumerate(PARAM_NAMES):
             spread = abs(float(sharpe_params[i]) - float(calmar_params[i]))
             if spread > 0.05:
                 print(f"  {name:<36}  spread={spread:.4f}  ⚠ unstable")
 
-    print("\nconfig.yaml SNIPPET")
+    print("\nConfiguration excerpt (values only, not a write confirmation)")
     print("-" * 64)
     print("score_weights:")
     for key, val in zip(["value", "quality", "income", "momentum"], norm_sw):
@@ -420,7 +420,7 @@ def print_config_diff(best_params: np.ndarray, best_result: SimResult) -> None:
         f"  Calmar:      {best_result.calmar:+.3f}\n"
         f"  Total return:{best_result.total_return:+.1%}\n"
         f"  Max drawdown:{best_result.max_drawdown:.1%}\n"
-        f"  Trades:      {best_result.trades_made}\n"
+        f"  New positions: {best_result.trades_made:,}\n"
     )
     _diff_table(best_params)
 

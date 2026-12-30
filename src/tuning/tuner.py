@@ -713,25 +713,23 @@ def run_candidate_tournament(
 
 
 def _print_tournament_table(rows: list[dict], selected_id: str | None) -> None:
-    print(
-        f"\n{'candidate_id':<22} {'source':<15} {'val_exc':>8} {'vs_inc':>8} {'sharpe':>7} "
-        f"{'calmar':>7} {'maxDD':>7} {'turn':>6} {'gates':>6} {'score':>8}"
-    )
-    for r in rows:
-        m = r.get("metrics")
-        src = r.get("source", "")
-        mark = " ◀ selected" if r["candidate_id"] == selected_id else ""
-        if m is None:
-            print(
-                f"{r['candidate_id']:<22} {src:<15} {'—':>8} {'—':>8} {'—':>7} {'—':>7} "
-                f"{'—':>7} {'—':>6} {'FAIL':>6} {'—':>8}{mark}"
-            )
+    print("\nValidation candidates (candidate_id and source)")
+    print("Excess = ahead of benchmark. Change = vs. current settings.")
+    for row in rows:
+        metrics = row.get("metrics")
+        mark = "  ·  selected" if row["candidate_id"] == selected_id else ""
+        status = "PASS" if metrics is not None and row["gates_passed"] else "FAIL"
+        print(f"{status}  {row['candidate_id']}  ·  {row.get('source', '')}{mark}")
+        if metrics is None:
+            print("  No validation metrics available.")
             continue
         print(
-            f"{r['candidate_id']:<22} {src:<15} {m['val_excess']:>+8.2%} {m['val_excess_vs_incumbent']:>+8.2%} "
-            f"{m['val_sharpe']:>7.2f} {m['val_calmar']:>7.2f} {m['val_max_drawdown']:>7.1%} "
-            f"{m['val_turnover']:>6.2f} {'PASS' if r['gates_passed'] else 'FAIL':>6} "
-            f"{r['score']:>+8.4f}{mark}"
+            f"  Excess: {metrics['val_excess']:+.2%}  Change: {metrics['val_excess_vs_incumbent']:+.2%}  "
+            f"Drawdown: {metrics['val_max_drawdown']:.1%}"
+        )
+        print(
+            f"  Sharpe: {metrics['val_sharpe']:.2f}  Calmar: {metrics['val_calmar']:.2f}  "
+            f"Turnover: {metrics['val_turnover']:.2f}  Score: {row['score']:+.4f}"
         )
 
 

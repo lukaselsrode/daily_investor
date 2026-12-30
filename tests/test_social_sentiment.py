@@ -41,7 +41,10 @@ def _isolate(tmp_path, monkeypatch):
     # Redirect cache to tmp so tests never touch the real data dir or stale cache.
     monkeypatch.setattr(ss, "_CACHE_DIR", tmp_path / "social_cache")
     monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
-    # Clear Reddit OAuth creds by default so anonymous-path tests never hit oauth.reddit.com.
+    import data.cache as cache
+    monkeypatch.setattr(cache, "DATA_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(ss, "_app_token", None)
+    # No user credentials or shared cache may affect offline tests.
     for _v in ("REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET", "REDDIT_USER_AGENT"):
         monkeypatch.delenv(_v, raising=False)
 
@@ -86,6 +89,7 @@ def test_score_social_wsb_slang_terms_without_ticker_noise():
 
 
 def test_fetch_reddit_parses_and_caches(monkeypatch):
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     monkeypatch.setattr(ss.requests, "get", lambda *a, **k: _FakeResp(_reddit_payload()))
     posts = ss.fetch_reddit_posts(limit=10)
     assert len(posts) == 4
@@ -97,39 +101,18 @@ def test_fetch_reddit_parses_and_caches(monkeypatch):
 
 
 def test_fetch_reddit_fails_closed(monkeypatch):
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     def _boom(*a, **k):
         raise ss.requests.RequestException("no network")
     monkeypatch.setattr(ss.requests, "get", _boom)
     assert ss.fetch_reddit_posts(limit=10) == []
 
 
-def test_fetch_reddit_falls_back_to_atom_feed(monkeypatch):
-    """Reddit often blocks anonymous JSON with 403; the public Atom feed keeps live runs usable."""
-    atom = """<?xml version="1.0" encoding="UTF-8"?>
-    <feed xmlns="http://www.w3.org/2005/Atom">
-      <entry>
-        <title>SPY calls into close</title>
-        <content type="html">QQQ moon</content>
-        <updated>2023-01-15T12:00:00+00:00</updated>
-        <author><name>u/tester</name></author>
-        <link href="https://www.reddit.com/r/wallstreetbets/comments/abc/test/" />
-      </entry>
-    </feed>"""
-
-    calls = []
-
-    def _fake_get(url, **kwargs):
-        calls.append(url)
-        if url.endswith(".json"):
-            raise ss.requests.HTTPError("blocked")
-        return _FakeResp(atom)
-
-    monkeypatch.setattr(ss.requests, "get", _fake_get)
-    posts = ss.fetch_reddit_posts(limit=10)
-    assert len(posts) == 1
-    assert posts[0]["title"] == "SPY calls into close"
-    assert posts[0]["permalink"].startswith("https://www.reddit.com/")
-    assert any(url.endswith(".rss") for url in calls)
+def test_no_anonymous_reddit_requests(monkeypatch):
+    monkeypatch.setattr(ss.requests, "get", lambda *a, **kw: pytest.fail("anonymous request"))
+    monkeypatch.setattr(ss.requests, "post", lambda *a, **kw: pytest.fail("unexpected auth"))
+    assert ss.fetch_reddit_posts() == []
+    assert ss.fetch_reddit_comments("xyz") == []
 
 
 def test_fetch_x_skips_without_token():
@@ -290,27 +273,46 @@ def test_fetch_reddit_uses_official_oauth_when_creds_present(monkeypatch):
     assert posts[0]["api_source"] == "reddit_oauth" and posts[0]["score"] == 12
 
 
-def test_fetch_reddit_oauth_falls_back_to_public_json_on_token_error(monkeypatch):
-    """If OAuth creds are present but the token call fails, fetch falls back to public JSON
-    (then Atom/RSS). Proves the fallback ORDER without requiring a browser/HTML path."""
+def test_failed_auth_never_replays_anonymous_or_logs_credentials(monkeypatch, caplog):
     monkeypatch.setenv("REDDIT_CLIENT_ID", "cid")
     monkeypatch.setenv("REDDIT_CLIENT_SECRET", "secret")
 
-    def _boom_post(*a, **k):
-        raise ss.requests.HTTPError("401 unauthorized")
+    def refuse(*a, **kw):
+        raise ss.requests.HTTPError("sensitive-url", response=type("Response", (), {"status_code": 403})())
 
-    def _fake_get(url, headers=None, params=None, timeout=None):
-        assert url.endswith(".json"), f"should hit public JSON, got {url}"
-        return _FakeResp({"data": {"children": [
-            {"data": {"title": "QQQ puts", "selftext": "", "score": 5, "num_comments": 1,
-                      "permalink": "/r/wsb/j", "created_utc": 1.7e9}}]}})
+    monkeypatch.setattr(ss.requests, "post", refuse)
+    monkeypatch.setattr(ss.requests, "get", lambda *a, **kw: pytest.fail("anonymous request"))
+    assert ss.fetch_reddit_posts() == []
+    assert "HTTP 403" in caplog.text and "sensitive-url" not in caplog.text
 
-    monkeypatch.setattr(ss.requests, "post", _boom_post)
-    monkeypatch.setattr(ss.requests, "get", _fake_get)
 
-    posts = ss.fetch_reddit_posts(limit=10)
-    assert len(posts) == 1 and posts[0]["title"] == "QQQ puts"
-    assert posts[0]["api_source"] == "reddit_json"
+def test_token_reuse_renewal_and_expiry(monkeypatch):
+    monkeypatch.setenv("REDDIT_CLIENT_ID", "cid")
+    monkeypatch.setenv("REDDIT_CLIENT_SECRET", "secret")
+    minted, used = [], []
+    clock = [100]
+    monkeypatch.setattr(ss.time, "monotonic", lambda: clock[0])
+
+    def issue(*a, **kw):
+        minted.append(str(len(minted) + 1))
+        return _FakeResp({"access_token": minted[-1], "expires_in": 3600})
+
+    def get(url, headers, **kw):
+        used.append(headers["Authorization"])
+        if len(used) == 2:
+            response = ss.requests.Response()
+            response.status_code = 401
+            return response
+        return _FakeResp(_reddit_payload())
+
+    monkeypatch.setattr(ss.requests, "post", issue)
+    monkeypatch.setattr(ss.requests, "get", get)
+    assert ss.fetch_reddit_posts()
+    assert ss.fetch_reddit_posts(listing="new")
+    clock[0] += 3600
+    assert ss.fetch_reddit_posts(subreddit="stocks")
+    assert used == ["bearer 1", "bearer 1", "bearer 2", "bearer 3"]
+    assert len(minted) == 3
 
 
 def _comments_payload():
@@ -327,6 +329,7 @@ def _comments_payload():
 
 def test_fetch_reddit_comments_parses(monkeypatch):
     """Comments fetch parses top-level (t1) comment bodies/scores and skips load-more nodes."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     monkeypatch.setattr(ss.requests, "get", lambda *a, **k: _FakeResp(_comments_payload()))
     comments = ss.fetch_reddit_comments("abc", limit=5)
     assert len(comments) == 2, comments
@@ -336,6 +339,7 @@ def test_fetch_reddit_comments_parses(monkeypatch):
 
 def test_fetch_reddit_comments_fail_closed(monkeypatch):
     """Comments fetch fails closed: network error → []; empty id → [] with no request at all."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     def _boom(*a, **k):
         raise ss.requests.RequestException("no net")
     monkeypatch.setattr(ss.requests, "get", _boom)
@@ -487,16 +491,12 @@ def test_x_normalized_pub_date_reflects_created_at():
     assert items[0]["pub_date"].startswith("2023-01-15"), items[0]["pub_date"]
 
 
-def test_reddit_rss_updated_parses_timestamp():
-    """Atom <updated> must parse to a real created_utc so RSS-fallback posts are day-of filterable."""
-    atom = ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
-            '<entry><title>SPY calls</title><updated>2025-06-14T12:00:00+00:00</updated>'
-            '<link href="https://www.reddit.com/r/wsb/z"/></entry></feed>')
-    posts = ss._parse_reddit_rss(atom, 10)
-    assert posts and posts[0]["created_utc"] > 0
-    import datetime as _dt
-    got = _dt.datetime.fromtimestamp(posts[0]["created_utc"], _dt.timezone.utc).date().isoformat()
-    assert got == "2025-06-14", got
+def test_empty_listing_does_not_hide_recovery(monkeypatch):
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
+    data = iter([{"data": {"children": []}}, _reddit_payload()])
+    monkeypatch.setattr(ss.requests, "get", lambda *a, **kw: _FakeResp(next(data)))
+    assert not ss.fetch_reddit_posts()
+    assert ss.fetch_reddit_posts()[0]["created_utc"] > 0
 
 
 def test_hardening_lowercase_cashtags_normalized():
@@ -526,19 +526,10 @@ def test_reddit_comments_uses_oauth_bearer_when_creds_present(monkeypatch):
     assert captured["headers"].get("Authorization") == "bearer TKN"
 
 
-def test_reddit_comments_public_json_without_creds(monkeypatch):
-    """Without creds, it falls back to public JSON (no bearer) — the path that 403s server-side,
-    which is exactly why REDDIT_CLIENT_ID/SECRET are needed for reliable daily-thread comments."""
-    captured = {}
-
-    def fake_get(url, headers=None, params=None, timeout=None):
-        captured["url"] = url
-        return _FakeResp([{}, {"data": {"children": []}}])
-
-    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: None)
-    monkeypatch.setattr(ss.requests, "get", fake_get)
-    ss.fetch_reddit_comments("xyz789", limit=3, allow_fetch=True)
-    assert captured["url"] == "https://www.reddit.com/comments/xyz789.json"
+def test_missing_auth_does_not_cache_empty_comments(monkeypatch):
+    assert not ss.fetch_reddit_comments("xyz789")
+    monkeypatch.setattr(ss.requests, "get", lambda *a, **kw: _FakeResp(_comments_payload()))
+    assert ss.fetch_reddit_comments("xyz789", limit=5, bearer_token="fake")
 
 
 def test_no_praw_dependency_added():
@@ -599,6 +590,7 @@ def test_engagement_weight_bounded_and_monotone():
 def test_parse_comments_captures_vote_signals(monkeypatch):
     """The comment parser captures the vote signals upvote-scoring needs: score, score_hidden, and
     controversiality (defaulting safely when Reddit omits them)."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     payload = [
         {"kind": "Listing", "data": {"children": []}},
         {"kind": "Listing", "data": {"children": [
@@ -627,6 +619,7 @@ def test_recency_weight_monotone_and_bounded():
 def test_fetch_reddit_comments_paginates_more(monkeypatch):
     """fetch_reddit_comments auto-follows 'more' links (morechildren) so a thread larger than one
     page is fully read — the caller never manages pagination."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     listing = [
         {"kind": "Listing", "data": {"children": [{"kind": "t3", "data": {"id": "abc"}}]}},
         {"kind": "Listing", "data": {"children": [
@@ -648,6 +641,7 @@ def test_fetch_reddit_comments_paginates_more(monkeypatch):
 def test_fetch_reddit_comments_pagination_fail_closed(monkeypatch):
     """If a morechildren page errors, paging stops and the comments already read are kept (never
     drops back to empty)."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     listing = [
         {"kind": "Listing", "data": {"children": []}},
         {"kind": "Listing", "data": {"children": [
@@ -668,6 +662,7 @@ def test_fetch_reddit_comments_pagination_fail_closed(monkeypatch):
 
 def test_comment_dict_captures_created_utc(monkeypatch):
     """created_utc is parsed onto each comment so recency weighting has a real timestamp."""
+    monkeypatch.setattr(ss, "_reddit_oauth_token", lambda: "fake")
     payload = [
         {"kind": "Listing", "data": {"children": []}},
         {"kind": "Listing", "data": {"children": [

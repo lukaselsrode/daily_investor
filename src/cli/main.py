@@ -106,7 +106,7 @@ def _apply_config_override(rest: list[str]) -> None:
 def _cmd_list_presets(rest: list[str]) -> None:
     from cli.commands import cmd_list_presets
 
-    cmd_list_presets()
+    cmd_list_presets(brief="--brief" in rest)
 
 
 def _cmd_data_status(rest: list[str]) -> None:
@@ -504,7 +504,7 @@ COMMANDS
                            validation (--profile quick|standard|deep, --clusters a,b; research only)
   interaction-screen       Screen which param clusters synergize/clash when co-tuned
                            (--profile quick|standard|deep; research only)
-  list-presets             Print available tuning presets and exit (presets compose with '+')
+  list-presets [--brief]   Show tuning presets. Join names with + to combine them.
   stability-scan           Parameter stability scan (research only, no writes)
   report                   Quick 90-day backtest, printed (no files written)
   sentiment-shadow         Frozen sentiment pairs at 7/30/90 days (offline, read-only; no options)

@@ -1,6 +1,6 @@
 """Read-only Reddit/X collection, ticker evidence, and news enrichment.
 
-Fetchers use official APIs or public Reddit JSON/RSS, cache results, and fail closed.
+Fetchers use provider APIs, cache results, and fail closed.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import re
 import time
 from collections import Counter
 from datetime import datetime, timezone
-from xml.etree import ElementTree as ET
+from threading import Lock
 
 import pandas as pd
 import requests
@@ -24,27 +24,21 @@ logger = logging.getLogger(__name__)
 
 _UA = "daily-investor-research/1.0 (social-sentiment analysis; non-commercial)"
 _CACHE_DIR = DATA_DIR / "social_cache"
-_REDDIT_URL = "https://www.reddit.com/r/{sub}/{listing}.json"
-_REDDIT_RSS_URL = "https://www.reddit.com/r/{sub}/.rss"
 _REDDIT_TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
 _REDDIT_OAUTH_URL = "https://oauth.reddit.com/r/{sub}/{listing}"
-_REDDIT_COMMENTS_JSON_URL = "https://www.reddit.com/comments/{id}.json"
 _REDDIT_OAUTH_COMMENTS_URL = "https://oauth.reddit.com/comments/{id}"
-_REDDIT_MORECHILDREN_URL = "https://www.reddit.com/api/morechildren.json"
 _REDDIT_OAUTH_MORECHILDREN_URL = "https://oauth.reddit.com/api/morechildren"
 _X_RECENT_URL = "https://api.twitter.com/2/tweets/search/recent"
 
 # Supported social sources:
-#   • Reddit posts via the official app-only OAuth API (preferred) → public listing JSON →
-#     Atom/RSS feed. No browser/HTML scraping (brittle + ToS risk; Chrome is unreliable here).
-#   • Reddit *comments* for the top posts (people analyze comment threads, not just titles) —
-#     bounded + cached + opt-in via reddit_comments_enrich. /comments/{id} (OAuth or public JSON).
+#   • Reddit posts and optional comments via approved app-only OAuth. WSB totals are
+#     report-only when posts are unavailable; they never enter a news or scoring path.
 #   • X/Twitter via the official recent-search API, only when X_BEARER_TOKEN is set (.env).
 #   • Mention counts / bullish ratios / hype-momentum are derived transparently in score_social()
 #     for single-stock research; news enrichment intentionally gets raw items only.
 # TODO (not yet wired, no scraping required): multiple subreddits (r/options, r/stocks, r/Daytrading),
 #   StockTwits message-stream API, and post/comment export volume — all fit the same fail-closed,
-#   cached, official-API/RSS pattern; add as additional `sources` entries when needed.
+#   cached, official-API pattern; add as additional `sources` entries when needed.
 
 # Uppercase tokens that look like tickers but aren't (extend as needed). Sentiment words
 # (PUT/CALL/BUY/SELL/...) are excluded as TICKERS here but still counted as lowercase
@@ -240,61 +234,21 @@ def _write_cache(key: str, data) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _parse_reddit_rss(text: str, limit: int) -> list[dict]:
-    """Parse Reddit's public Atom feed as a fallback when listing JSON is blocked.
-
-    Reddit frequently returns 403 for anonymous ``/hot.json`` requests from servers, while
-    the subreddit Atom feed remains publicly accessible. The feed gives title/link/date but
-    not score/comment counts, so engagement fields are neutral 0. This keeps the social
-    report live without credentialed Reddit API setup and without scraping HTML.
-    """
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
-        return []
-    ns = {"a": "http://www.w3.org/2005/Atom"}
-    posts: list[dict] = []
-    for entry in root.findall("a:entry", ns)[:limit]:
-        title = (entry.findtext("a:title", default="", namespaces=ns) or "").strip()
-        summary = (
-            entry.findtext("a:content", default="", namespaces=ns)
-            or entry.findtext("a:summary", default="", namespaces=ns)
-            or ""
-        )
-        link_el = entry.find("a:link", ns)
-        href = link_el.get("href", "") if link_el is not None else ""
-        updated = entry.findtext("a:updated", default="", namespaces=ns) or ""
-        ts = _parse_x_ts(updated)
-        author = entry.findtext("a:author/a:name", default="", namespaces=ns) or None
-        posts.append(
-            {
-                "title": title,
-                "selftext": re.sub(r"<[^>]+>", " ", summary).strip(),
-                "score": 0,
-                "num_comments": 0,
-                "permalink": href,
-                "created_utc": ts,
-                "author": author,
-                "api_source": "reddit_rss",
-            }
-        )
-    return posts
-
-
 def _reddit_user_agent() -> str:
     """Reddit asks for a descriptive, unique UA. Honor REDDIT_USER_AGENT if the operator set one."""
     return os.environ.get("REDDIT_USER_AGENT") or _UA
 
 
 def _parse_reddit_children(children: list, api_source: str) -> list[dict]:
-    """Parse a Reddit listing `data.children` array (same shape for public JSON and OAuth) into
-    the post dicts the rest of the module consumes."""
+    """Parse an OAuth listing into normalized post dictionaries."""
     posts: list[dict] = []
     for c in children:
         d = c.get("data", {}) if isinstance(c, dict) else {}
+        if not isinstance(d, dict) or not d.get("title"):
+            continue
         posts.append(
             {
-                "id": d.get("id", "") or "",  # base36 post id — needed for /comments/{id}.json
+                "id": d.get("id", "") or "",  # base36 post id — needed for /comments/{id}
                 "title": d.get("title", "") or "",
                 "selftext": d.get("selftext", "") or "",
                 "score": int(d.get("score", 0) or 0),
@@ -308,47 +262,69 @@ def _parse_reddit_children(children: list, api_source: str) -> list[dict]:
     return posts
 
 
-def _fetch_reddit_oauth(subreddit: str, listing: str, limit: int) -> list[dict] | None:
-    """Official Reddit app-only OAuth (``client_credentials``) listing fetch.
+_token_lock = Lock()
+_app_token = None
 
-    Preferred over anonymous endpoints when REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET are set:
-    it is ToS-clean, stable, and not rate-limited/403'd like anonymous server requests. Returns
-    parsed posts on success, or ``None`` when creds are absent OR the call fails — the caller
-    then falls back to public JSON, then Atom/RSS. No browser/HTML scraping is ever used.
-    """
-    cid = os.environ.get("REDDIT_CLIENT_ID")
-    secret = os.environ.get("REDDIT_CLIENT_SECRET")
+
+def _error_label(exc: Exception) -> str:
+    """Exceptions may contain the whole query URL. Only report the failure class or status."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"HTTP {status}" if status else type(exc).__name__
+
+
+def _reddit_oauth_token(*, rejected: str | None = None) -> str | None:
+    """Share a short-lived app token in memory across listings and comment pages."""
+    global _app_token
+    cid, secret = os.getenv("REDDIT_CLIENT_ID"), os.getenv("REDDIT_CLIENT_SECRET")
     if not cid or not secret:
-        logger.debug("reddit OAuth: REDDIT_CLIENT_ID/SECRET not set — using public endpoints")
         return None
-    ua = _reddit_user_agent()
-    try:
-        tok = requests.post(
+    identity = (cid, secret, _reddit_user_agent())
+    with _token_lock:
+        now = time.monotonic()
+        if _app_token:
+            owner, token, expiry = _app_token
+            if owner == identity and now < expiry and token != rejected:
+                return token
+        _app_token = None
+        response = requests.post(
             _REDDIT_TOKEN_URL,
             auth=(cid, secret),
             data={"grant_type": "client_credentials"},
-            headers={"User-Agent": ua},
+            headers={"User-Agent": _reddit_user_agent()},
             timeout=15,
         )
-        tok.raise_for_status()
-        access = (tok.json() or {}).get("access_token")
-        if not access:
-            logger.warning("reddit OAuth: token response carried no access_token; falling back")
-            return None
-        r = requests.get(
-            _REDDIT_OAUTH_URL.format(sub=subreddit, listing=listing),
-            headers={"Authorization": f"bearer {access}", "User-Agent": ua},
-            params={"limit": limit},
-            timeout=15,
-        )
-        r.raise_for_status()
-        children = (r.json() or {}).get("data", {}).get("children", [])
-        posts = _parse_reddit_children(children, api_source="reddit_oauth")
-        logger.info("reddit OAuth fetch ok: %d posts from r/%s/%s", len(posts), subreddit, listing)
-        return posts
-    except Exception as exc:
-        logger.warning("reddit OAuth fetch failed (%s); falling back to public endpoints", exc)
+        response.raise_for_status()
+        data = response.json()
+        token = data.get("access_token")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("Reddit returned no app token")
+        lifetime = float(data.get("expires_in") or 0)
+        if math.isfinite(lifetime) and lifetime > 30:
+            _app_token = (identity, token, now + lifetime - 30)
+        return token
+
+
+def _reddit_get(url: str, params: dict, bearer_token: str | None = None):
+    """Only send Reddit credentials to OAuth endpoints. Renew rejected app tokens once."""
+    app = _reddit_oauth_token()
+    if not app and not bearer_token:
         return None
+    for attempt in range(2):
+        headers = {
+            "User-Agent": _reddit_user_agent(),
+            "Authorization": f"bearer {app}" if app else f"Bearer {bearer_token}",
+        }
+        response = requests.get(url, headers=headers, params=params, timeout=15)
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            if attempt or not app or getattr(exc.response, "status_code", None) != 401:
+                raise
+            app = _reddit_oauth_token(rejected=app)
+            if not app:
+                raise
+            continue
+        return response.json()
 
 
 def fetch_reddit_posts(
@@ -358,73 +334,26 @@ def fetch_reddit_posts(
     ttl_s: float = 900,
     allow_fetch: bool = True,
 ) -> list[dict]:
-    """Fetch a subreddit listing, cache-backed, in preference order (each fails closed to the
-    next): (1) official OAuth app-only API when REDDIT_CLIENT_ID/SECRET are set, (2) public
-    listing JSON, (3) public Atom/RSS feed. Returns a list of
-    {title, selftext, score, num_comments, permalink, created_utc, author, api_source}; [] on
-    total failure. No Selenium / HTML scraping."""
-    key = f"reddit_{subreddit}_{listing}_{limit}"
+    """Actual posts only. Never put aggregate counts into the listing cache or news."""
+    key = f"reddit_oauth_{subreddit}_{listing}_{limit}"
     cached = _read_cache(key, ttl_s)
-    if cached is not None:
+    if cached:
         return cached
     if not allow_fetch:
         return []
-    # 1) Official OAuth (preferred). None => creds absent or call failed → fall through.
-    oauth_posts = _fetch_reddit_oauth(subreddit, listing, limit)
-    if oauth_posts is not None:
-        _write_cache(key, oauth_posts)
-        return oauth_posts
-    # 2) Public listing JSON.
-    url = _REDDIT_URL.format(sub=subreddit, listing=listing)
     try:
-        r = requests.get(
-            url, headers={"User-Agent": _reddit_user_agent()}, params={"limit": limit}, timeout=15
+        data = _reddit_get(
+            _REDDIT_OAUTH_URL.format(sub=subreddit, listing=listing), {"limit": limit}
         )
-        r.raise_for_status()
-        children = (r.json() or {}).get("data", {}).get("children", [])
-    except Exception as exc:
-        logger.warning("reddit JSON fetch failed (%s): %s; trying Atom feed", url, exc)
-        # 3) Public Atom/RSS feed.
-        try:
-            rss = requests.get(
-                _REDDIT_RSS_URL.format(sub=subreddit),
-                headers={"User-Agent": _reddit_user_agent()},
-                params={"limit": limit},
-                timeout=15,
-            )
-            rss.raise_for_status()
-            posts = _parse_reddit_rss(rss.text, limit)
-            _write_cache(key, posts)
-            return posts
-        except Exception as rss_exc:
-            logger.warning("reddit RSS fetch failed (%s): %s", subreddit, rss_exc)
+        if data is None:
             return []
-    posts = _parse_reddit_children(children, api_source="reddit_json")
-    _write_cache(key, posts)
-    return posts
-
-
-def _reddit_oauth_token() -> str | None:
-    """Mint an app-only OAuth bearer token (``client_credentials``) when REDDIT_CLIENT_ID +
-    REDDIT_CLIENT_SECRET are set; ``None`` otherwise / on failure. Used by the comments fetcher
-    (the listing fetcher mints its own inline). No browser/HTML scraping."""
-    cid = os.environ.get("REDDIT_CLIENT_ID")
-    secret = os.environ.get("REDDIT_CLIENT_SECRET")
-    if not cid or not secret:
-        return None
-    try:
-        tok = requests.post(
-            _REDDIT_TOKEN_URL,
-            auth=(cid, secret),
-            data={"grant_type": "client_credentials"},
-            headers={"User-Agent": _reddit_user_agent()},
-            timeout=15,
-        )
-        tok.raise_for_status()
-        return (tok.json() or {}).get("access_token") or None
+        posts = _parse_reddit_children(data["data"]["children"], "reddit_oauth")
+        if posts:
+            _write_cache(key, posts)
+        return posts
     except Exception as exc:
-        logger.warning("reddit OAuth token fetch failed (%s)", exc)
-        return None
+        logger.warning("Reddit r/%s: posts unavailable (%s).", subreddit, _error_label(exc))
+        return []
 
 
 def _comment_dict(d: dict) -> dict | None:
@@ -469,56 +398,38 @@ def _parse_reddit_comment_listing(payload, limit: int) -> tuple[list[dict], list
     return out, more_ids
 
 
-def _reddit_comment_auth(bearer_token: str | None) -> tuple[bool, dict]:
-    """(use_oauth, headers) for the comment endpoints, honoring the auth order app OAuth → explicit
-    caller bearer → anonymous public. Headers may carry the token but are NEVER logged."""
-    ua = _reddit_user_agent()
-    token = _reddit_oauth_token()
-    if token:  # (A) app-only OAuth
-        return True, {"Authorization": f"bearer {token}", "User-Agent": ua}
-    if bearer_token:  # (B) explicit caller-supplied bearer (never logged)
-        return True, {"Authorization": f"Bearer {bearer_token}", "User-Agent": ua}
-    return False, {"User-Agent": ua}  # (C) anonymous public JSON
-
-
 def _expand_more_comments(
     post_id: str,
     out: list[dict],
     more_ids: list[str],
     limit: int,
-    use_oauth: bool,
-    headers: dict,
+    bearer_token: str | None,
     max_pages: int = 120,
 ) -> list[dict]:
     """Follow Reddit's ``more``-children links (the morechildren API, 100 ids/request) to pull the
     WHOLE thread's top-level comments — so the caller never manages pagination. Bounded by ``limit``
     and ``max_pages`` (a runaway safety net) and FAIL-CLOSED: any error stops paging and keeps what
     was already collected. Extends and returns ``out`` (<= ``limit``)."""
-    url = _REDDIT_OAUTH_MORECHILDREN_URL if use_oauth else _REDDIT_MORECHILDREN_URL
     ids = list(more_ids)
     pages = 0
     while ids and len(out) < limit and pages < max_pages:
         batch, ids = ids[:100], ids[100:]
         pages += 1
         try:
-            r = requests.get(
-                url,
-                headers=headers,
-                params={
+            payload = _reddit_get(
+                _REDDIT_OAUTH_MORECHILDREN_URL,
+                {
                     "api_type": "json",
                     "link_id": f"t3_{post_id}",
                     "children": ",".join(batch),
                     "sort": "new",
                     "raw_json": 1,
                 },
-                timeout=15,
+                bearer_token,
             )
-            r.raise_for_status()
-            things = (((r.json() or {}).get("json") or {}).get("data") or {}).get("things") or []
+            things = payload["json"]["data"]["things"]
         except Exception as exc:
-            logger.warning(
-                "reddit morechildren fetch failed for %s (%s)", post_id, exc
-            )  # never logs token
+            logger.warning("Reddit: partial comments for %s (%s)", post_id, _error_label(exc))
             break  # fail-closed: keep the comments already collected
         for c in things:
             if not isinstance(c, dict):
@@ -543,14 +454,9 @@ def fetch_reddit_comments(
     allow_fetch: bool = True,
     bearer_token: str | None = None,
 ) -> list[dict]:
-    """Top-level comments for a post, cache-backed and fail-closed. AUTO-PAGINATES Reddit's
-    'more comments' links so it returns the WHOLE thread's top-level comments up to ``limit`` (the
-    caller never manages paging). Auth order: (A) app-only OAuth when REDDIT_CLIENT_ID/SECRET are
-    set; (B) an explicit, caller-supplied ``bearer_token`` (read-only, ephemeral — passed as an
-    ARGUMENT, never read from cookies/.env, never logged); (C) anonymous public JSON. Returns
-    ``[{body, score, score_hidden, controversiality, created_utc, author}]`` (<= ``limit``). The
-    token is used ONLY as an ``Authorization`` header against oauth.reddit.com and is never cached,
-    returned, or logged."""
+    """Fetch bounded comment pages with app OAuth or a caller-supplied ephemeral bearer.
+    Never write credentials to the cache or logs. Without authorization, skip the request.
+    """
     if not post_id:
         return []
     key = f"reddit_comments_{post_id}_{limit}"
@@ -559,19 +465,19 @@ def fetch_reddit_comments(
         return cached
     if not allow_fetch:
         return []
-    use_oauth, headers = _reddit_comment_auth(bearer_token)
-    base = _REDDIT_OAUTH_COMMENTS_URL if use_oauth else _REDDIT_COMMENTS_JSON_URL
     # Reddit caps a single comments listing near ~500; request that, then page the rest via 'more'.
     params = {"limit": min(limit, 500), "depth": 1, "sort": "new", "raw_json": 1}
     try:
-        r = requests.get(base.format(id=post_id), headers=headers, params=params, timeout=15)
-        r.raise_for_status()
-        out, more_ids = _parse_reddit_comment_listing(r.json() or [], limit)
-        out = _expand_more_comments(post_id, out, more_ids, limit, use_oauth, headers)
-        _write_cache(key, out)
+        payload = _reddit_get(_REDDIT_OAUTH_COMMENTS_URL.format(id=post_id), params, bearer_token)
+        if payload is None:
+            return []
+        out, more_ids = _parse_reddit_comment_listing(payload, limit)
+        out = _expand_more_comments(post_id, out, more_ids, limit, bearer_token)
+        if out:
+            _write_cache(key, out)
         return out
     except Exception as exc:
-        logger.warning("reddit comments fetch failed for %s (%s)", post_id, exc)  # never logs token
+        logger.warning("Reddit: comments unavailable for %s (%s)", post_id, _error_label(exc))
         return []
 
 
@@ -597,7 +503,9 @@ def _fold_comments_into_posts(
     return enriched
 
 
-def fetch_x_mentions(query: str, limit: int = 50, ttl_s: float = 900) -> tuple[list[dict], str]:
+def fetch_x_mentions(
+    query: str, limit: int = 50, ttl_s: float = 900, *, allow_fetch: bool = True
+) -> tuple[list[dict], str]:
     """X/Twitter recent search — ONLY via the official API when X_BEARER_TOKEN is set; otherwise
     SKIP cleanly (no ToS-bypassing scraping). Returns (posts, status)."""
     token = os.environ.get("X_BEARER_TOKEN")
@@ -607,6 +515,8 @@ def fetch_x_mentions(query: str, limit: int = 50, ttl_s: float = 900) -> tuple[l
     cached = _read_cache(key, ttl_s)
     if cached is not None:
         return cached, "cache"
+    if not allow_fetch:
+        return [], "offline"
     try:
         r = requests.get(
             _X_RECENT_URL,
@@ -621,8 +531,11 @@ def fetch_x_mentions(query: str, limit: int = 50, ttl_s: float = 900) -> tuple[l
         r.raise_for_status()
         data = (r.json() or {}).get("data", []) or []
     except Exception as exc:
-        logger.warning("X fetch failed: %s", exc)
-        return [], f"error: {exc}"
+        reason = _error_label(exc)
+        if reason == "HTTP 402":
+            reason += " — check X API credits or billing"
+        logger.warning("X search unavailable: %s", reason)
+        return [], f"error: {reason}"
     posts = [
         {
             "text": t.get("text", "") or "",
@@ -1078,6 +991,8 @@ def enrich_news_with_social(news_df=None, allow_fetch: bool = True, params: dict
     p = params if params is not None else SOCIAL_NEWS_PARAMS
     if news_df is None:
         news_df = read_data_as_pd("news")
+    if p.get("disable_social_news_enrichment", False):
+        return news_df
 
     # Allowed-universe so enrichment NEVER injects false-positive all-caps symbols into the
     # active-sleeve sentiment substrate: core_universe + symbols already in the news frame +
@@ -1107,6 +1022,27 @@ def enrich_news_with_social(news_df=None, allow_fetch: bool = True, params: dict
         if "reddit" in sources
         else []
     )
+    if (
+        "reddit" in sources
+        and allow_fetch
+        and p.get("subreddit", "wallstreetbets").lower() == "wallstreetbets"
+    ):
+        from core import progress
+        from data.wsb import activity
+
+        if reddit:
+            status = f"{len(reddit)} Reddit posts"
+        elif not p.get("wsb_activity_fallback", True):
+            status = "no posts; activity summary disabled"
+        else:
+            status = activity(refresh=True)
+            if not status:
+                status = "no posts or activity totals"
+                logger.warning(
+                    "WSB unavailable: no posts or activity totals. Will retry on the next refresh."
+                )
+        progress.metric("WSB", status)
+        logger.info("WSB: %s", status)
     # Optional, bounded, opt-in comments enrichment: fold top comments of the top posts into
     # their selftext so the LLM (and ticker extraction) sees the discussion, not just the title.
     if reddit and bool(p.get("reddit_comments_enrich", False)):
@@ -1121,10 +1057,20 @@ def enrich_news_with_social(news_df=None, allow_fetch: bool = True, params: dict
         x_posts, _ = fetch_x_mentions(
             query=p.get("x_query", "($SPY OR $QQQ) lang:en -is:retweet -crypto -gold -xauusd"),
             limit=int(p.get("x_limit", 50)),
+            allow_fetch=allow_fetch,
         )
     items = normalize_social_items(reddit, x_posts, allowed=allowed_set)
     # Conservative quality pass for the active-sleeve substrate: drop promo/scam/off-topic spam
     # and near-duplicates so the sentiment LLM never reads Telegram/VIP/100X/crypto/legal blasts —
     # and preserve each surviving item's source/provenance.
     items = _quality_filter(items, lambda it: f"{it.get('title', '')} {it.get('summary', '')}")
-    return merge_social_into_news(news_df, social_items_by_symbol(items))
+    grouped = social_items_by_symbol(items)
+    logger.info(
+        "Social news: %d Reddit posts, %d X posts, %d matched symbols.",
+        len(reddit),
+        len(x_posts),
+        len(grouped),
+    )
+    if not grouped and news_df is not None:
+        return news_df
+    return merge_social_into_news(news_df, grouped)

@@ -17,11 +17,9 @@ def render() -> None:
     live = st.session_state.get("live_enabled", False)
 
     if not ui_cfg.get("allow_live_execution"):
-        st.error(
-            "🔒 Live execution is permanently disabled in config (`ui.allow_live_execution: false`)."
-        )
         st.info(
-            "To enable, add to `cfg/config.yaml`:\n```yaml\nui:\n  allow_live_execution: true\n```"
+            "🔒 Live execution is locked in this panel. This is the expected setting for "
+            "research and backtesting. No setup changes are needed."
         )
         return
 

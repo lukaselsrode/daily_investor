@@ -64,8 +64,8 @@ def run_stability_scan(
         f"\n{'=' * 64}\n"
         f"STABILITY SCAN — RESEARCH / DIAGNOSTIC ONLY\n"
         f"Never modifies config.yaml.\n"
-        f"Windows: {windows}\n"
-        f"Objectives: {objectives}\n"
+        f"Windows in days: {', '.join(map(str, windows))}\n"
+        f"Objectives: {', '.join(objectives)}\n"
         f"Output: {output_dir}\n"
         f"{'=' * 64}\n"
     )
@@ -102,9 +102,9 @@ def run_stability_scan(
                 )
                 per_obj[obj] = {"params": params, "result": result}
                 print(
-                    f"ret={result.total_return:+.1%}  "
+                    f"Return {result.total_return:+.1%}  "
                     f"{obj}={result.sharpe if obj == 'sharpe' else result.calmar:+.3f}  "
-                    f"trades={result.trades_made}"
+                    f"Opens {result.trades_made:,}"
                 )
             except Exception as e:
                 print(f"FAILED: {e}")
@@ -182,10 +182,9 @@ def run_stability_scan(
 
         status = "✓ passed" if val_passed else "✗ failed"
         print(
-            f"  Summary: val_excess={val_excess:+.2%}  "
-            f"val_sharpe={val_sharpe:+.3f}  "
-            f"unstable_params={unstable_count}  "
-            f"validation={status}"
+            f"  Validation: {status}  ·  Excess return {val_excess:+.2%}  "
+            f"Sharpe {val_sharpe:+.3f}\n"
+            f"  Unstable settings: {unstable_count:,}"
         )
 
     if not window_results:

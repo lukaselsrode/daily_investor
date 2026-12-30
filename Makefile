@@ -29,18 +29,28 @@ endif
 SRC := src
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
+##@ Getting started
+
+# uv can install this interpreter; the fallback uses the local python3.
+VENV_PYTHON ?= 3.14
+
+.PHONY: setup
+setup:                       ##! Install and verify Daily Investor (start here)
+	@sh scripts/setup.sh "$(VENV_PYTHON)"
+
 ##@ Dashboard & terminal
 
 .PHONY: ui
-ui:                          ##! Launch the Streamlit dashboard
-	$(STREAMLIT) run $(SRC)/ui/streamlit_app.py
+ui:                          ##! Open the browser dashboard
+	@printf '%s\n' 'Opening the browser dashboard. Press Ctrl+C here to stop it.'
+	@$(STREAMLIT) run $(SRC)/ui/streamlit_app.py
 
 .PHONY: tui
-tui:                         ##! Interactive backtest setup and charts (no trading)
+tui:                         ##! Choose a backtest or tuning job in the terminal
 	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.launcher
 
 # ── Data ──────────────────────────────────────────────────────────────────────
-##@ Data
+##@ Data  ·  FMP = Financial Modeling Prep
 
 SKIP_NEWS ?=
 SKIP_ACCOUNT_DATA ?=
@@ -48,14 +58,15 @@ HERMES ?= hermes
 TELEGRAM_TARGET ?= telegram
 
 .PHONY: data-status cache-status
-data-status:                 ##! Check data freshness offline
-	$(DI) data-status
+data-status:                 ##! Check stored data without going online
+	@$(DI) data-status
 
 cache-status: data-status    # alias
 
 export REFRESH_ONLY
 .PHONY: fetch-data
 fetch-data:                  ##! Refresh data and notify Telegram (no trades)
+	@printf '%s\n' 'Refreshing data only. No orders or deposits.'
 	@started_at=$$(date +%s); \
 	if ! $(HERMES) send --quiet --to "$(TELEGRAM_TARGET)" \
 		"Daily Investor: fetch-data started."; then \
@@ -75,8 +86,9 @@ fetch-data:                  ##! Refresh data and notify Telegram (no trades)
 	exit "$$status"
 
 .PHONY: update-outcomes
-update-outcomes:             ## Backfill return labels for calibration only
-	$(DI) update-outcomes
+update-outcomes:             ## Measure past decisions using later prices
+	@printf '%s\n' 'Checking later prices for recorded decisions. No live scores will change.'
+	@$(DI) update-outcomes
 
 FMP_SYMBOLS      ?= current
 FMP_START        ?= 2006-01-01
@@ -87,36 +99,40 @@ FMP_PAGES        ?= 50
 FMP_MIN_ADV      ?= 500000
 
 .PHONY: prepare-data
-prepare-data:                ## Fetch and backfill historical data (resumable)
-	-$(DI) fetch-data
-	$(DI) fmp backfill-delisted --max-pages $(FMP_PAGES)
-	$(DI) fmp backfill-prices --symbols $(FMP_SYMBOLS) --start $(FMP_START) --end $(FMP_END) $(if $(FMP_MAX),--max-symbols $(FMP_MAX),)
-	$(DI) fmp build-dead-universe --start $(FMP_START) --end $(FMP_END) --min-adv $(FMP_MIN_ADV) --fetch-prices
-	$(DI) fmp backfill-statements --symbols $(FMP_SYMBOLS) --kinds $(FMP_KINDS)
-	$(MAKE) snapshot-backfill
-	$(DI) fmp validate-cache
-	@echo "prepare-data complete. (^VIX auto-fetched on first backtest/precomp build.)"
+prepare-data:                ## Download history and rebuild missing snapshots
+	@printf '%s\n' 'Historical data build: downloads may take hours. No orders will be placed.'
+	@-$(DI) fetch-data
+	@$(DI) fmp backfill-delisted --max-pages $(FMP_PAGES)
+	@$(DI) fmp backfill-prices --symbols $(FMP_SYMBOLS) --start $(FMP_START) --end $(FMP_END) $(if $(FMP_MAX),--max-symbols $(FMP_MAX),)
+	@$(DI) fmp build-dead-universe --start $(FMP_START) --end $(FMP_END) --min-adv $(FMP_MIN_ADV) --fetch-prices
+	@$(DI) fmp backfill-statements --symbols $(FMP_SYMBOLS) --kinds $(FMP_KINDS)
+	@$(MAKE) --no-print-directory snapshot-backfill
+	@$(DI) fmp validate-cache
+	@echo "History build finished. Check the validation results above."
 
 .PHONY: fmp-catch-up fmp-plan
-fmp-plan:                    ## Count due FMP checks offline (latest scored universe)
-	$(DI) fmp catch-up --dry-run
+fmp-plan:                    ## Preview checks due for scored stocks (offline)
+	@$(DI) fmp catch-up --dry-run
 
-fmp-catch-up:                ## Top up due FMP inputs only; resumable, no scoring or trades
-	$(DI) fmp catch-up
+fmp-catch-up:                ## Download due FMP updates without trading
+	@printf '%s\n' 'Refreshing due FMP data only. No scoring or trading.'
+	@$(DI) fmp catch-up
 
 .PHONY: fmp-status
-fmp-status:                  ## Check FMP cache coverage and key status
-	$(DI) fmp status
+fmp-status:                  ## Show local coverage and whether a key is set
+	@$(DI) fmp status
 
 # ── Live trading ──────────────────────────────────────────────────────────────
-##@ Live trading
+##@ Live trading  ·  no mode here is a simulation
 
 OP_MODE   ?= safe
 SKIP_DATA ?=
 
 .PHONY: run
-run:                         ##! Live trading (safe mode by default)
-	$(DI) run --op-mode $(OP_MODE) $(if $(SKIP_DATA),--skip-data,) $(if $(SKIP_NEWS),--skip-fetch-news,)
+run:                         ##! Live: real orders and deposits (asks by default)
+	@printf '%s\n' 'LIVE TRADING: this run can place real orders and request bank deposits.'
+	@printf '%s\n' '$(if $(filter automated,$(OP_MODE)),Automated mode: no approval prompts.,Review all prompts before approving.)'
+	@$(DI) run --op-mode $(OP_MODE) $(if $(SKIP_DATA),--skip-data,) $(if $(SKIP_NEWS),--skip-fetch-news,)
 
 # ── Backtesting ───────────────────────────────────────────────────────────────
 ##@ Backtesting & tuning
@@ -132,8 +148,9 @@ SCOPE   ?=
 COMPARE ?=
 
 .PHONY: backtest
-backtest:                    ##! Run a backtest (DAYS=365)
-	$(DI) backtest $(DAYS) --mode $(BT_MODE) $(if $(SCOPE),--scope $(SCOPE),) $(if $(COMPARE),--compare,)
+backtest:                    ##! Simulate the portfolio (default: 365 days)
+	@printf '%s\n' 'Backtest only. No orders will be placed.'
+	@$(DI) backtest $(DAYS) --mode $(BT_MODE) $(if $(SCOPE),--scope $(SCOPE),) $(if $(COMPARE),--compare,)
 
 # ── Parameter tuning ──────────────────────────────────────────────────────────
 
@@ -146,137 +163,147 @@ APPLY     ?=
 LLM       ?=
 
 .PHONY: tune
-tune:                        ## Optimize one objective without changing config
-	$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),) $(if $(SCOPE),--scope $(SCOPE),) $(if $(PRESET),--preset $(PRESET),)
+tune:                        ## Tune one objective without changing settings
+	@printf '%s\n' 'Research only: tune one objective. No configuration changes.'
+	@$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),) $(if $(SCOPE),--scope $(SCOPE),) $(if $(PRESET),--preset $(PRESET),)
 
 .PHONY: auto-tune
-auto-tune:                   ##! Tune and validate (no config changes by default)
-	$(DI) auto-tune $(AUTO_DAYS) $(if $(MODE),--mode $(MODE),) \
+auto-tune:                   ##! Compare and validate settings (no write by default)
+	@printf '%s\n' '$(if $(filter 1,$(RESEARCH_ONLY)),Research only: configuration writes disabled.,$(if $(or $(LLM),$(APPLY)),Configuration update requested. Review validation results.,Comparing settings. Check the final configuration status.))'
+	@$(DI) auto-tune $(AUTO_DAYS) $(if $(MODE),--mode $(MODE),) \
 	  $(if $(PRESET),--scope active_sleeve_compounding --preset $(PRESET),$(if $(SCOPE),--scope $(SCOPE),)) \
 	  $(if $(filter 1,$(RESEARCH_ONLY)),--research-only,$(if $(LLM),--apply --llm-review,$(if $(APPLY),--apply,)))
 
 .PHONY: list-presets
-list-presets:                ## List presets for auto-tune
-	$(DI) list-presets
+list-presets:                ## Show which settings each preset can change
+	@$(DI) list-presets $(if $(filter 1,$(DETAIL)),,--brief)
 
 # ── Research / diagnostics ────────────────────────────────────────────────────
-##@ Research / diagnostics
+##@ Research and diagnostics
 
 OUTPUT_DIR ?= reports
 REGIME ?= neutral
 
 .PHONY: stability
-stability:                   ## Parameter stability scan across multiple windows  (research only, no writes)
-	$(DI) stability-scan $(if $(MODE),--mode $(MODE),) --output-dir $(OUTPUT_DIR)
+stability:                   ## Check which settings vary across time windows
+	@printf '%s\n' 'Checking settings across time windows. No configuration changes.'
+	@$(DI) stability-scan $(if $(MODE),--mode $(MODE),) --output-dir $(OUTPUT_DIR)
 
 .PHONY: interaction-screen
-interaction-screen:          ## Test parameter interactions (PROFILE=quick|standard|deep)
-	$(DI) interaction-screen --profile $(if $(PROFILE),$(PROFILE),standard) $(if $(MODE),--mode $(MODE),) --output-dir $(OUTPUT_DIR)
+interaction-screen:          ## Test which settings work better together
+	@$(DI) interaction-screen --profile $(if $(PROFILE),$(PROFILE),standard) $(if $(MODE),--mode $(MODE),) --output-dir $(OUTPUT_DIR)
 
 .PHONY: auto-tune-all
-auto-tune-all:               ## Validate staged tuning (PROFILE=quick|standard|deep, CLUSTERS=...)
-	$(DI) auto-tune-all --profile $(if $(PROFILE),$(PROFILE),standard) $(if $(MODE),--mode $(MODE),) $(if $(CLUSTERS),--clusters $(CLUSTERS),)
+auto-tune-all:               ## Test groups of settings in stages (can take days)
+	@$(DI) auto-tune-all --profile $(if $(PROFILE),$(PROFILE),standard) $(if $(MODE),--mode $(MODE),) $(if $(CLUSTERS),--clusters $(CLUSTERS),)
 
 .PHONY: regime-sizing
-regime-sizing:               ## Random-window regime sizing/exposure grid (REGIME=neutral; research only, no writes)
-	PYTHONPATH=$(SRC) $(PYTHON) scripts/regime_sizing_random_window.py --regime $(REGIME) --output $(OUTPUT_DIR)/regime_sizing_$(REGIME).csv
+regime-sizing:               ## Compare allocations in one market regime
+	@PYTHONPATH=$(SRC) $(PYTHON) scripts/regime_sizing_random_window.py --regime $(REGIME) --output $(OUTPUT_DIR)/regime_sizing_$(REGIME).csv
 
 .PHONY: report
-report:                      ## Print a 90-day backtest report
-	$(DI) report --output-dir $(OUTPUT_DIR)
+report:                      ## Summarize a 90-day simulation
+	@$(DI) report --output-dir $(OUTPUT_DIR)
 
 .PHONY: sentiment-shadow
-sentiment-shadow:            ## Compare frozen sentiment pairs (offline, read-only; not fills)
-	$(DI) sentiment-shadow
+sentiment-shadow:            ## Compare saved sentiment decisions, not trades
+	@$(DI) sentiment-shadow
 
 .PHONY: regime
-regime:                      ## Print current market regime  (live SPY + VIX fetch)
-	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from strategy.regimes import RegimeDetector; s = RegimeDetector().detect(); dma = f'{s.spy_vs_200dma_pct:+.2%}' if s.spy_vs_200dma_pct is not None else 'N/A'; print(f'Regime: {s.regime.upper()}  |  Confidence: {s.confidence:.0%}  |  VIX: {s.vix}  |  SPY vs 200DMA: {dma}'); print('Notes:', '  '.join(s.notes) if s.notes else 'none')"
+regime:                      ## Check market conditions using live SPY and VIX data
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.diagnostics $@
 
 .PHONY: snapshot-info
-snapshot-info:               ## Show snapshot store status  (count + date range)
-	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from strategy.snapshots import list_snapshots; snaps = list_snapshots(); print(f'{len(snaps)} snapshots  |  {snaps[0][0]}  →  {snaps[-1][0]}' if snaps else 'No snapshots found in data/snapshots/')"
+snapshot-info:               ## Show snapshot count and dates
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.diagnostics $@
 
 .PHONY: snapshot-backfill
-snapshot-backfill:           ## Backfill parquet snapshots from existing agg_data CSVs
-	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from strategy.snapshots import backfill_from_csvs; n = backfill_from_csvs(); print(f'Backfilled {n} snapshot(s)')"
+snapshot-backfill:           ## Build missing snapshots from scored CSV files
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.diagnostics $@
 
 .PHONY: ic
-ic:                          ## Print IC summary across default horizons  (needs ≥ 2 snapshots)
-	$(PYTHON) -c "import sys; sys.path.insert(0, '$(SRC)'); from research.ic_engine import FactorResearchEngine; engine = FactorResearchEngine(); ic = engine.compute_multi_horizon_ic(); summ = engine.compute_ic_summary(ic); print(summ.sort_values(['factor','horizon_days']).to_string(index=False) if not summ.empty else 'Not enough snapshots — need ≥ 2')"
+ic:                          ## Compare factor ranks with later returns
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.diagnostics $@
 
 # ── Development ───────────────────────────────────────────────────────────────
 ##@ Development
 
 .PHONY: check
-check: test hygiene          ##! Run tests, lint and architecture checks
-
-# The interpreter version the venv is built with (uv downloads it if missing).
-VENV_PYTHON ?= 3.14
+check: test hygiene          ##! Run tests, code checks and import checks
 
 .PHONY: venv
-venv:                        ## Create or rebuild .venv and install dependencies
-	@if [ -d .venv ]; then \
+venv:                        ## Back up .venv and rebuild it from scratch
+	@if [ -e .venv ] || [ -L .venv ]; then \
 		backup=".venv.broken_$$(date +%Y%m%d_%H%M%S)"; \
-		mv .venv "$$backup"; \
-		echo "Old .venv moved to $$backup (delete it once the new env works)"; \
+		test ! -e "$$backup" && mv .venv "$$backup" || exit 1; \
+		echo "Previous environment saved in $$backup"; \
 	fi
-	@if command -v uv >/dev/null 2>&1; then \
-		uv venv --python $(VENV_PYTHON) .venv && \
-		uv pip install -e ".[ui,dev]" --python .venv/bin/python; \
-	else \
-		python3 -m venv .venv && \
-		.venv/bin/pip install -q -e ".[ui,dev]"; \
-	fi
-	@.venv/bin/python -c "import pandas, scipy, pyarrow; print('venv OK:', __import__('sys').version.split()[0])"
+	@sh scripts/setup.sh "$(VENV_PYTHON)"
 
 .PHONY: install
-install:                     ## Install / reinstall package in editable mode
-	$(PYTHON) -m pip install -e ".[ui,dev]" -q
+install:                     ## Install the project in editable mode
+	@printf '%s\n' 'Installing Daily Investor in editable mode.'
+	@if [ "$(PYTHON)" = .venv/bin/python ] && command -v uv >/dev/null 2>&1; then \
+		uv pip install --quiet --python .venv/bin/python -e ".[ui,dev]"; \
+	else \
+		$(PYTHON) -m pip install -e ".[ui,dev]" -q; \
+	fi
 
 .PHONY: install-system
-install-system:              ## Install editable, bypassing Homebrew protection  (macOS Homebrew Python)
-	$(PYTHON) -m pip install -e ".[ui,dev]" --break-system-packages -q
+install-system:              ## Install with system package protection bypassed
+	@printf '%s\n' 'Installing with system package protection bypassed.'
+	@$(PYTHON) -m pip install -e ".[ui,dev]" --break-system-packages -q
 
 .PHONY: test
-test:                        ## Run full test suite
-	$(PYTHON) -m pytest tests/ -q
+test:                        ## Run the full test suite
+	@printf '%s\n' 'Running the test suite.'
+	@$(PYTHON) -m pytest tests/ -q
 
 .PHONY: test-watch
-test-watch:                  ## Re-run tests on file changes  (requires pytest-watch)
-	$(PYTHON) -m ptw tests/ -- -q
+test-watch:                  ## Retest on file changes (requires pytest-watch)
+	@printf '%s\n' 'Watching for changes. Press Ctrl+C to stop.'
+	@$(PYTHON) -m ptw tests/ -- -q
 
 .PHONY: lint
-lint:                        ## Ruff lint over src/ and tests/  (config from pyproject.toml)
-	$(PYTHON) -m ruff check $(SRC)/ tests/
+lint:                        ## Check code and tests with Ruff
+	@printf '%s\n' 'Checking source and tests with Ruff.'
+	@$(PYTHON) -m ruff check $(SRC)/ tests/
 
 .PHONY: format
-format:                      ## Auto-format src/ with ruff
-	$(PYTHON) -m ruff format $(SRC)/
+format:                      ## Rewrite source formatting with Ruff
+	@printf '%s\n' 'Formatting source files in place.'
+	@$(PYTHON) -m ruff format $(SRC)/
 
 .PHONY: type-check
-type-check:                  ## MyPy type check  (non-strict; excludes ui/ and util.py)
-	$(PYTHON) -m mypy src/core src/backtesting src/strategy src/portfolio src/reporting src/tuning src/config src/execution src/research
+type-check:                  ## Check types with mypy (advisory)
+	@printf '%s\n' 'Checking Python types in the core packages.'
+	@$(PYTHON) -m mypy src/core src/backtesting src/strategy src/portfolio src/reporting src/tuning src/config src/execution src/research
 
 .PHONY: dead-code
-dead-code:                   ## Vulture dead-code scan  (advisory — review before deleting)
-	$(PYTHON) -m vulture src/ vulture_whitelist.py --min-confidence 80
+dead-code:                   ## Find possibly unused code for review
+	@printf '%s\n' 'Potentially unused code. Review each finding before removing it.'
+	@$(PYTHON) -m vulture src/ vulture_whitelist.py --min-confidence 80
 
 .PHONY: complexity
-complexity:                  ## Radon cyclomatic complexity + maintainability index
-	$(RADON) cc $(SRC)/ -a -nb --total-average
-	$(RADON) mi $(SRC)/ -nb
+complexity:                  ## Show high complexity and low grades (DETAIL=1 for more)
+	@printf '%s\n' 'Complexity: A is simplest, F is most complex. F=function, M=method, C=class.'
+	@printf '%s\n' '$(if $(filter 1,$(DETAIL)),Grades B to F.,Highest complexity (E and F). Use make complexity DETAIL=1 for grades B to F.)'
+	@$(RADON) cc $(SRC)/ -a -n$(if $(filter 1,$(DETAIL)),B,E) --total-average
+	@printf '%s\n' 'Maintainability by file: A is easiest to maintain; C needs the most review.'
+	@$(RADON) mi $(SRC)/ -n$(if $(filter 1,$(DETAIL)),B,C)
 
 .PHONY: arch-check
-arch-check:                  ## Import-linter layer boundary contracts
-	$(LINT_IMPORTS)
+arch-check:                  ## Check module import rules
+	@printf '%s\n' 'Checking module import rules.'
+	@$(LINT_IMPORTS)
 
 .PHONY: pre-commit-install
-pre-commit-install:          ## Install pre-commit hooks into .git/hooks
-	$(PYTHON) -m pre_commit install
+pre-commit-install:          ## Install Git checks that run before each commit
+	@printf '%s\n' 'Installing Git hooks for this checkout.'
+	@$(PYTHON) -m pre_commit install
 
 .PHONY: hygiene
-hygiene: lint arch-check     ## Run lint and architecture checks only
+hygiene: lint arch-check     ## Run lint and import checks without tests
 	@echo "Hygiene checks passed."
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -294,19 +321,30 @@ help:
 	@awk 'BEGIN {FS = ":.*##!? "} \
 		/^##@/ { printf "\n%s\n", substr($$0, 5); next } \
 		/^[a-zA-Z_-]+:.*##!? / { printf "  %-20s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
-	@printf '\nOptions: make <target> VAR=value ...\n'
-	@printf '  %-20s %s\n' \
-		'fetch-data' 'FORCE_REFRESH=1  REFRESH_ONLY=prices|fundamentals  SKIP_NEWS=1  SKIP_ACCOUNT_DATA=1' \
-		'prepare-data' 'FMP_SYMBOLS=current  FMP_START/FMP_END=YYYY-MM-DD  FMP_KINDS=...  FMP_MAX=N' \
-		'run' 'OP_MODE=safe|automated|no-sentiment  SKIP_DATA=1  SKIP_NEWS=1' \
+	@printf '\nOptions  ·  make <command> NAME=value\n'
+	@printf '  %-19s %s\n' \
+		'fetch-data' 'SKIP_NEWS=1  SKIP_ACCOUNT_DATA=1  FORCE_REFRESH=1' \
+		'' 'REFRESH_ONLY=prices|fundamentals' \
+		'prepare-data' 'FMP_SYMBOLS=current  FMP_MAX=N  FMP_KINDS=...' \
+		'' 'FMP_START and FMP_END use YYYY-MM-DD' \
+		'run' 'OP_MODE=safe|automated|no-sentiment' \
+		'' 'Automated mode skips approval prompts.' \
+		'' 'SKIP_DATA=1 or SKIP_NEWS=1 still allows trades.' \
 		'backtest' 'DAYS=365  SCOPE=active_sleeve_compounding  COMPARE=1' \
-		'' 'BT_MODE=liquid_universe_full|walk_forward_price_only_test|current_universe_stress_test' \
-		'tune' 'TUNE_DAYS=120  OBJ=sharpe|calmar  MODE=<universe>' \
-		'auto-tune' 'AUTO_DAYS=90  PRESET=<see list-presets>  MODE=<universe>  APPLY=1  LLM=1 (implies apply)'
+		'' 'BT_MODE: liquid_universe_full (default),' \
+		'' 'walk_forward_price_only_test, current_universe_stress_test' \
+		'tune' 'TUNE_DAYS=120  OBJ=sharpe|calmar' \
+		'auto-tune' 'AUTO_DAYS=90  RESEARCH_ONLY=1 blocks config writes' \
+		'' 'APPLY=1 and LLM=1 both request config changes.' \
+		'tune / auto-tune' 'PRESET=name (make list-presets)  MODE=universe' \
+		'list-presets' 'DETAIL=1 shows full descriptions and caveats' \
+		'interaction-screen' 'PROFILE=quick|standard|deep' \
+		'auto-tune-all' 'PROFILE=quick|standard|deep  CLUSTERS=name,name' \
+		'regime-sizing' 'REGIME=neutral|bullish|defensive'
 	@printf '\nExamples\n  %s\n' 'make fetch-data SKIP_NEWS=1'
 	@printf '  %s\n' 'make backtest DAYS=365 SCOPE=active_sleeve_compounding' \
-		'make auto-tune AUTO_DAYS=180 PRESET=active_core_weights'
-	@printf '\nCLI: daily-investor --help\n'
+		'make auto-tune RESEARCH_ONLY=1 PRESET=active_core_weights'
+	@printf '\nFull CLI reference: .venv/bin/daily-investor --help\n'
 
 # Never prompt in a pipe, CI, cron, or plain mode. Keep make help scriptable.
 .PHONY: menu

@@ -39,22 +39,25 @@ class FMPCacheStatus:
     dead_universe_rows: int
 
     def pretty(self) -> str:
-        rem = (
-            "no local cap (provider quota unknown)"
+        limit = (
+            "No local limit set"
             if self.calls_remaining is None
-            else str(self.calls_remaining)
+            else f"{self.calls_remaining:,} calls left under the local limit"
         )
         return "\n".join(
             [
-                "FMP cache status",
-                f"  cache_dir:             {self.cache_dir}",
-                f"  FMP_KEY present:       {self.key_present}",
-                f"  calls remaining:       {rem}",
-                f"  price files:           {self.price_files}",
-                f"  statement files:       {self.statement_files}",
-                f"  negative meta files:   {self.negative_meta_files}",
-                f"  delisted roster rows:  {self.delisted_roster_rows}",
-                f"  dead universe rows:    {self.dead_universe_rows}",
+                "Financial Modeling Prep (FMP)  ·  Local files only",
+                f"  API key: {'configured' if self.key_present else 'not set (FMP_KEY)'}",
+                f"  {limit}. Provider quota not checked.",
+                f"  Folder: {self.cache_dir}",
+                "",
+                f"  Historical price files           {self.price_files:>9,}",
+                f"  Financial statement files        {self.statement_files:>9,}",
+                f"  Empty, restricted or error records {self.negative_meta_files:>7,}",
+                f"  Delisting records                {self.delisted_roster_rows:>9,}",
+                f"  Filtered delisted universe rows  {self.dead_universe_rows:>9,}",
+                "",
+                "Use make fmp-plan to see which checks are due for scored stocks.",
             ]
         )
 
@@ -70,17 +73,20 @@ class FMPBackfillReport:
     output_path: str | None = None
 
     def pretty(self) -> str:
+        title, requested, ready = {
+            "delisted roster backfill": ("Delisted stocks", "Page limit", "Rows found"),
+            "dead universe build": ("Delisted stock selection", "Scanned", "Included"),
+            "cache validation": ("Cache sample check", "Checks requested", "Passed"),
+        }.get(self.action, (self.action.capitalize(), "Requested", "Downloaded or cached"))
         lines = [
-            f"FMP {self.action} complete",
-            f"  requested:         {self.requested}",
-            f"  fetched_or_cached: {self.fetched_or_cached}",
-            f"  skipped:           {self.skipped}",
-            f"  failed:            {self.failed}",
+            f"FMP: {title}",
+            f"  {requested}: {self.requested:,}  ·  {ready}: {self.fetched_or_cached:,}",
+            f"  Skipped: {self.skipped:,}  ·  Failed: {self.failed:,}",
         ]
         if self.quota_remaining is not None:
-            lines.append(f"  calls remaining:   {self.quota_remaining}")
+            lines.append(f"  Calls left under the local limit: {self.quota_remaining:,}")
         if self.output_path:
-            lines.append(f"  output:            {self.output_path}")
+            lines.append(f"  Output: {self.output_path}")
         return "\n".join(lines)
 
 

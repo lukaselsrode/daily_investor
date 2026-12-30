@@ -18,10 +18,12 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import textwrap
 from collections.abc import Callable
 from typing import Any
 
 import tuning.reports as _t
+from core.display import elapsed
 from core.progress import DATA_FRESHNESS
 
 logger = logging.getLogger(__name__)
@@ -198,9 +200,7 @@ def _fetch_data(*, skip_account_data: bool) -> None:
                 "Data fetch returned an empty DataFrame — check credentials and connectivity"
             )
         else:
-            logger.info(
-                "Fetch-Data complete: %d symbols written to agg_data CSV + snapshot", len(df)
-            )
+            logger.info("Saved scores and a snapshot for %s symbols.", f"{len(df):,}")
 
         _progress.stage("Wrap-up", "outcome backfill")
         logger.info("Step 5/5: outcome backfill")
@@ -350,14 +350,30 @@ def _print_archetype_comparison(result: dict, n_days: int) -> None:
     print(f"{'=' * 60}\n")
 
 
-def cmd_list_presets() -> None:
+def cmd_list_presets(*, brief: bool = False) -> None:
     """Print available tuning presets and exit."""
     from tuning.presets import list_presets
 
-    print("\nAvailable tuning presets:\n")
-    for name, desc in list_presets():
-        print(f"  {name:<30}  {desc}")
-    print()
+    presets = list_presets(brief=brief)
+    print(f"Tuning presets  ·  {len(presets)} available")
+    print("Use PRESET=name with make tune or make auto-tune. Join names with +.")
+    if brief:
+        print("For all descriptions and caveats: make list-presets DETAIL=1\n")
+        for name, summary in presets:
+            print(f"  {name:<31}  {summary}")
+        return
+    for name, desc in presets:
+        print(f"\n{name}")
+        print(
+            textwrap.fill(
+                desc,
+                width=78,
+                initial_indent="  ",
+                subsequent_indent="  ",
+                break_on_hyphens=False,
+                break_long_words=False,
+            )
+        )
 
 
 def cmd_tune(
@@ -425,19 +441,21 @@ def cmd_auto_tune(
     )
     _t._diff_table(
         result.avg_params,
-        label=f"tournament-selected over {n_days}d",
+        label=f"comparison over {n_days} days",
         sharpe_ref=result.sharpe_result,
         calmar_ref=result.calmar_result,
         sharpe_params=result.sharpe_params,
         calmar_params=result.calmar_params,
     )
+    sim = result.avg_result
+    print(f"\nValidation: {'PASSED' if result.validation_passed else 'FAILED'}")
+    print(f"Configuration: {'WRITTEN' if result.config_written else 'unchanged'}")
+    for reason in result.validation_reasons:
+        print(textwrap.fill(f"  - {reason}", width=78, subsequent_indent="    "))
+    print(f"Candidate return: {sim.total_return:+.1%}  ·  Maximum drawdown: {sim.max_drawdown:.1%}")
     print(
-        f"\nSelected result:  ret={result.avg_result.total_return:+.1%}  "
-        f"sharpe={result.avg_result.sharpe:+.3f}  "
-        f"calmar={result.avg_result.calmar:+.3f}  "
-        f"trades={result.avg_result.trades_made}"
+        f"Sharpe: {sim.sharpe:+.3f}  ·  Calmar: {sim.calmar:+.3f}  ·  New positions: {sim.trades_made:,}"
     )
-    print(result.summary())
 
 
 def cmd_stability_scan(
@@ -450,7 +468,9 @@ def cmd_stability_scan(
 
     analyzer = StabilityAnalyzer()
     result = analyzer.scan(windows=windows, mode=mode, output_dir=output_dir)
-    print(result.summary())
+    print(f"\nCompleted windows: {result.n_windows:,}. Configuration unchanged.")
+    if result.stability_df is not None and result.unstable_params:
+        print(textwrap.fill("Unstable settings: " + ", ".join(result.unstable_params), width=78))
 
 
 def cmd_auto_tune_all(
@@ -489,9 +509,8 @@ def cmd_auto_tune_all(
     sel = clusters or list(DEFAULT_CLUSTERS)
     run_matrix = expand_run_matrix(cfg["robustness"], cfg["horizon"])
 
-    print(
-        f"\nAuto-tune All — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={sel}"
-    )
+    print(f"\nStaged tuning  ·  {profile}  ·  {n_days:,} days  ·  Market regime: {regime_scope}")
+    print(textwrap.fill("Groups: " + ", ".join(sel), width=78, subsequent_indent="  "))
 
     # Per-stage DOF: each cluster's true active-dimension count (they span 3-10 dims —
     # the old flat n_params=5 misstated the total), plus the final joint re-tune
@@ -507,23 +526,19 @@ def cmd_auto_tune_all(
         popsize=cfg["popsize"],
         n_params=stage_dims,  # clusters + the final joint re-tune
     )
+    print(f"Expected work: about {cost['sims_total']:,} simulations in {cost['stages']} stages.")
+    print(f"Each evaluation uses {cost['sims_per_objective_call']:,} simulations.")
     print(
-        f"  projected cost: {cost['sims_per_objective_call']:,} sim-runs per objective call "
-        f"× {min(cost['evals_per_stage'])}–{max(cost['evals_per_stage'])} DE evals/stage "
-        f"({min(stage_dims)}–{max(stage_dims)} active dims) = "
-        f"~{cost['sims_total']:,} across {cost['stages']} stages"
+        f"Per stage: {min(cost['evals_per_stage']):,}–{max(cost['evals_per_stage']):,} evaluations"
+        f" for {min(stage_dims)}–{max(stage_dims)} settings."
     )
     if cost["sims_total"] > 1_000_000 and not checkpoint:
-        print(
-            "  ⚠️  This is a multi-day job and NO --checkpoint was given: a kill would "
-            "lose everything. Consider --profile quick, fewer --clusters, or "
-            "--checkpoint NAME [--max-seconds N]."
-        )
+        print("This may take days. No checkpoint: interrupted work cannot be resumed.")
+        print("Consider PROFILE=quick, fewer groups or the CLI option --checkpoint NAME.")
     if checkpoint:
-        print(
-            f"  checkpoint: {checkpoint}{' (resuming)' if resume else ''}"
-            + (f", max {max_seconds:.0f}s per stage" if max_seconds else "")
-        )
+        print(f"Checkpoint: {checkpoint}{' (resuming)' if resume else ''}")
+        if max_seconds:
+            print(f"Time budget per stage: {elapsed(max_seconds)}")
 
     from core import progress as _progress
 
@@ -538,7 +553,7 @@ def cmd_auto_tune_all(
 
     def _cb(done: int, total: int, label: str) -> None:
         now = time.time()
-        print(f"  [{done}/{total}] {label}  (+{now - _t[-1]:.0f}s)", flush=True)
+        print(f"  [{done}/{total}] {label}  ({elapsed(now - _t[-1])})", flush=True)
         _t.append(now)
         _stage_bar.advance(max(done - _seen[0], 0), note=label)
         _seen[0] = max(done, _seen[0])
@@ -556,25 +571,31 @@ def cmd_auto_tune_all(
         resume=resume,
         max_seconds=max_seconds,
     )
-    print("\nStaged trace:")
-    print(staged.trace_df().to_string(index=False))
-    print(
-        f"\nrobust score: {staged.baseline_score:.4f} (baseline) → {staged.final_score:.4f} "
-        f"(final); promoted clusters: {staged.accepted_clusters or 'none'}"
-    )
-    print(
-        f"noise band: {staged.noise_band:.4f} "
-        f"(largest gain from a cluster that did NOT replicate — a promotion must clear it)"
-    )
+    print("\nGroup scores before and after tuning (scores are not returns)")
+    for row in staged.trace_df().to_dict("records"):
+        print(f"{row['stage']}. {row['cluster']}  ·  {row['result']}")
+        print(
+            f"   {row['score before']:.4f} → {row['score after']:.4f}  "
+            f"Change: {row['Δ']:+.4f}  Noise band: {row['noise band']:.4f}"
+        )
+    print(f"Robustness score: {staged.baseline_score:.4f} → {staged.final_score:.4f}")
+    print(f"Noise band: {staged.noise_band:.4f} (largest improvement that did not repeat)")
     if staged.promotion_blocked_reason:
-        print(f"\n🚫 PROMOTION BLOCKED — {staged.promotion_blocked_reason}")
-        print("   Returning the incumbent unchanged.")
-    elif not staged.accepted_clusters:
-        print("\nNo cluster cleared replication + the noise band — the incumbent holds.")
+        print(
+            textwrap.fill("Keeping current settings: " + staged.promotion_blocked_reason, width=78)
+        )
+    elif staged.accepted_clusters:
+        print(
+            textwrap.fill(
+                "Groups selected for validation: " + ", ".join(staged.accepted_clusters), width=78
+            )
+        )
+    else:
+        print("Keeping current settings. No repeatable gain exceeded the noise band.")
 
     _stage_bar.close()
-    _progress.stage("Validate", "full windowed confirmation on the standard matrix")
-    print("\nValidating (full windowed confirmation) …")
+    _progress.stage("Validate", "checking results across time windows")
+    print("\nChecking the selected settings across time windows …")
     # Same OC environment as the staged run: slots 54-56 actively tuned with the
     # exit disabled force-enable it, so validation scores what the tune searched.
     from tuning.constants import _get_active_indices as _gai_v
@@ -621,15 +642,53 @@ def cmd_auto_tune_all(
                 reasons,
                 note=v.get("validation_note", ""),
             )
-    badge = "✅ CONFIRMED" if v["confirmed"] else "❌ NOT CONFIRMED"
+    _print_validation(v, staged.promotable)
+
+
+def _print_validation(v, candidate):
+    subject = "Proposed settings" if candidate else "Current settings (no replacement selected)"
+    if "scan_error" in v or "failed:" in v.get("weight_control", ""):
+        verdict = "INCOMPLETE"
+    else:
+        verdict = "CONFIRMED" if v["confirmed"] else "NOT CONFIRMED"
+    print(f"\n{subject}: {verdict}")
+    print("Out-of-sample check:", "passed" if v.get("oos_passed") else "failed")
+    for reason in v.get("oos_reasons", []):
+        print(textwrap.fill(f"  - {reason}", width=78, subsequent_indent="    "))
+    if v.get("validation_note"):
+        print(textwrap.fill(v["validation_note"], width=78))
+    if v.get("weight_control"):
+        print(textwrap.fill("Equal-weight comparison: " + v["weight_control"], width=78))
+    if "scan_error" in v:
+        print(textwrap.fill(f"No reliable score. Scan failed: {v['scan_error']}", width=78))
+        return
     print(
-        f"\n{badge}  —  OOS gate: {'pass' if v.get('oos_passed') else 'FAIL'} "
-        f"({'; '.join(v.get('oos_reasons', [])) or 'all gates pass'}); "
-        f"robust={v.get('robust_score', 0):.3f}, overfit={v.get('overfit_score', 1):.0%}"
+        f"Robustness score: {v['robust_score']:.3f}  ·  Overfit warning score: {v['overfit_score']:.0%}"
     )
-    if v.get("horizon_df") is not None:
-        print("\nPer-horizon robustness:")
-        print(v["horizon_df"].to_string(index=False))
+    frame = v.get("horizon_df")
+    if frame is not None and not frame.empty:
+        print("\nExcess = return above benchmark. Win rate = share of windows ahead.")
+        table = frame.rename(
+            columns={
+                "horizon (days)": "Days",
+                "median excess": "Med. excess",
+                "median Sharpe": "Med. Sharpe",
+                "% beating": "Win rate",
+                "worst-decile DD": "Worst 10% drop",
+                "median DD": "Median drop",
+                "robust score": "Score",
+            }
+        )
+        formats = {
+            col: "{:.1%}".format
+            for col in table
+            if col in ("Med. excess", "Win rate", "Worst 10% drop", "Median drop")
+        }
+        print(
+            table.to_string(
+                index=False, formatters=formats, float_format="{:.3f}".format, na_rep="n/a"
+            )
+        )
 
 
 def cmd_interaction_screen(
@@ -659,7 +718,7 @@ def cmd_interaction_screen(
     run_matrix = expand_run_matrix(cfg["robustness"], cfg["horizon"])
 
     print(
-        f"\nInteraction screen — profile={profile}, {n_days}d, regime_scope={regime_scope}, clusters={len(DEFAULT_CLUSTERS)}"
+        f"\nInteractions: {len(DEFAULT_CLUSTERS)} groups · {profile} · {n_days:,} days · Regime: {regime_scope}"
     )
     from core import progress as _progress
 
@@ -687,16 +746,23 @@ def cmd_interaction_screen(
     )
 
     _tune_bar.close()
-    print("\nInteraction matrix (diagonal = marginal robust score; off-diagonal = interaction):")
-    print(result.matrix_df().to_string())
-    print("\nPair verdicts (sorted by synergy):")
-    print(result.pairs_df().to_string(index=False))
+    print("\nScore for each group tuned alone (scores are not returns)")
+    for name, fit in result.marginals.items():
+        print(f"  {name:<36} {fit.score:+.4f}")
+    print("\nPairs ranked by improvement over the better group alone")
+    pairs = result.pairs_df()
+    for row in pairs.to_dict("records"):
+        print(textwrap.fill(f"{row['pair']}  ·  {row['verdict']}", width=78))
+        print(
+            f"  Joint score: {row['joint']:+.4f}  Change: {row['interaction']:+.4f}  "
+            f"Parameter shift: {row['param shift']:.3f}"
+        )
 
     out_dir = output_dir or "reports"
     try:
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, "interaction_screen.csv")
-        result.pairs_df().to_csv(path, index=False)
+        pairs.to_csv(path, index=False)
         print(f"\nWrote {path}")
     except Exception as exc:
         print(f"Could not write CSV: {exc}")
@@ -705,11 +771,22 @@ def cmd_interaction_screen(
 def cmd_report(output_dir: str = "reports") -> None:
     """Run a quick 90-day backtest and print results."""
     from backtesting.engine import BacktestEngine
+    from backtesting.reports import print_return_summary
 
     engine = BacktestEngine()
     result = engine.run(n_days=90)
-    print(result)
-    print(f"\nFor full diagnostics, run: stability-scan --output-dir {output_dir}")
+
+    print(f"90-day simulation  ·  {result.universe_size:,} symbols")
+    print(
+        f"Universe: {result.mode.replace('_', ' ')}  ·  Lookahead risk: {result.report.lookahead_bias_level}"
+    )
+    print_return_summary(result.report)
+    sim = result.report.train_result
+    print(
+        f"Training: {sim.buy_count:,} stock buys, including {sim.repeat_buy_count:,} repeat buys."
+    )
+    print(f"Buy-and-hold benchmark: {result.benchmark_return:+.2%}")
+    print(f"\nCheck stability: make stability OUTPUT_DIR={output_dir}")
 
 
 def cmd_update_outcomes() -> None:
@@ -734,7 +811,7 @@ def cmd_update_outcomes() -> None:
 
     df = load_outcomes()
     if df.empty:
-        print("No decision outcomes recorded yet. Run the bot first.")
+        print("No recorded decisions to update. Nothing was changed.")
         return
 
     # Collect unique symbols that need outcome backfill
@@ -746,7 +823,7 @@ def cmd_update_outcomes() -> None:
 
     # Add SPY for benchmark comparison
     fetch_syms = sorted(set(symbols) | {"SPY"})
-    print(f"Fetching prices for {len(fetch_syms)} symbols...")
+    print(f"Fetching prices for {len(fetch_syms):,} symbols...")
 
     # Download last 120 days of history to cover all horizons
     today = datetime.date.today()
@@ -785,9 +862,7 @@ def cmd_update_outcomes() -> None:
         spy_price_history=spy_price_history,
     )
 
-    print(
-        f"update-outcomes complete: {n_updated} outcome cells filled across {len(df)} recorded decisions."
-    )
+    print(f"Filled {n_updated:,} missing returns across {len(df):,} recorded decisions.")
     logger.info("update-outcomes: %d cells updated", n_updated)
 
 
@@ -1045,7 +1120,10 @@ def cmd_fmp(
         from data.fmp_refresh import catch_up
 
         report, finished = catch_up(dry_run=dry_run)
-        print(f"FMP catch-up: {report}")
+        title = "FMP refresh plan  ·  Offline, no downloads" if dry_run else "FMP refresh"
+        print(f"{title}\n{report}")
+        if not finished and not dry_run:
+            print("Refresh incomplete. Check the reason above before resuming.")
         if not finished:
             raise SystemExit(1)
         return

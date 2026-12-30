@@ -16,8 +16,17 @@ import argparse
 from pathlib import Path
 
 
-def _fmt_pct(x: float) -> str:
-    return f"{x:+.2%}"
+def _print_grid(df) -> None:
+    print("\nAllocation comparison, highest robustness score first")
+    print("Win rate = share of windows ahead of the benchmark. Score is not a return.")
+    for r in df.itertuples(index=False):
+        print(f"\n{r.variant}  ·  {r.n_windows:,} windows of {r.window_days} days")
+        print(f"  ETF allocation: {r.index_pct:.1%}  Stocks: {r.active_pct:.1%}  Buy limit: {r.max_buys}")
+        print(f"  Median returns: strategy {r.median_strategy_return:+.2%}, "
+              f"benchmark {r.median_benchmark_return:+.2%}")
+        print(f"  Median excess: {r.median_excess:+.2%}  Win rate: {r.pct_beating:.1%}  "
+              f"Median drawdown: {r.median_drawdown:.2%}")
+        print(f"  Median Sharpe: {r.median_sharpe:+.2f}  Robustness score: {r.robust_score:+.4f}")
 
 
 def main() -> None:
@@ -52,19 +61,19 @@ def main() -> None:
     from tuning.constants import _current_params
     from util import REGIME_PARAMS, RISK_LIMITS
 
-    print(">>> loading precomputed data ...", flush=True)
+    print("Loading historical prices and portfolio inputs...", flush=True)
     precomp = load_and_precompute(args.n_days, mode=args.mode)
-    print(f">>> precomp: {precomp.prices.shape[0]} days x {precomp.prices.shape[1]} stocks", flush=True)
+    print(f"Loaded {precomp.prices.shape[0]:,} days for {precomp.prices.shape[1]:,} stocks.", flush=True)
 
     for wd in sorted({30, 45, 60, int(args.window_days)}):
         parts = []
         for regime in ("bullish", "neutral", "defensive"):
             try:
                 starts, _ = eligible_window_starts(precomp, wd, regime)
-                parts.append(f"{regime}={len(starts)}")
+                parts.append(f"{regime}: {len(starts):,}")
             except Exception as exc:
-                parts.append(f"{regime}=0({type(exc).__name__})")
-        print(f"eligible windows @ {wd:>3}d: " + "  ".join(parts), flush=True)
+                parts.append(f"{regime}: unavailable ({type(exc).__name__})")
+        print(f"{wd:>3}-day windows: " + "  ".join(parts), flush=True)
 
     base_params = _current_params()
     current_index_pct = float(REGIME_PARAMS.get(args.regime, {}).get("index_pct_override") or base_params[4])
@@ -85,8 +94,8 @@ def main() -> None:
         variants = default_neutral_sizing_grid(current_index_pct, current_max_buys)
 
     print(
-        f"\n>>> running regime sizing grid: regime={args.regime}, scope={args.scope}, "
-        f"window_days={args.window_days}, n_windows={args.n_windows}\n",
+        f"\n{args.regime.title()} market · {args.scope.replace('_', ' ')}\n"
+        f"Requested: {args.n_windows:,} windows of {args.window_days} days each.\n",
         flush=True,
     )
     if args.paired:
@@ -101,9 +110,8 @@ def main() -> None:
             split_day=split_day,
         )
         print(
-            f">>> paired mode: using {len(starts)} identical {args.segment} windows "
-            f"(split_day={split_day}, starts={starts[:8].tolist()}{'...' if len(starts) > 8 else ''})",
-            flush=True,
+            f"Paired test: all allocations use the same {len(starts):,} {args.segment} windows."
+            f"\nTraining split at day {split_day:,}.", flush=True,
         )
         results = run_regime_sizing_grid_on_starts(
             precomp=precomp,
@@ -127,22 +135,14 @@ def main() -> None:
 
     rows = result_rows(results)
     df = pd.DataFrame(rows).sort_values("robust_score", ascending=False)
-    display = df.copy()
-    for col in [
-        "index_pct", "active_pct", "median_excess", "pct_beating",
-        "median_drawdown", "median_strategy_return", "median_benchmark_return",
-    ]:
-        display[col] = display[col].map(_fmt_pct)
-    display["median_sharpe"] = display["median_sharpe"].map(lambda x: f"{x:+.2f}")
-    display["robust_score"] = display["robust_score"].map(lambda x: f"{x:+.4f}")
-    print(display.to_string(index=False), flush=True)
+    _print_grid(df)
 
     if args.output:
         path = Path(args.output)
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(path, index=False)
-        print(f"\n>>> wrote {path}", flush=True)
-    print("\n>>> DONE", flush=True)
+        print(f"\nFull results saved to {path}", flush=True)
+    print("\nResearch complete. Configuration unchanged.", flush=True)
 
 
 if __name__ == "__main__":

@@ -92,25 +92,30 @@ def _archetype_unfreeze(archetype: str) -> list[str]:
 _PRESETS: dict[str, dict] = {
     # ── Core scoring / exits ──────────────────────────────────────────────────
     "active_core_weights": {
+        "summary": "Value, quality, income and momentum weights",
         "description": "All 4 score weights (value, quality, income, momentum).",
         "unfreeze": list(_CORE_WEIGHTS),
     },
     "active_exits": {
+        "summary": "Sell thresholds and stop rules",
         "description": "Exit / stop / threshold rules (metric_threshold, take_profit, "
         "sell_weak_value_below, trailing_stop). Score weights stay at defaults.",
         "unfreeze": list(_CORE_EXITS),
     },
     "active_factor_internals": {
+        "summary": "Valuation and momentum inputs",
         "description": "Value PE weight + all 6 momentum-input weights. "
         "Score weights stay at defaults.",
         "unfreeze": ["scoring.factors.value.pe_weight", *_MOMENTUM_INPUTS],
     },
     "active_full_safe": {
+        "summary": "Core score weights and exit rules",
         "description": "Score weights + core exit rules combined (core_weights ∪ exits). "
         "Leaves momentum-input internals frozen. Conservative but broad.",
         "unfreeze": [*_CORE_WEIGHTS, *_CORE_EXITS],
     },
     "active_alpha_engine": {
+        "summary": "High-risk momentum, regimes and exits",
         "description": "Full high-risk alpha engine: momentum-led selection in bull "
         "(regime momentum tilt) + contrarian mean-reversion in fear regimes "
         "(regime mean_reversion_blend), with ride-winners exits. Unfreezes "
@@ -126,6 +131,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_scoring_blends": {
+        "summary": "Experimental quality and momentum blends",
         "description": "Price-derived factor blends: scoring.quality_low_vol_blend (48) + "
         "scoring.momentum_residual_blend (49). NOTE: both are frozen OFF in "
         "config by design — they have genuine forward-IC but FAILED prior "
@@ -137,6 +143,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_value_benchmark": {
+        "summary": "Peer vs. sector valuation weights",
         "description": "peer-2 value sector-benchmark blend (scoring.factors.value."
         "benchmark_blend): rank of pe_comp/pb_comp vs the cfg/ratios.yaml "
         "sector norms blended into value_score. Frozen OFF in config; "
@@ -145,6 +152,7 @@ _PRESETS: dict[str, dict] = {
     },
     # ── Selection / sizing / cadence ──────────────────────────────────────────
     "active_candidate_filters": {
+        "summary": "Minimum scores and candidate cutoffs",
         "description": "Candidate selection thresholds (top_percentile, min_quality_score, "
         "min_momentum_score). Score weights + momentum sub-weights stay frozen.",
         "unfreeze": [
@@ -154,6 +162,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_position_sizing": {
+        "summary": "Position limits and number of buys",
         "description": "Breadth / sizing — does the active sleeve do better concentrated "
         "or broader? Tunes max_single_position_pct, max_buys_per_rebalance, "
         "and candidate-pool max_candidates. Everything else frozen.",
@@ -164,6 +173,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_rebalance_cooldown": {
+        "summary": "Rebalance timing and wait after selling",
         "description": "Rebalance cadence + re-buy cooldowns: rebalance_frequency_days "
         "(also gates contribution timing) + cooldown_days_after_sell + "
         "cooldown_days_after_stopout. Tunes the cadence/cooldown params the "
@@ -175,6 +185,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "contribution_timing": {
+        "summary": "Deposit sizing when prices dip",
         "description": "Buy-the-dip contribution overlay: multiplier mapping "
         "(dip_sensitivity, neutral_dip_score, min/max_multiplier) + the four "
         "heaviest dip-signal weights (return_1w/1m, drawdown_20d/60d; "
@@ -194,6 +205,7 @@ _PRESETS: dict[str, dict] = {
     },
     # ── Regime (scoring-only) ─────────────────────────────────────────────────
     "active_regime_tilt": {
+        "summary": "Adjust stock scores by market regime",
         "description": "Regime-conditional bull aggressiveness. Unfreezes the single "
         "regime.bullish.momentum_tilt scalar (slot 46): in confirmed-bull "
         "regime (SPY>200DMA) shift this fraction of score weight from "
@@ -204,6 +216,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_regime_tilt_plus_weights": {
+        "summary": "Regime adjustments plus core weights",
         "description": "Regime tilt + a full re-tune of the base book (all 4 score weights "
         "+ all 4 core exits = regime_tilt ∪ full_safe). Tests whether the "
         "bull/defensive split works best alongside a re-tuned base. Higher "
@@ -216,6 +229,7 @@ _PRESETS: dict[str, dict] = {
     },
     # ── Exit decision ─────────────────────────────────────────────────────────
     "active_exit_floors": {
+        "summary": "When weak scores trigger an exit",
         "description": "DAE soft-exit floors (hard_exit_score_below, positive_momentum / "
         "strong_quality / thesis_intact review floors). These decide when a "
         "score-below-threshold position is held vs. fully exited. Everything "
@@ -228,6 +242,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_opportunity_cost": {
+        "summary": "Exit positions that stop progressing",
         "description": "Opportunity-cost stall exit (max hold WITHOUT progress): "
         "stall_max_days, reclaim_band, progress_momentum_floor. Culls "
         "stalled active names to recycle capital; never cuts a progressing "
@@ -241,36 +256,43 @@ _PRESETS: dict[str, dict] = {
     },
     # ── Archetype lifecycle (slots 16-39) — one preset per archetype ──────────
     "active_quality_compounders": {
+        "summary": "Rules for quality compounders",
         "description": "Test whether quality_compounder archetype can beat SPY with "
         "longer holds, wider stops, and higher harvest thresholds.",
         "unfreeze": _archetype_unfreeze("quality_compounder"),
     },
     "active_legacy_turnaround": {
+        "summary": "Rules for turnaround stocks",
         "description": "Test whether legacy_turnaround names earn their place with tighter "
         "harvests/stops and shorter holds. Tunes legacy_turnaround lifecycle.",
         "unfreeze": _archetype_unfreeze("legacy_turnaround"),
     },
     "active_speculative_momentum": {
+        "summary": "Rules for speculative momentum stocks",
         "description": "Test whether momentum/speculative names can create alpha when "
         "capped and exited quickly. Tunes spec_momentum lifecycle only.",
         "unfreeze": _archetype_unfreeze("speculative_momentum"),
     },
     "active_value_recovery": {
+        "summary": "Rules for value recovery stocks",
         "description": "Test whether value/recovery names work when filtered for "
         "quality and improving momentum. Tunes value_recovery lifecycle.",
         "unfreeze": _archetype_unfreeze("value_recovery"),
     },
     "active_defensive_income": {
+        "summary": "Rules for defensive income stocks",
         "description": "Test whether income names actually add active alpha or should "
         "just be ETF exposure. Tunes defensive_income lifecycle only.",
         "unfreeze": _archetype_unfreeze("defensive_income"),
     },
     "active_core_default": {
+        "summary": "Rules for stocks without a specific style",
         "description": "Tune the core_default (fallback) archetype lifecycle — the policy "
         "applied to names that match no specialised archetype.",
         "unfreeze": _archetype_unfreeze("core_default"),
     },
     "active_archetype_lifecycle": {
+        "summary": "Holding periods and exits across styles",
         "description": "Tune ALL archetype lifecycle thresholds (trim/harvest/trail/hold "
         "across all 6 archetypes — 24 params). Score weights stay frozen.",
         "unfreeze": [
@@ -287,6 +309,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_archetype_rotation": {
+        "summary": "Favor or limit different stock styles",
         "description": "Test whether some archetypes should be capped, favored, or "
         "suppressed — tunes the four most divergent archetype harvests.",
         "unfreeze": [
@@ -297,6 +320,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_archetype_alpha": {
+        "summary": "Profit taking and trailing stops by style",
         "description": "Safer combined archetype preset — tunes harvest + trailing stop "
         "for the two highest-volume archetypes (quality_compounder + "
         "speculative_momentum). Score weights frozen.",
@@ -313,6 +337,7 @@ _PRESETS: dict[str, dict] = {
     # conflicts with the others). These pre-package the recommended joins; the
     # '+' compose syntax covers ad-hoc combinations. See the interaction screener.
     "active_buy_gate": {
+        "summary": "Entry scores and eligibility filters",
         "description": "Buy-gate cluster — what enters the book: all 4 score weights + "
         "metric_threshold + candidate filters (top_percentile / min_quality / "
         "min_momentum). Weights change the score distribution the bar/filters gate.",
@@ -325,6 +350,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_momentum_engine": {
+        "summary": "Momentum signals and their weight",
         "description": "Momentum-emphasis cluster: momentum score weight + all 6 momentum "
         "sub-weights + regime bull momentum_tilt + residual-momentum blend. The "
         "tilt re-weights momentum, so these co-load it (double-counting risk).",
@@ -336,6 +362,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_exit_ladder": {
+        "summary": "When to trim or sell holdings",
         "description": "Exit-ladder cluster — everything that fires on a held position: "
         "take_profit + sell_weak + trailing_stop + DAE exit floors (4) + "
         "opportunity-cost stall exit (3). Thresholds and firing order interact.",
@@ -353,6 +380,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_breadth_turnover": {
+        "summary": "Portfolio breadth and trading frequency",
         "description": "Breadth/turnover cluster: position sizing (max_single_position, "
         "max_buys, max_candidates) + candidate filters + rebalance cadence / "
         "cooldowns + trailing_stop. Jointly set concentration and turnover.",
@@ -370,6 +398,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_quality_stack": {
+        "summary": "Quality signals, entry and exit rules",
         "description": "Quality cluster — the quality tilt across score/gate/exit: quality "
         "score weight + low-vol quality blend + candidate min_quality + the "
         "strong_quality review floor.",
@@ -386,6 +415,7 @@ _PRESETS: dict[str, dict] = {
     # force-freezes every non-ETF slot). Bucket order: core_market, growth, semis,
     # dividend_defensive, international, real_estate, small_cap.
     "etf_allocation": {
+        "summary": "ETF weights across all market regimes",
         "description": "Regime-aware ETF/core sleeve bucket weights — all 3 regimes "
         "(bullish/neutral/defensive) × 7 buckets. Surface B (regime).",
         "unfreeze": [
@@ -403,6 +433,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "etf_defensive_only": {
+        "summary": "ETF weights in defensive markets only",
         "description": "Tune ONLY the defensive-regime ETF bucket weights; bullish/neutral "
         "ETF allocation held at incumbent. Surface C.",
         "unfreeze": [
@@ -481,6 +512,7 @@ def apply_preset_to_frozen(base_frozen: set[int], preset_name: str) -> set[int]:
     return result
 
 
-def list_presets() -> list[tuple[str, str]]:
+def list_presets(*, brief: bool = False) -> list[tuple[str, str]]:
     """Return (name, description) pairs for all presets."""
-    return [(name, spec["description"]) for name, spec in _PRESETS.items()]
+    field = "summary" if brief else "description"
+    return [(name, spec[field]) for name, spec in _PRESETS.items()]

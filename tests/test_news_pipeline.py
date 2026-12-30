@@ -755,7 +755,8 @@ def test_skip_fetch_news_logs_age_and_warns_only_when_stale(pipeline, monkeypatc
         df = news.get_news_df(pipeline.symbols, force_refresh=True)
 
     assert len(df) == 100 and pipeline.calls == []
-    assert any("h old" in r.getMessage() for r in caplog.records if r.levelno == logging.INFO)
+    expected_age = f"age: {int(news.NEWS_SKIP_FETCH_WARN_HOURS // 24) - 1} days"
+    assert any(expected_age in r.getMessage() for r in caplog.records if r.levelno == logging.INFO)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 

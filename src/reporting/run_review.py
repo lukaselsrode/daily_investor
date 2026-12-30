@@ -13,6 +13,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.display import elapsed, format_age, source_name
 from core.paths import DATA_DIR, atomic_write_text
 
 # Standard synchronous Messages rates in USD/MTok, 2026-12-23, not an invoice.
@@ -434,7 +435,7 @@ def sentiment_lines(s):
     yield f"{s['fresh']} fresh · {s['cached']} reused · {s['unavailable']} unavailable (not declines)"
     yield counts(s["actions"]) + (f" · BUY share {rate:.1%}" if rate is not None else "")
     yield "Confidence   " + counts(s["confidence"])
-    yield f"{s['requests']} API attempts · {s['retries']} retries · {s['failures']} errors · {s['request_seconds']:.1f}s summed"
+    yield f"{s['requests']} API attempts · {s['retries']} retries · {s['failures']} errors · {elapsed(s['request_seconds'])} summed"
     if s["requests"]:
         yield f"Mean latency {s['request_seconds'] / s['requests']:.2f}s/request"
     yield f"Tokens   {s['input_tokens']:,} in / {s['output_tokens']:,} out · estimate " + (
@@ -486,33 +487,31 @@ def freshness_lines(r):
     if not rows:
         yield "Waiting for provider checks. Cached-only runs skip refresh."
         return
-    yield f"{'Source':<26}" + "".join(
-        f"{title:>7}" for title in ("Hits", "Miss", "Old", "New", "Wait", "Fail", "Saved", "Work")
+    yield f"{'Source':<22}" + "".join(
+        f"{title:>8}" for title in ("Hits", "Miss", "Old", "New", "Wait", "Fail", "Saved")
     )
     for x in rows:
         vals = "".join(
-            f"{x.get(k, 0):>7,}"
+            f"{x.get(k, 0):>8,}"
             for k in ("hit", "miss", "expired", "refreshed", "deferred", "failed", "avoided")
         )
-        source = (
-            x["source"]
-            .replace("FMP balance-sheet-statement", "FMP balance sheets")
-            .replace("FMP cash-flow-statement", "FMP cash flows")
-            .replace("FMP income-statement", "FMP income")
-            .replace("FMP grades-consensus", "FMP consensus")
-        )
-        elapsed = f"{x['seconds']:.1f}s" if "seconds" in x else "—"
-        yield f"{source:<26}{vals}{elapsed:>7}"
+        yield f"{source_name(x['source']):<22}{vals}"
         notes = []
         if x.get("median_h") is not None:
-            notes.append(f"age median {x['median_h']:g}h · oldest {x['oldest_h']:g}h")
+            notes.append(f"Median age: {format_age(x['median_h'])}")
+            notes.append(f"Oldest: {format_age(x.get('oldest_h'))}")
+        if "seconds" in x:
+            notes.append(f"Work: {elapsed(x['seconds'])}")
+        if notes:
+            yield "    " + " · ".join(notes)
+        notes = []
         for k in ("incremental", "full", "rebuild", "invalid", "negative", "fallback", "stale"):
             if x.get(k):
                 notes.append(f"{x[k]:,} {k}")
         if notes:
             yield "    " + " · ".join(notes)
     yield "Saved = skipped provider calls (Yahoo: symbols, broker fundamentals: batches)."
-    yield "Old = expired at lookup · Wait = deferred · Work = summed measured time, not wall time."
+    yield "Old = expired at lookup. Wait = deferred. Work adds up overlapping tasks."
     for h in r.get("health", []):
         if h["status"] in ("degraded", "failed"):
             yield f"DEGRADED  {h['source']} · {h.get('detail', '')}"
@@ -530,18 +529,22 @@ def health_lines(r):
 
 
 def runtime_lines(r):
-    yield "Runtime in seconds · previous / median of up to 10 comparable runs"
+    yield "Elapsed time  ·  Median uses up to 10 comparable runs"
+    yield f"{'Stage':<22} {'This run':>12} {'Previous':>12} {'Median':>12}  Status"
 
-    def secs(x):
-        return "—" if x is None else f"{x:.1f}"
+    def duration(value):
+        return "—" if value is None else elapsed(value)
 
     for stage in [dict(name="Total", seconds=r["seconds"], status=""), *r["stages"]]:
         key = stage["name"]
         base = r.get("baseline", {}).get(key, {})
-        yield f"{key:<23} {secs(stage['seconds']):>7}   {secs(base.get('previous')):>7} / {secs(base.get('median')):>7}   {stage['status']}"
+        yield (
+            f"{key:<22} {duration(stage['seconds']):>12} {duration(base.get('previous')):>12} "
+            f"{duration(base.get('median')):>12}  {stage['status']}"
+        )
         if stage.get("detail"):
             yield "  " + stage["detail"]
-    yield f"Concurrent stage overlap: {r['overlap_seconds']:.1f}s (not a measured speedup)"
+    yield f"Concurrent stage overlap: {elapsed(r['overlap_seconds'])} (not a measured speedup)"
     for h in r["health"]:
         if h.get("mode"):
             yield f"{h['source']}: {h['mode']} · {h.get('detail', '')}"
@@ -554,7 +557,7 @@ def runtime_lines(r):
 
 
 def summary_lines(r):
-    yield f"{r['outcome']} · {r['seconds']:.1f}s · {r['warnings']} warnings · {r['errors']} errors"
+    yield f"{r['outcome']} · {elapsed(r['seconds'])} · {r['warnings']} warnings · {r['errors']} errors"
     yield from r["reasons"]
     issues = [h["source"] for h in r["health"] if h["status"] in ("degraded", "failed")]
     if issues:
@@ -579,7 +582,7 @@ def summary_lines(r):
         yield f"Available cash: {money(r['opening'].get('cash'))} → {money(r['allocation'].get('cash'))}"
     baseline = r.get("baseline", {}).get("Total")
     if baseline:
-        yield f"Previous {baseline['previous']:.1f}s · median {baseline['median']:.1f}s (n={baseline['n']})"
+        yield f"Previous {elapsed(baseline['previous'])} · median {elapsed(baseline['median'])} (n={baseline['n']})"
     if r["orders_by_state"].keys() & {"partial", "pending", "submitted", "unknown"}:
         yield "ATTENTION: Unresolved order states. Verify at the broker before any rerun."
 
