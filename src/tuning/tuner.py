@@ -7,7 +7,13 @@ separate action requiring paired ladder evidence, never a tournament side effect
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from datetime import date
+from io import BytesIO
+from itertools import pairwise
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -15,11 +21,13 @@ import numpy as np
 from backtesting.data_loader import load_and_precompute
 from backtesting.search_workspace import reuse_ranks
 from backtesting.simulator import run_backtest_report, run_simulation
-from backtesting.types import BacktestReport, BacktestScope, SimResult
+from backtesting.types import BacktestReport, BacktestScope, PrecomputedData, SimResult
 from backtesting.validator import WalkForwardValidator
+from core.paths import atomic_write_text
 from util import BACKTEST_PARAMS
 
 from . import telemetry
+from .checkpoint import code_fingerprint
 from .constants import (
     _NON_PROMOTABLE_SLOTS,
     PARAM_NAMES,
@@ -585,19 +593,76 @@ def _load_lead_vectors(paths: list[str]) -> dict[str, np.ndarray]:
     return out
 
 
-def _save_selected_lead(selected_params: np.ndarray, n_days: int) -> None:
-    """Persist the tournament-selected vector so a gate-blocked near-miss can be
-    re-tested via --leads without repeating a multi-hour tune. Never fatal."""
+def _selected_lead_path(n_days: int) -> Path:
+    from data.cache import DATA_DIRECTORY
+
+    return Path(DATA_DIRECTORY) / f"leads_selected_{n_days}d.npy"
+
+
+def _panel_dates(precomp: PrecomputedData) -> tuple[date, ...]:
+    if not precomp.dates or len(precomp.dates) != len(precomp.prices):
+        raise ValueError("Missing or misaligned panel dates")
+    dates = tuple(map(date.fromisoformat, precomp.dates))
+    if any(a >= b for a, b in pairwise(dates)):
+        raise ValueError("Panel dates must be strictly increasing")
+    return dates
+
+
+def _lead_metadata(payload: bytes, selection_end: date) -> dict[str, str]:
+    """Bind the entire .npy (including dtype and shape) to its selection context."""
+    meta = {"selection_end": selection_end.isoformat(), "slot_layout": code_fingerprint()}
+    context = json.dumps(meta, sort_keys=True).encode()
+    return {**meta, "sha256": hashlib.sha256(context + payload).hexdigest()}
+
+
+def _save_selected_lead(selected_params: np.ndarray, n_days: int, precomp: PrecomputedData) -> None:
+    """Keep the plain .npy usable by --leads even if provenance is unavailable."""
     try:
-        import os
-
-        import data.cache as _dcache  # call-time attr so test data-dir redirect applies
-
-        path = os.path.join(_dcache.DATA_DIRECTORY, f"leads_selected_{n_days}d.npy")
-        np.save(path, np.asarray(selected_params, dtype=float))
+        path = _selected_lead_path(n_days)
+        sidecar = path.with_suffix(".json")
+        buf = BytesIO()
+        np.save(buf, np.asarray(selected_params, dtype=float), allow_pickle=False)
+        payload = buf.getvalue()
+        # Never leave a previous date attached, even when the same vector wins again.
+        sidecar.unlink(missing_ok=True)
+        path.write_bytes(payload)
         print(f"Selected vector saved: {path}  (re-test with --leads {path})")
     except Exception as exc:
         logger.warning("Could not save selected lead vector: %s", exc)
+        return
+    try:
+        # The tournament ranks on validation, so the training cutoff is too early.
+        metadata = _lead_metadata(payload, _panel_dates(precomp)[-1])
+        atomic_write_text(sidecar, json.dumps(metadata))
+    except Exception as exc:
+        logger.warning("Selected lead lacks confirmation provenance: %s", exc)
+
+
+def load_selected_lead_for_confirmation(
+    n_days: int, precomp: PrecomputedData, split: int
+) -> np.ndarray:
+    """Accept only an exact tournament vector selected before the first scored row."""
+    path = _selected_lead_path(n_days)
+    try:
+        metadata = json.loads(path.with_suffix(".json").read_text())
+        selection_end = date.fromisoformat(metadata["selection_end"])
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Missing or invalid selection metadata for {path.name}") from exc
+
+    # Decode the same bytes we verified. Never pad, flatten or take a trailing row.
+    payload = path.read_bytes()
+    if metadata != _lead_metadata(payload, selection_end):
+        raise ValueError("Selected lead hash, selection date or slot layout mismatch")
+    vector = np.load(BytesIO(payload), allow_pickle=False)
+    if vector.shape != (len(PARAM_NAMES),) or vector.dtype != float or not np.isfinite(vector).all():
+        raise ValueError("Invalid selected lead vector")
+
+    holdout_start = _panel_dates(precomp)[split]
+    if holdout_start <= selection_end:
+        raise ValueError(
+            f"Holdout start {holdout_start} must be strictly after selection end {selection_end}"
+        )
+    return vector
 
 
 # Isolated so the selection trade-offs can be adjusted without touching the
@@ -1053,7 +1118,7 @@ def run_auto_tune(
     selected, _ = _select_tournament_winner(rows)
 
     selected_params = selected["params"]
-    _save_selected_lead(selected_params, n_days)
+    _save_selected_lead(selected_params, n_days, precomp)
     train_report = selected["report"]
     # This tournament used the same precomp, train_sl, scope and OC override.
     # Reports use simulator config capital, not necessarily the caller's capital.

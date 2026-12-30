@@ -1,5 +1,6 @@
 """Promotion uses real seeded window selection and aggregation; never run an optimizer here."""
 
+import json
 import sys
 from unittest.mock import Mock
 
@@ -7,10 +8,11 @@ import numpy as np
 import pytest
 
 from backtesting import data_loader, random_walk, simulator, validator
+from backtesting.regime_scope import slice_precomp
 from cli.commands import cmd_auto_tune_all
 from tests.test_backtest_fixes import _make_precomp
 from tests.test_fast_validation import _simulate
-from tuning import interaction_screen, robust_scan, staged_tune
+from tuning import interaction_screen, robust_scan, staged_tune, tuner
 from tuning.constants import _current_params
 from tuning.profiles import expand_run_matrix
 
@@ -195,6 +197,102 @@ def test_frozen_regime_eligibility_not_longest_active_block(paired, monkeypatch)
     assert v["verdict"] == "INCONCLUSIVE" and "neutral" in v["scan_error"]
 
 
+def _dated(pc):
+    dates = np.datetime64("2020-01-01") + np.arange(len(pc.prices), dtype="timedelta64[D]")
+    return pc._replace(dates=tuple(map(str, dates)))
+
+
+def _refused_comparison(pc, original, monkeypatch, capsys):
+    from scripts import gauntlet_compare as compare
+
+    monkeypatch.setattr(sys, "argv", ["gauntlet_compare.py"])
+    monkeypatch.setattr(compare, "load_and_precompute", lambda *a, **k: pc)
+    monkeypatch.setattr(compare, "_current_params", lambda: original.copy())
+    confirm = Mock(wraps=compare.validate_full_windowed)
+    monkeypatch.setattr(compare, "validate_full_windowed", confirm)
+    compare.main()
+    text = capsys.readouterr().out
+    assert text.count("VERDICT:") == 1 and "VERDICT: INCONCLUSIVE" in text, text
+    confirm.assert_not_called()
+    return text
+
+
+@pytest.mark.parametrize("same_endpoint", [True, False], ids=["same_endpoint", "boundary"])
+def test_compare_refuses_overlapping_selection(paired, monkeypatch, capsys, same_endpoint):
+    pc, original, candidate = paired
+    pc = _dated(pc)
+    split, _, _ = staged_tune.confirmation_preflight(pc)
+    stop = len(pc.prices) if same_endpoint else split + 1
+    selection = slice_precomp(pc, slice(stop - 365, stop))
+    tuner._save_selected_lead(candidate, 365, selection)
+    text = _refused_comparison(pc, original, monkeypatch, capsys)
+    assert pc.dates[split] in text and selection.dates[-1] in text
+
+
+@pytest.mark.parametrize("fault", ["short", "stacked", "nan", "unpinned"])
+def test_compare_never_repairs_a_bound_vector(paired, monkeypatch, capsys, fault):
+    pc, original, candidate = paired
+    pc = _dated(pc)
+    if fault == "short":
+        candidate = candidate[:-1]
+    elif fault == "stacked":
+        candidate = np.stack([original, candidate])
+    elif fault == "nan":
+        candidate[4] = np.nan
+    elif fault == "unpinned":
+        candidate[4] = 0.8
+    tuner._save_selected_lead(candidate, 365, slice_precomp(pc, slice(365)))
+    _refused_comparison(pc, original, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "legacy", "vector", "layout", "date_edit", "undated_save", "missing_dates",
+        "short_dates", "unordered_dates", "bad_metadata",
+    ],
+)
+def test_compare_refuses_unverified_lead_before_confirmation(
+    paired, monkeypatch, tmp_path, capsys, fault
+):
+    from tuning import constants
+
+    pc, original, candidate = paired
+    pc = _dated(pc)
+    path = tmp_path / "leads_selected_365d.npy"
+    sidecar = path.with_suffix(".json")
+    selection = slice_precomp(pc, slice(365))
+    tuner._save_selected_lead(candidate, 365, selection)
+    assert sidecar.is_file()
+    if fault == "legacy":
+        sidecar.unlink()
+        loaded = tuner._load_lead_vectors([str(path)])
+        np.testing.assert_array_equal(loaded["lead:leads_selected_365d"], candidate)
+    elif fault == "vector":
+        candidate[0] = np.nextafter(candidate[0], 0)
+        np.save(path, candidate)
+    elif fault == "layout":
+        monkeypatch.setattr(constants, "PARAM_NAMES", constants.PARAM_NAMES[::-1])
+    elif fault == "date_edit":
+        metadata = json.loads(sidecar.read_text())
+        metadata["selection_end"] = selection.dates[-2]
+        sidecar.write_text(json.dumps(metadata))
+    elif fault == "undated_save":
+        # Re-saving even identical bytes must invalidate an old selection date.
+        tuner._save_selected_lead(candidate, 365, selection._replace(dates=None))
+        np.testing.assert_array_equal(np.load(path), candidate)
+    elif fault == "missing_dates":
+        pc = pc._replace(dates=None)
+    elif fault == "short_dates":
+        pc = pc._replace(dates=pc.dates[:-1])
+    elif fault == "unordered_dates":
+        pc = pc._replace(dates=(*pc.dates[:-1], pc.dates[0]))
+    elif fault == "bad_metadata":
+        sidecar.write_text("{")
+
+    _refused_comparison(pc, original, monkeypatch, capsys)
+
+
 @pytest.mark.parametrize("entry", ["cli", "peer3", "compare"])
 def test_entry_points_share_oc_environment_and_one_verdict(paired, monkeypatch, capsys, entry):
     from scripts import gauntlet_compare, gauntlet_tune_peer3
@@ -227,6 +325,10 @@ def test_entry_points_share_oc_environment_and_one_verdict(paired, monkeypatch, 
     monkeypatch.setattr(interaction_screen, "_tune_subset", propose)
     monkeypatch.setattr(random_walk, "run_simulation", simulate)
     monkeypatch.setattr(simulator, "run_simulation", simulate)
+    if entry == "compare":
+        pc = _dated(pc)
+        # Selection ends immediately before the first scored row, not before warm-up.
+        tuner._save_selected_lead(candidate, 365, slice_precomp(pc, slice(875 - 365, 875)))
     save = Mock()
     monkeypatch.setattr(np, "save", save)
     if entry == "cli":
@@ -239,7 +341,6 @@ def test_entry_points_share_oc_environment_and_one_verdict(paired, monkeypatch, 
         monkeypatch.setattr(sys, "argv", ["gauntlet_compare.py", "quick", "1250"])
         monkeypatch.setattr(gauntlet_compare, "load_and_precompute", lambda *a, **k: pc)
         monkeypatch.setattr(gauntlet_compare, "_current_params", lambda: original.copy())
-        monkeypatch.setattr(np, "load", lambda *a, **k: candidate.copy())
         gauntlet_compare.main()
     text = capsys.readouterr().out
     assert text.count("VERDICT:") == 1 and "VERDICT: PASS" in text

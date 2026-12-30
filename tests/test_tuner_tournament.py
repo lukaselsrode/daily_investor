@@ -227,9 +227,12 @@ class TestRunAutoTuneTournament:
     def test_selected_vector_persisted_as_lead(self, monkeypatch):
         """The tournament winner is saved as a .npy lead — a gate-blocked
         near-miss from a multi-hour tune must be recoverable via --leads."""
-        import os
+        import json
+        from pathlib import Path
 
         import data.cache as dc
+        from tests.test_backtest_fixes import _make_precomp
+        from tuning.checkpoint import code_fingerprint
 
         def metrics_for(params):
             return _passing_sim(
@@ -238,10 +241,18 @@ class TestRunAutoTuneTournament:
 
         tt, _ = _wire_auto_tune(monkeypatch, metrics_for,
                                 self._vec(self.SHARPE), self._vec(self.CALMAR))
+        days = np.datetime64("2020-01-01") + np.arange(90, dtype="timedelta64[D]")
+        dates = tuple(map(str, days))
+        pc = _make_precomp(90, 2, dates=dates)
+        monkeypatch.setattr(tt, "load_and_precompute", lambda *a, **kw: pc)
         out = tt.run_auto_tune(n_days=90, apply=False)
-        lead = os.path.join(dc.DATA_DIRECTORY, "leads_selected_90d.npy")
-        assert os.path.exists(lead)
-        np.testing.assert_allclose(np.load(lead), out[0])
+        lead = Path(dc.DATA_DIRECTORY) / "leads_selected_90d.npy"
+        assert lead.is_file()
+        np.testing.assert_array_equal(np.load(lead), out[0])
+        metadata = json.loads(lead.with_suffix(".json").read_text())
+        # Ranking sees validation too, not just the training days.
+        assert metadata["selection_end"] == dates[-1]
+        assert metadata["slot_layout"] == code_fingerprint()
 
     def test_failed_candidates_not_selected(self, monkeypatch):
         """The best-scoring candidate fails the turnover gate — a passer with a
