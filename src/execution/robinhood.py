@@ -8,8 +8,10 @@ Confirmation prompts (AUTO_APPROVE) are NOT here — that is a CLI / portfolio-m
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -18,9 +20,120 @@ if TYPE_CHECKING:
 from core import progress
 
 from .base import BrokerAdapter, OrderResult
+from .fills import BrokerFill
 from .order_observer import OrderObserver
+from .order_registry import record_bot_order
 
 logger = logging.getLogger(__name__)
+
+
+# Order states that carry executed quantity. Robinhood reports a partially
+# executed order that was then cancelled with state "cancelled" but a nonzero
+# cumulative_quantity — those shares DID trade, so they count as fills too.
+_EXECUTED_ORDER_STATES = frozenset({"filled", "partially_filled"})
+
+
+def normalize_robinhood_order(order: dict, resolve_symbol) -> BrokerFill | None:
+    """Normalize one raw robin_stocks stock-order dict into a BrokerFill.
+
+    Returns None for orders with nothing executed (state not filled /
+    partially_filled and no executed quantity), zero-quantity rows, rows with
+    no usable price, and rows whose instrument URL cannot be resolved to a
+    symbol (`resolve_symbol(url) -> str | None`).
+
+    Raw order payloads carry: state, side, instrument (URL — no symbol),
+    cumulative_quantity, average_price, executed_notional {amount, ...}, and
+    executions [{price, quantity, timestamp, ...}].
+    """
+    if not isinstance(order, dict):
+        return None
+
+    try:
+        quantity = float(order.get("cumulative_quantity") or 0.0)
+    except (TypeError, ValueError):
+        quantity = 0.0
+    state = str(order.get("state") or "").lower()
+    if not 0 < quantity < math.inf or state not in _EXECUTED_ORDER_STATES | {"cancelled", "canceled"}:
+        return None
+
+    side = str(order.get("side") or "").lower()
+    if side not in ("buy", "sell"):
+        return None
+    order_id = str(order.get("id") or "")
+    if not order_id:
+        return None
+
+    # Executed notional: sum of executions, else broker's executed_notional,
+    # else average_price × quantity.
+    executions = order.get("executions") or []
+    if not isinstance(executions, list):
+        return None
+    amount = 0.0
+    shares = 0.0
+    for ex in executions:
+        try:
+            px, qty = float(ex.get("price")), float(ex.get("quantity"))
+        except (TypeError, ValueError, AttributeError):
+            break
+        if not (0 < px < math.inf and 0 < qty < math.inf):
+            break
+        shares += qty
+        amount += px * qty
+    # Never divide a partial execution subtotal by the full share count.
+    if not math.isclose(shares, quantity) or not 0 < amount < math.inf:
+        notional = order.get("executed_notional")
+        raw = notional.get("amount") if isinstance(notional, dict) else notional
+        try:
+            amount = float(raw or 0.0)
+        except (TypeError, ValueError):
+            amount = 0.0
+    try:
+        avg_price = float(order.get("average_price") or 0.0)
+    except (TypeError, ValueError):
+        avg_price = 0.0
+    if amount <= 0 and avg_price > 0:
+        amount = avg_price * quantity
+    price = amount / quantity if amount > 0 else avg_price
+    if not (0 < price < math.inf and 0 < amount < math.inf):
+        return None  # nothing priceable actually executed
+
+    # Symbol: raw orders carry an instrument URL, never a symbol key.
+    symbol = order.get("symbol")
+    if not symbol:
+        url = order.get("instrument")
+        symbol = resolve_symbol(url) if url else None
+    if not symbol:
+        logger.warning(f"Order {order_id[:8]}...: could not resolve instrument to a symbol")
+        return None
+
+    stamps = [x.get("timestamp") for x in executions if isinstance(x, dict) and x.get("timestamp")]
+    if not stamps:
+        stamps = [order.get("last_transaction_at")]
+    try:
+        parsed = [datetime.fromisoformat(str(ts).replace("Z", "+00:00")) for ts in stamps]
+        if any(ts.tzinfo is None for ts in parsed):
+            logger.warning(
+                f"Order {order_id[:8]}...: naive execution timestamp (no timezone) — skipped"
+            )
+            return None
+        latest = max(parsed).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        logger.warning(
+            f"Order {order_id[:8]}...: missing or unparseable execution timestamp — skipped"
+        )
+        return None
+    executed_at = latest.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+    return BrokerFill(
+        order_id=order_id,
+        symbol=str(symbol),
+        side=side,
+        quantity=quantity,
+        price=price,
+        amount=amount,
+        executed_at=executed_at,
+        source="robinhood",
+    )
 
 
 class _PaginationFilter:
@@ -275,6 +388,16 @@ class RobinhoodBroker(BrokerAdapter):
     # Buy orders
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _register_bot_order(res, symbol: str, side: str) -> None:
+        """Persist a submitted order id in the bot-order registry so the
+        manual-action scanner (portfolio.manual_actions) can attribute the
+        fill to the bot. Lives at the placement sites — not in OrderObserver —
+        because order observation is gated on an active progress scope and the
+        registry must catch EVERY bot order. record_bot_order never raises."""
+        if isinstance(res, dict) and res.get("id"):
+            record_bot_order(str(res["id"]), symbol, side)
+
     def _report_order(self, method, *args, **kwargs):
         # Isolate reporting even when an adapter is reused between commands.
         try:
@@ -337,6 +460,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"{symbol}: fractional buy exception: {e}")
             return OrderResult(symbol, "buy", amount, 0.0, False, None, "error", str(e))
         finally:
+            self._register_bot_order(res, symbol, "buy")
             self._report_order("submitted", symbol, "buy", res, amount=amount)
             time.sleep(1.5)
 
@@ -375,6 +499,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"{symbol}: whole-share market order failed: {e}")
             return OrderResult(symbol, "buy", 0.0, float(quantity), False, None, "error", str(e))
         finally:
+            self._register_bot_order(res, symbol, "buy")
             self._report_order("submitted", symbol, "buy", res, quantity=quantity)
             time.sleep(1.5)
 
@@ -480,6 +605,7 @@ class RobinhoodBroker(BrokerAdapter):
             logger.error(f"Sell order exception for {symbol}: {e}")
             return OrderResult(symbol, "sell", 0.0, quantity, False, None, "error", str(e))
         finally:
+            self._register_bot_order(res, symbol, "sell")
             self._report_order("submitted", symbol, "sell", res, quantity=quantity)
             time.sleep(1.5)
 
@@ -576,6 +702,39 @@ class RobinhoodBroker(BrokerAdapter):
         except Exception as e:
             logger.warning(f"Could not fetch portfolio value: {e}")
             return 0.0
+
+    def get_order_history(self, since: str | None = None) -> list[BrokerFill]:
+        """Executed fills from the account's full stock-order history.
+
+        `since` (ISO date/datetime) is passed to Robinhood as an
+        updated_at[gte] filter and re-applied client-side on the execution
+        date (an old order can be `updated_at`-bumped without new executions).
+        """
+        try:
+            orders = self._retry(
+                self._rb.orders.get_all_stock_orders, start_date=since, retry_on_none=True
+            )
+            if not isinstance(orders, list) or any(not isinstance(o, dict) for o in orders):
+                raise ValueError("Missing or invalid order history")
+        except Exception as e:
+            raise RuntimeError("Could not read Robinhood order history. No trades imported.") from e
+
+        fills: list[BrokerFill] = []
+        for order in orders:
+            # The ledger uses final order IDs, not incremental execution IDs. A live
+            # partial could grow later; defer it until filled or cancelled.
+            if str(order.get("state", "")).lower() == "partially_filled":
+                logger.warning("Deferring a partially filled open order until it closes.")
+                continue
+            fill = normalize_robinhood_order(order, self.resolve_instrument_symbol)
+            if fill is None:
+                continue
+            # ISO-8601 strings: date-prefix comparison is chronological.
+            if since and fill.executed_at and fill.executed_at[:10] < str(since)[:10]:
+                continue
+            fills.append(fill)
+        fills.sort(key=lambda f: f.executed_at)
+        return fills
 
     def get_open_orders(self) -> list[dict]:
         if getattr(self, "_orders_cache", None) is None:

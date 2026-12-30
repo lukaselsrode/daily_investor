@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from execution.fills import BrokerFill
 
 
 @dataclass
@@ -64,6 +67,14 @@ class BrokerAdapter(ABC):
     @abstractmethod
     def get_open_orders(self) -> list[dict]:
         """Return all open (not filled) orders."""
+
+    def get_order_history(self, since: str | None = None) -> list[BrokerFill]:
+        """Return executed fills (`execution.fills.BrokerFill`) from the broker's
+        order history, newest-last. `since` is an ISO date/datetime lower bound.
+
+        Default: [] — paper/sim brokers have no out-of-band order history
+        (every order they know about was placed by the bot)."""
+        return []
 
     def enrich_holdings_created_at(self, holdings: dict) -> None:  # noqa: B027
         """Backfill initiation dates from order history (no-op for non-live brokers)."""

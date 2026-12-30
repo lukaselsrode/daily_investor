@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> None:
 
 # `run` and `fetch-data` log in on the main thread first (the login deadline uses
 # SIGALRM) and then open the dashboard themselves, with their own stage plan.
-_OWN_DASHBOARD = frozenset({"run", "fetch-data"})
+_OWN_DASHBOARD = frozenset({"run", "fetch-data", "backfill-manual"})
 
 
 def _apply_config_override(rest: list[str]) -> None:
@@ -443,6 +443,12 @@ def _cmd_factor_map(rest: list[str]) -> None:
     )
 
 
+def _cmd_backfill_manual(rest: list[str]) -> None:
+    from cli.backfill_manual import cmd_backfill_manual
+
+    cmd_backfill_manual(rest)
+
+
 # Command name → handler.
 _COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "list-presets": _cmd_list_presets,
@@ -465,6 +471,7 @@ _COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "snapshots": _cmd_snapshots,
     "fmp": _cmd_fmp,
     "factor-map": _cmd_factor_map,
+    "backfill-manual": _cmd_backfill_manual,
 }
 
 
@@ -509,6 +516,9 @@ COMMANDS
   report                   Quick 90-day backtest, printed (no files written)
   sentiment-shadow         Frozen sentiment pairs at 7/30/90 days (offline, read-only; no options)
   update-outcomes          Backfill future returns for past decisions (calibration only)
+  backfill-manual          Log manual broker trades into the bot's ledgers
+                           (dry run by default; --since, --from-csv, --apply,
+                           --bootstrap-registry)
   factor-map               3-D PCA/UMAP factor-space scatter of the scored universe
   experiment               Side-by-side backtest of control variants A-G across windows
                            (--days 90,180,365, --variants A_baseline,..., --scope; no writes)

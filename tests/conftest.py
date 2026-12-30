@@ -183,7 +183,9 @@ def isolate_data_writers(tmp_path, monkeypatch):
     the production data directory.
     """
     import data.cache as dc
+    import execution.order_registry as oreg
     import portfolio.manager as pmgr
+    import portfolio.manual_actions as ma
     import portfolio.outcome_tracker as ot
     import portfolio.position_journal as pj
     import portfolio.thesis_confirm_tracker as tct
@@ -199,3 +201,8 @@ def isolate_data_writers(tmp_path, monkeypatch):
     # Position-event journal + thesis weak-streak store.
     monkeypatch.setattr(pj, "_journal_path", lambda: tmp_path / "position_journal.csv")
     monkeypatch.setattr(tct, "_WEAK_STREAK_CSV", str(tmp_path / "weak_streak.csv"))
+    # Bot-order registry (written inline with every broker order placement) +
+    # manual-action ledger + run-report bootstrap source.
+    monkeypatch.setattr(oreg, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(ma, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(ma, "_run_reports_dir", lambda: tmp_path / "run_reports")

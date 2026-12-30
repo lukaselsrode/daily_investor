@@ -90,6 +90,11 @@ update-outcomes:             ## Measure past decisions using later prices
 	@printf '%s\n' 'Checking later prices for recorded decisions. No live scores will change.'
 	@$(DI) update-outcomes
 
+.PHONY: backfill-manual
+backfill-manual:             ## Preview manual trades from Robinhood or a CSV file
+	@printf '%s\n' 'Classifying broker fills against the bot ledgers. Dry run: nothing is written.'
+	@$(DI) backfill-manual $(if $(filter command line,$(origin SINCE)),$(if $(SINCE),--since "$(SINCE)",),) $(if $(filter command line,$(origin FROM_CSV)),$(if $(FROM_CSV),--from-csv "$(FROM_CSV)",),) $(if $(filter command line,$(origin BROKER)),$(if $(BROKER),--broker "$(BROKER)",),)
+
 FMP_SYMBOLS      ?= current
 FMP_START        ?= 2006-01-01
 FMP_END          ?= 2030-01-01
@@ -325,6 +330,7 @@ help:
 	@printf '  %-19s %s\n' \
 		'fetch-data' 'SKIP_NEWS=1  SKIP_ACCOUNT_DATA=1  FORCE_REFRESH=1' \
 		'' 'REFRESH_ONLY=prices|fundamentals' \
+		'backfill-manual' 'SINCE=YYYY-MM-DD  FROM_CSV=fills.csv  BROKER=name' \
 		'prepare-data' 'FMP_SYMBOLS=current  FMP_MAX=N  FMP_KINDS=...' \
 		'' 'FMP_START and FMP_END use YYYY-MM-DD' \
 		'run' 'OP_MODE=safe|automated|no-sentiment' \

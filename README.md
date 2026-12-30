@@ -53,6 +53,7 @@ An empty inventory is normal on first use. To rebuild a broken environment,
 | Refresh data and attempt Telegram notifications via Hermes | `make fetch-data` |
 | Compare tuning candidates without applying changes | `make auto-tune RESEARCH_ONLY=1` |
 | Run tests, lint and architecture checks | `make check` |
+| Reconcile trades placed by hand (dry run) | `make backfill-manual` or `.venv/bin/daily-investor backfill-manual` |
 | See the Make reference or the full CLI | `make help` or `.venv/bin/daily-investor --help` |
 
 > [!WARNING]
@@ -60,6 +61,51 @@ An empty inventory is normal on first use. To rebuild a broken environment,
 > and place real orders. Safe mode asks for confirmation; it is not a simulation.
 > Neither `SKIP_DATA=1` nor `OP_MODE=no-sentiment` disables trading.
 > Read [live execution](docs/operations.md#live-execution) before using it.
+
+### Manual trades on Robinhood / other platforms
+
+Use `make backfill-manual` to preview the last 90 days of Robinhood stock and ETF
+trades. It reads order history without placing orders. Review every `manual` row:
+that label means no matching bot record was found. The import skips known bot
+orders, likely bot matches (`probable_bot`), trades already imported and
+`conflict` rows (an already-imported order id reused by a different trade —
+fix the id in the source file before importing).
+
+Only `--apply` updates local records, and writes are idempotent: reruns and
+retried partial failures never duplicate a row, and a fill is only marked done
+once every store write is verified. If a fill you placed yourself is withheld
+as `probable_bot`, rerun with `--include-probable` to treat those rows as
+manual for that run — same-day duplicates of existing bot records are still
+skipped. Sales can affect future buy cooldowns; historical losses are
+estimates, not tax-lot calculations. There is no cross-process locking: run
+one apply at a time — concurrent applies are not supported. If `probable_bot`
+withholds too much because old bot orders predate the registry, add
+`--bootstrap-registry` to persist archived bot order ids from run reports
+before the scan (it writes only the bot-order registry, so it also runs on a
+dry run). For a longer lookback, use the same start date for preview and
+apply:
+
+```bash
+.venv/bin/daily-investor backfill-manual                      # dry run, last 90 days
+.venv/bin/daily-investor backfill-manual --since 2026-10-01   # dry run, explicit window
+.venv/bin/daily-investor backfill-manual --since 2026-10-01 --apply
+```
+
+Fills from another platform are imported through the cross-broker CSV adapter,
+whose base schema (the adapter's contract) is the header
+`symbol,side,quantity,price,executed_at` with optional `amount` and `order_id`
+columns: `side` is `buy` or `sell`, `quantity` and `price` are positive numbers,
+and `executed_at` is an ISO-8601 timestamp (treated as UTC when no timezone is
+given). Use the [blank template](docs/manual_fills_template.csv) and
+[import guide](docs/manual_fills.md). `--broker` labels a source, not a statement
+format. Use the same label for preview, apply and later imports. The 90-day
+default window applies to broker history only — a CSV import with no `--since`
+reads the whole file:
+
+```bash
+.venv/bin/daily-investor backfill-manual --from-csv activity.csv --broker fidelity  # dry run
+.venv/bin/daily-investor backfill-manual --from-csv activity.csv --broker fidelity --apply
+```
 
 ## Contributing
 

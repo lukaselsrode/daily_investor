@@ -109,9 +109,19 @@ def record_event(
     etf_pct_routed: float | None = None,
     active_pct_routed: float | None = None,
     notes: str | None = None,
+    occurred_at: datetime.datetime | None = None,
 ) -> None:
-    """Append one sleeve capital event to sleeve_events.parquet."""
-    now = datetime.datetime.now(datetime.timezone.utc)
+    """Use the original execution time on backfill, current UTC for live events.
+
+    A NAIVE occurred_at is taken as UTC (manual imports stamp broker-local
+    naive times as UTC — see docs/manual_fills.md), never as machine-local
+    time; aware values are converted to UTC.
+    """
+    now = occurred_at or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    else:
+        now = now.astimezone(datetime.timezone.utc)
     row = {
         "timestamp": now.isoformat(),
         "event_date": now.strftime("%Y-%m-%d"),
@@ -197,10 +207,13 @@ def log_exit_proceeds(
     amount: float,
     etf_pct: float = 0.0,
     notes: str | None = None,
+    *,
+    occurred_at: datetime.datetime | None = None,
 ) -> None:
     record_event(
         "exit_proceeds",
         amount,
+        occurred_at=occurred_at,
         source_symbol=symbol,
         destination="etf_sleeve" if etf_pct >= 0.99 else ("mixed" if etf_pct > 0 else "cash"),
         etf_pct_routed=etf_pct,
