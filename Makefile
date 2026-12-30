@@ -310,4 +310,4 @@ menu:
 	    $(MAKE) --no-print-directory tui; \
 	else $(MAKE) --no-print-directory help; fi
 
-.DEFAULT_GOAL := menu
+.DEFAULT_GOAL := help

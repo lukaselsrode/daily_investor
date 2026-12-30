@@ -433,10 +433,10 @@ DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line ou
 DAILY_INVESTOR_PLAIN=1 make run             # Plain line output — no bars or colour (automatic when piped or under cron)
 DAILY_INVESTOR_LOG_LEVEL=DEBUG make run     # Also show per-symbol detail (classification overrides, benchmark changes)
 
-# Research launcher (no live trading actions)
-make                       # In a terminal: pick days, scope and universe, preview command
-make tui                   # Explicit launcher; Esc cancels
-make help                  # Full text reference; also the default when piped
+# Command reference and optional research launcher
+make                       # List commands, variables and examples, then exit
+make help                  # Same as make
+make tui                   # Pick days, scope and universe; preview command or Esc to cancel
 
 # Backtesting
 make backtest DAYS=720 SCOPE=active_sleeve_compounding
