@@ -214,7 +214,15 @@ def build_pit_factor_panels(
     # ── PE / PB / dividend-yield at each rebalance date (daily price × step fundamentals) ──
     px_rebal = prices[rebal, :]  # (n_rebal, n_sym)
     with np.errstate(divide="ignore", invalid="ignore"):
-        pe_rebal = np.where(ttm_eps_panel > 0, px_rebal / ttm_eps_panel, np.nan)
+        # PE keeps its SIGN: live scores a negative-EPS name on PB alone MINUS
+        # negative_eps_penalty, keyed off pe_ratio < 0. Mapping negative EPS to NaN
+        # here made that name indistinguishable from "no PE" downstream, so the
+        # penalty never fired in backtests (sim tail ≠ live tail).
+        pe_rebal = np.where(
+            np.isfinite(ttm_eps_panel) & (ttm_eps_panel != 0.0),
+            px_rebal / ttm_eps_panel,
+            np.nan,
+        )
         mcap = px_rebal * shares_panel
         pb_rebal = np.where((shares_panel > 0) & (book_panel > 0), mcap / book_panel, np.nan)
         dy_rebal = np.where(px_rebal > 0, div_panel / px_rebal, 0.0)

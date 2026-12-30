@@ -208,6 +208,41 @@ def test_pit_precompute_missing_symbol_is_neutral_constant(monkeypatch):
     assert np.ptp(out["pb_comp_daily"][:, 1]) == 0.0
 
 
+def test_pit_precompute_negative_eps_fires_live_penalty(monkeypatch):
+    """Live parity: a negative-TTM-EPS name keeps its PE sign so the
+    negative_eps_penalty fires in the PIT penalty panel. Regression for the gap
+    where negative EPS became PE=NaN (indistinguishable from missing PE) and the
+    live -0.25 penalty was dead code on the entire backtest path."""
+    from backtesting.pit_precompute import build_pit_factor_panels
+    from util import SCORING_PARAMS
+
+    series = {
+        "LOSS": pd.DataFrame({
+            "_fd": pd.to_datetime(["2023-01-15"]),
+            "ttm_eps": [-4.0], "shares": [1e6], "book": [1e7],
+        }),
+        "S1": pd.DataFrame({
+            "_fd": pd.to_datetime(["2023-01-15"]),
+            "ttm_eps": [10.0], "shares": [1e6], "book": [1e7],
+        }),
+    }
+    _patch_timelines(monkeypatch, series)
+    dates = pd.bdate_range("2023-02-01", "2023-06-30")
+    prices = np.full((len(dates), 2), 100.0)
+    out = build_pit_factor_panels(
+        ["LOSS", "S1"], dates, prices, ["X", "X"], ["I", "I"],
+        None, np.ones(2) * 1e6, 5, SCORING_PARAMS,
+    )
+    neg_pen = float(
+        SCORING_PARAMS["factors"]["value"]["distress"]["negative_eps_penalty"]
+    )
+    assert neg_pen > 0  # config must keep the penalty live for this test to bite
+    # The loss-maker carries the live negative-EPS penalty on every day ...
+    assert np.allclose(out["value_penalty_daily"][:, 0], neg_pen)
+    # ... the profitable name carries none, and zero-EPS stays out of ranking
+    assert np.allclose(out["value_penalty_daily"][:, 1], 0.0)
+
+
 def test_pit_precompute_accepts_object_dtype_dates(monkeypatch):
     """Regression: the real loader passes an object/string-dtype date index; the precompute
     must coerce it to datetime64 so searchsorted against filing dates doesn't TypeError."""
