@@ -238,12 +238,6 @@ def run_staged_tune(
     from .constants import _current_params
     from .interaction_screen import _tune_subset
 
-    # Restrict tuning to the leading train_frac of the history (random_window_backtest
-    # has no max-start constraint, so we slice the substrate itself).
-    split, _, _ = confirmation_preflight(precomp, regime_scope, train_frac)
-    precomp = _slice_window_precomp(precomp, slice(0, split))
-    _require_starts(precomp, run_matrix, regime_scope, "discovery train")
-
     # Run selected clusters in the fixed leverage order; unknowns appended at the end.
     ordered = [c for c in _CLUSTER_ORDER if c in clusters]
     ordered += [c for c in clusters if c not in _CLUSTER_ORDER]
@@ -268,25 +262,33 @@ def run_staged_tune(
     baseline = _current_params().copy()
 
     ckpt = None
-    ckpt_mod = None
-    identity = None
+    saved = None
     if checkpoint:
         from . import checkpoint as ckpt_mod
 
         identity = ckpt_mod.run_identity(
+            precomp=precomp,
             run_matrix=run_matrix,
+            check_matrix=check_matrix,
             clusters=ordered,
             scope=str(scope),
             regime_scope=regime_scope,
             maxiter=maxiter,
             popsize=popsize,
+            max_seconds=max_seconds,
+            min_improve=min_improve,
+            oc_enabled_override=_oc_ov,
             train_frac=train_frac,
             baseline=baseline,
         )
         if resume:
-            ckpt = ckpt_mod.load(checkpoint, expected_identity=identity)
-        if ckpt is None:
-            ckpt = ckpt_mod.new_checkpoint(checkpoint, identity, baseline)
+            saved = ckpt_mod.load(checkpoint, expected_identity=identity)
+        ckpt = saved or ckpt_mod.new_checkpoint(checkpoint, identity, baseline)
+
+    # Fingerprint the full history above; only the leading segment may be scored.
+    split, _, _ = confirmation_preflight(precomp, regime_scope, train_frac)
+    precomp = _slice_window_precomp(precomp, slice(0, split))
+    _require_starts(precomp, run_matrix, regime_scope, "discovery train")
 
     out = StagedTuneResult(
         final_params=baseline,
@@ -304,24 +306,16 @@ def run_staged_tune(
     marginals: dict[str, dict] = {}
 
     study = telemetry.current()
-    control = [] if study else None
+    control: list | None = [] if study else None
     resumed_stages = 0
-    if ckpt is not None and ckpt.stage_index > 0:
-        orig_score = _checked_score(ckpt.orig_score, "original incumbent")
-        baseline_check = ckpt.baseline_check
-        marginals = dict(ckpt.marginals or {})
-        resumed_stages = int(ckpt.stage_index)
-        logger.info(
-            "staged tune: resuming '%s' after %d completed marginal(s) (updated %s)",
-            checkpoint,
-            resumed_stages,
-            ckpt.updated_at,
-        )
-    else:
+    # Never use stored scores as controls, even for a stage-zero warm start or a
+    # completed run. Rebuild telemetry's paired control on the same fresh scan.
+    try:
         orig_score = _robust_score(
             precomp, original, run_matrix, scope, regime_scope, oc_enabled_override=_oc_ov
         )
-        _checked_score(orig_score, "original incumbent")
+        if ckpt is None:
+            _checked_score(orig_score, "original incumbent")
         baseline_check = _robust_score(
             precomp,
             original,
@@ -331,10 +325,24 @@ def run_staged_tune(
             capture=control,
             oc_enabled_override=_oc_ov,
         )
-    _checked_score(baseline_check, "incumbent replication")
-    for name, saved in marginals.items():
-        _checked_score(saved["score"], name)
-        _checked_score(saved["check"], f"{name} replication")
+    except Exception as exc:
+        if saved is None:
+            raise
+        raise ckpt_mod.CheckpointMismatch("checkpoint anchor re-score failed") from exc
+    if ckpt is not None:
+        ckpt_mod.validate_anchors(orig_score, baseline_check, saved)
+    else:
+        _checked_score(baseline_check, "incumbent replication")
+    if saved is not None:
+        ckpt_mod.validate_restore(saved, original, ordered, min_improve)
+        marginals = dict(saved.marginals)
+        resumed_stages = saved.stage_index
+        logger.info(
+            "staged tune: resuming '%s' after %d completed marginal(s) (updated %s)",
+            checkpoint,
+            resumed_stages,
+            saved.updated_at,
+        )
     if study:
         study.anchor = orig_score
     out.baseline_score = orig_score
@@ -382,12 +390,7 @@ def run_staged_tune(
         """(checkpoint_cb, warm-start x0) for one cluster's DE run."""
         if ckpt is None:
             return None, None
-        prev = ckpt.de_state or {}
-        warm = (
-            list(prev.get("best_x") or [])
-            if prev.get("cluster") == cluster and prev.get("best_x")
-            else None
-        )
+        warm = ckpt_mod.warm_start(ckpt.de_state, cluster, scope)
 
         def _cb(generation: int, best_x, best_fun) -> None:
             _persist(
@@ -493,50 +496,16 @@ def run_staged_tune(
     # ── Phase 2: joint re-tune over the promoted clusters (captures interactions) ──
     best = original.copy()
     best_score = orig_score
-    restored_final = False
-    if ckpt is not None and ckpt.joint_done:
-        # Resume of a COMPLETED run: restore the stored winner. Without this, `best`
-        # stayed at the incumbent (the joint pass is skipped below), the anti-ratchet
-        # compared incumbent-vs-incumbent, and a finished tune's result was discarded
-        # with a FALSE "promotion blocked".
-        if ckpt.final_params is not None:
-            best = np.asarray(ckpt.final_params, dtype=float)
-            best_score = float(ckpt.final_score) if ckpt.final_score is not None else orig_score
-            restored_final = True
-            logger.info(
-                "staged tune: resume of a completed run — restored the stored final "
-                "vector (score %.4f) from checkpoint '%s'",
-                best_score,
-                checkpoint,
-            )
-        else:
-            logger.warning(
-                "staged tune: checkpoint '%s' predates final-result persistence — it "
-                "marks the run complete but stored no final vector. Rebuilding the "
-                "winner from the saved marginals (a joint-pass result, if one existed, "
-                "is lost).",
-                checkpoint,
-            )
-            # Rebuild from the top accepted marginal. Without this, `best` stayed at
-            # the incumbent for >=2 accepted clusters (the joint elif below is
-            # suppressed when ckpt.joint_done), the anti-ratchet tied, and the final
-            # _persist then wrote final_params=INCUMBENT — upgrading the checkpoint to
-            # new-format so every later resume silently restored the incumbent as
-            # "the stored final vector".
-            if out.accepted_clusters:
-                _top = max(
-                    (marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"]
-                )
-                best = np.asarray(_top["params"], dtype=float)
-                best_score = float(_top["score"])
-                restored_final = True
-    if restored_final:
-        pass
+    if saved is not None and saved.joint_done:
+        # Only a validated, complete result can stand in for the skipped joint pass.
+        assert saved.final_score is not None
+        best = np.asarray(saved.final_params, dtype=float)
+        best_score = saved.final_score
     elif len(out.accepted_clusters) == 1:
         only = marginals[out.accepted_clusters[0]]
         best = np.asarray(only["params"], dtype=float)
         best_score = only["score"]
-    elif len(out.accepted_clusters) >= 2 and not (ckpt is not None and ckpt.joint_done):
+    elif len(out.accepted_clusters) >= 2:
         joint_name = "+".join(out.accepted_clusters)
         cb, warm = _stage_hooks(joint_name)
         joint = _tune_subset(

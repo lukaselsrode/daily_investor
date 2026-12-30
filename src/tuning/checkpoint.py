@@ -11,8 +11,7 @@ operators will leave a job alone.
 
 So checkpointing lands at TWO granularities:
 
-  stage level      — after each cluster in run_staged_tune. State is tiny: the evolving
-                     baseline vector, its two scores, and the completed stage trace.
+  stage level      — the frozen incumbent, its two scores and completed marginals.
   generation level — inside _tune_subset's differential_evolution loop, via its
                      `callback=`. Persists best-x-so-far so a stage that alone exceeds
                      a day is still resumable (warm-started through `x0=`).
@@ -24,19 +23,11 @@ Param vectors are ~104 floats, so JSON keeps them human-inspectable rather than 
 STALENESS IS LOUD. Two identity guards, both of which RAISE rather than silently
 reindex a mismatched vector:
 
-  code_fingerprint — tuning.constants mutates PARAM_NAMES/BOUNDS at import time across
-                     ~16 successive append blocks (archetype, cs-filter, sizing, regime,
-                     exit-floor, opportunity-cost, rebalance, ETF, peer-2 slots...).
-                     A checkpoint written before a slot was appended describes a
-                     DIFFERENT vector layout at the same indices.
-  identity         — hash of the run configuration (matrix, scope, clusters, DE budget,
-                     train_frac) plus the baseline the run started from, plus each
-                     cluster's resolved active-index list and the effective bounds of
-                     those indices. `_current_params()` reads live config globals, so a
-                     mid-run cfg/config.yaml edit would otherwise silently change what a
-                     resume builds on top of — and a changed `tuning.parameter_bounds`
-                     or `tuning.frozen_parameters` would otherwise mix marginals
-                     searched in different boxes.
+  code_fingerprint — revision, actual working sources and resolved slot layout.
+  identity         — full unsliced input, effective config, search space, objective
+                     and acceptance policy. Computed once, never per generation.
+
+Even a matching identity requires fresh, exact agreement on both incumbent scores.
 """
 
 from __future__ import annotations
@@ -45,7 +36,9 @@ import datetime as _dt
 import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass, field
+import math
+import subprocess
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -53,7 +46,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 CHECKPOINT_SUBDIR = "tune_checkpoints"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class CheckpointMismatch(RuntimeError):
@@ -77,16 +70,57 @@ def checkpoint_path(run_id: str) -> Path:
     return checkpoint_dir() / f"{safe}.json"
 
 
+def _json_value(value):
+    if isinstance(value, np.ndarray):
+        # Pointer bytes of object arrays are process-local. Numeric panels are large:
+        # hash the buffer directly in logical C order, without a bytes/list copy.
+        content = (
+            value.tolist()
+            if value.dtype.hasobject
+            else hashlib.sha256(np.ascontiguousarray(value).view(np.uint8)).hexdigest()
+        )
+        return {"dtype": value.dtype.str, "shape": value.shape, "content": content}
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, _dt.date):
+        return value.isoformat()
+    raise TypeError(f"Unsupported checkpoint input: {type(value).__name__}")
+
+
+def _digest(payload: dict) -> str:
+    blob = json.dumps(payload, sort_keys=True, default=_json_value, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 def code_fingerprint() -> str:
-    """Identity of the current param-vector LAYOUT (not its values).
+    """Bind HEAD and the actual sources, including staged, unstaged and new files."""
+    from .constants import _CONFIG_PATH_TO_PARAM_IDX, PARAM_NAMES
 
-    PARAM_NAMES grows at import time, so both its length and its contents pin the
-    layout a checkpoint's indices refer to.
-    """
-    from .constants import PARAM_NAMES
-
-    blob = json.dumps({"n": len(PARAM_NAMES), "names": list(PARAM_NAMES)}, sort_keys=True)
-    return f"{len(PARAM_NAMES)}:{hashlib.sha256(blob.encode()).hexdigest()[:12]}"
+    src = Path(__file__).resolve().parents[1]
+    try:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=src.parent,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        ).strip()
+        packages = {"tuning", "backtesting", "strategy", "portfolio", "config", "core", "data"}
+        sources = {
+            path.relative_to(src).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in src.rglob("*.py")
+            if path.relative_to(src).parts[0] in packages or path == src / "util.py"
+        }
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CheckpointMismatch("Cannot verify checkpoint code revision or sources") from exc
+    return _digest(
+        {
+            "revision": revision,
+            "sources": sources,
+            "names": PARAM_NAMES,
+            "slots": _CONFIG_PATH_TO_PARAM_IDX,
+        }
+    )
 
 
 def run_identity(
@@ -99,73 +133,47 @@ def run_identity(
     popsize: int,
     train_frac: float,
     baseline: np.ndarray | None,
+    precomp=None,
+    check_matrix: list[dict] | None = None,
+    min_improve: float = 0.0,
+    max_seconds: float | None = None,
+    oc_enabled_override: bool | None = None,
 ) -> str:
-    """Stable hash of everything that would invalidate a resume if it changed.
+    """Hash the entire load (including dates, mode and holdout) and exact run inputs."""
+    import util
+    from backtesting import random_walk, simulator
 
-    Includes, per cluster, the resolved active-index list and the effective bounds of
-    those indices: a cfg edit to `tuning.frozen_parameters` or
-    `tuning.parameter_bounds` between runs changes the search box, so a resume across
-    it would mix marginals searched in different spaces. Folding the active space into
-    the identity makes such a resume RAISE (CheckpointMismatch) like a code-revision
-    change does.
-    """
     from .constants import _effective_bounds, _get_active_indices
 
-    active_space: dict[str, dict] = {}
-    for cluster in clusters:
-        active = _get_active_indices(str(scope), preset=str(cluster))
-        bounds = _effective_bounds(str(scope), preset=str(cluster))
-        active_space[str(cluster)] = {
-            "active": [int(i) for i in active],
-            "bounds": [
-                [round(float(bounds[i][0]), 12), round(float(bounds[i][1]), 12)] for i in active
-            ],
-        }
+    # PrecomputedData is a NamedTuple; namespace fixtures use the same field names.
+    panel = None
+    if precomp is not None:
+        panel = precomp._asdict() if hasattr(precomp, "_asdict") else vars(precomp)
 
-    # The OBJECTIVE ENVIRONMENT also decides every robust score: cost/cadence
-    # assumptions and the enabled-flags that gate whole exit families. A between-
-    # session cfg edit to any of these would compare a fresh-environment candidate
-    # against a stale-environment stored baseline — the anti-ratchet could then
-    # spuriously pass (e.g. slippage 10→0bps inflates every candidate score).
-    from util import BACKTEST_PARAMS, CONTRIBUTION_TIMING_PARAMS, EXIT_DECISION_PARAMS
-
-    _bp = BACKTEST_PARAMS or {}
-    _oc = (EXIT_DECISION_PARAMS or {}).get("opportunity_cost") or {}
-    _ct = CONTRIBUTION_TIMING_PARAMS or {}
-    # EFFECTIVE OC flag: the staged tuner force-enables the OC exit when any
-    # selected cluster tunes slots 54-56 while config ships it off — the identity
-    # must hash what the run actually simulates, not just the config bit.
-    from .constants import oc_force_enable_for
-
-    _union_active: set[int] = set()
-    for _c in active_space.values():
-        _union_active.update(_c["active"])
-    _oc_effective = bool(_oc.get("enabled", False)) or bool(
-        oc_force_enable_for(_union_active)
-    )
-    objective_env = {
-        "slippage_bps": round(float(_bp.get("slippage_bps", 10.0)), 6),
-        "commission_per_trade": round(float(_bp.get("commission_per_trade", 0.0)), 6),
-        "rebalance_frequency_days": int(_bp.get("rebalance_frequency_days", 5)),
-        "opportunity_cost_enabled": _oc_effective,
-        "contribution_timing_enabled": bool(_ct.get("enabled", False)),
-    }
-
+    # The loaded YAML alone misses runtime overrides and constants derived at import.
+    # Keep config values out of the checkpoint itself: persist only their digest.
     payload = {
-        "run_matrix": [dict(sorted(c.items())) for c in run_matrix],
-        "objective_env": objective_env,
+        "panel": panel,
+        "config": util._app,
+        "resolved": {k: v for k, v in vars(util).items() if k.isupper() and isinstance(v, dict)},
+        "simulator": {k: v for k, v in vars(simulator).items() if k.isupper()},
+        "objective": {k: v for k, v in vars(random_walk).items() if k.isupper()},
+        "oc_enabled_override": oc_enabled_override,
+        "run_matrix": run_matrix,
+        "check_matrix": check_matrix,
+        "min_improve": min_improve,
         "clusters": list(clusters),
-        "scope": str(scope),
-        "regime_scope": str(regime_scope),
-        "maxiter": int(maxiter),
-        "popsize": int(popsize),
-        "train_frac": round(float(train_frac), 6),
-        "baseline": [round(float(v), 10) for v in np.asarray(baseline).ravel()]
-        if baseline is not None
-        else None,
-        "active_space": active_space,
+        "scope": scope,
+        "regime_scope": regime_scope,
+        "maxiter": maxiter,
+        "popsize": popsize,
+        "max_seconds": max_seconds,
+        "train_frac": train_frac,
+        "baseline": baseline,
+        "active": {c: _get_active_indices(scope, preset=c) for c in clusters},
+        "bounds": _effective_bounds(scope),
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+    return _digest(payload)
 
 
 @dataclass
@@ -197,6 +205,81 @@ class TuneCheckpoint:
     # tuned against the FROZEN incumbent, so a resume can rebuild the noise band and the
     # promotion decision without re-running completed clusters.
     marginals: dict = field(default_factory=dict)
+
+
+def validate_anchors(
+    orig_score: float, baseline_check: float, saved: TuneCheckpoint | None
+) -> None:
+    """Both fresh scores must be usable, even if a stored crash penalty matches."""
+    for key, score in (("orig_score", orig_score), ("baseline_check", baseline_check)):
+        if not math.isfinite(score) or score <= -1e6:  # _robust_score failure sentinel
+            raise CheckpointMismatch(f"incumbent anchor {key} failed: {score}")
+        if saved is not None and score != getattr(saved, key):
+            raise CheckpointMismatch(
+                f"checkpoint anchor {key} changed: {getattr(saved, key)} vs fresh {score}"
+            )
+
+
+def _valid_vector(values, size: int) -> bool:
+    return (
+        isinstance(values, list)
+        and len(values) == size
+        and all(isinstance(v, (float, int)) and math.isfinite(v) for v in values)
+    )
+
+
+def warm_start(state: dict | None, cluster: str, scope: str) -> list[float] | None:
+    """Do not silently discard or misapply an incompatible reduced DE vector."""
+    from .constants import _get_active_indices
+
+    if state is None:
+        return None
+    if not (
+        isinstance(state, dict)
+        and state.get("cluster") == cluster
+        and _valid_vector(state.get("best_x"), len(_get_active_indices(scope, preset=cluster)))
+    ):
+        raise CheckpointMismatch(f"incompatible checkpoint warm start for {cluster}")
+    return list(state["best_x"])
+
+
+def validate_restore(
+    saved: TuneCheckpoint, baseline: np.ndarray, clusters: list[str], min_improve: float
+) -> None:
+    """Check the state actually consumed by the resume, not only its identity header."""
+    if saved.baseline != baseline.tolist():
+        raise CheckpointMismatch("checkpoint baseline differs from incumbent")
+    if not isinstance(saved.joint_done, bool) or type(saved.stage_index) is not int:
+        raise CheckpointMismatch("invalid checkpoint stage flags")
+    if not 0 <= saved.stage_index <= len(clusters):
+        raise CheckpointMismatch("invalid checkpoint stage index")
+    if not isinstance(saved.marginals, dict) or not saved.marginals.keys() <= set(
+        clusters[: saved.stage_index]
+    ):
+        raise CheckpointMismatch("checkpoint marginals do not match completed stages")
+    try:
+        for name, marginal in saved.marginals.items():
+            replicated = bool(marginal["check"] > saved.baseline_check + min_improve)
+            if not (
+                _valid_vector(marginal["params"], len(baseline))
+                and math.isfinite(marginal["score"]) and marginal["score"] > -1e6
+                and math.isfinite(marginal["check"]) and marginal["check"] > -1e6
+                and marginal["delta"] == marginal["score"] - saved.orig_score
+                and marginal["replicated"] is replicated
+            ):
+                raise CheckpointMismatch(f"invalid checkpoint marginal {name}")
+        if saved.joint_done and not (
+            saved.stage_index == len(clusters)
+            and saved.de_state is None
+            and {s["cluster"] for s in saved.stages} == saved.marginals.keys()
+            and _valid_vector(saved.final_params, len(baseline))
+            and saved.final_score is not None
+            and math.isfinite(saved.final_score)
+            and saved.final_score == saved.cur_score
+        ):
+            raise CheckpointMismatch("invalid completed checkpoint result")
+    except (TypeError, KeyError, OverflowError) as exc:
+        raise CheckpointMismatch("invalid checkpoint result fields") from exc
 
 
 def save(ckpt: TuneCheckpoint) -> Path:
@@ -234,51 +317,26 @@ def load(
     except Exception as exc:
         raise CheckpointMismatch(f"checkpoint {path} is unreadable: {exc}") from exc
 
-    ckpt = TuneCheckpoint(
-        run_id=raw.get("run_id", run_id),
-        identity=raw.get("identity", ""),
-        code_fingerprint=raw.get("code_fingerprint", ""),
-        schema_version=int(raw.get("schema_version", 0)),
-        created_at=raw.get("created_at", ""),
-        updated_at=raw.get("updated_at", ""),
-        stage_index=int(raw.get("stage_index", 0)),
-        baseline=[float(v) for v in raw.get("baseline", [])],
-        cur_score=float(raw.get("cur_score", 0.0)),
-        baseline_check=float(raw.get("baseline_check", 0.0)),
-        orig_score=float(raw.get("orig_score", 0.0)),
-        stages=list(raw.get("stages", [])),
-        joint_done=bool(raw.get("joint_done", False)),
-        final_params=(
-            [float(v) for v in raw["final_params"]] if raw.get("final_params") is not None else None
-        ),
-        final_score=(float(raw["final_score"]) if raw.get("final_score") is not None else None),
-        de_state=raw.get("de_state"),
-        marginals=dict(raw.get("marginals") or {}),
-    )
+    if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
+        raise CheckpointMismatch(
+            f"checkpoint {path.name} requires schema v{SCHEMA_VERSION} — restart the tune."
+        )
+    # Constructor defaults are for new runs only. Never invent missing saved scores.
+    if raw.keys() != {f.name for f in fields(TuneCheckpoint)} or raw["run_id"] != run_id:
+        raise CheckpointMismatch(f"checkpoint {path.name} has incomplete or incompatible state")
+    ckpt = TuneCheckpoint(**raw)
     if not strict:
         return ckpt
-
-    if ckpt.schema_version != SCHEMA_VERSION:
+    if ckpt.code_fingerprint != code_fingerprint():
         raise CheckpointMismatch(
-            f"checkpoint {path.name} has schema v{ckpt.schema_version}, code expects "
-            f"v{SCHEMA_VERSION} — delete it and restart the tune."
-        )
-    current_fp = code_fingerprint()
-    if ckpt.code_fingerprint != current_fp:
-        raise CheckpointMismatch(
-            f"checkpoint {path.name} was written under a DIFFERENT param layout "
-            f"({ckpt.code_fingerprint} vs {current_fp}). tuning.constants appends slots at "
-            "import time, so its indices no longer mean the same parameters. Delete it "
-            "and restart the tune."
+            f"checkpoint {path.name} has a different code revision, source or param layout. "
+            "Use a new --checkpoint name."
         )
     if expected_identity is not None and ckpt.identity != expected_identity:
         raise CheckpointMismatch(
             f"checkpoint {path.name} belongs to a different run configuration "
-            f"({ckpt.identity} vs {expected_identity}) — run matrix, clusters, scope, DE "
-            "budget, the starting baseline, the effective parameter bounds, the "
-            "frozen-parameter set, or the objective environment (cost/cadence "
-            "assumptions, opportunity-cost / contribution-timing enabled flags) "
-            "changed. Use a new --checkpoint name."
+            "— input panel, settings, objective, search space or acceptance policy changed. "
+            "Use a new --checkpoint name."
         )
     return ckpt
 

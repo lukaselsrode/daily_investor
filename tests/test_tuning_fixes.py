@@ -426,7 +426,8 @@ def _staged_tune_scaffold(monkeypatch, cand_check_score):
         assert len(precomp.prices) == 875
         calls.append(preset)
         if checkpoint_cb is not None:      # exercise the generation-level hook
-            checkpoint_cb(1, np.array([float(cand[6])]), -0.5)
+            active = tc._get_active_indices(scope, preset=preset)
+            checkpoint_cb(1, cand[active], -0.5)
         if _boom.get(preset):
             raise RuntimeError(f"simulated kill during {preset}")
         return MarginalResult(name=preset, score=0.5, params=cand.copy(), active=[6])
@@ -547,7 +548,8 @@ def test_generation_level_de_state_is_persisted(monkeypatch, tmp_path):
     assert saved.de_state is not None
     assert saved.de_state["cluster"] == "active_momentum_engine"
     assert saved.de_state["generation"] == 1
-    assert saved.de_state["best_x"] == [pytest.approx(float(cand[6]))]
+    active = _tc._get_active_indices("active_sleeve_compounding", preset="active_momentum_engine")
+    np.testing.assert_array_equal(saved.de_state["best_x"], cand[active])
 
 
 def test_stale_checkpoint_raises_rather_than_reindexing(monkeypatch, tmp_path):
@@ -820,54 +822,28 @@ def test_resume_of_completed_run_returns_stored_winner_not_incumbent(monkeypatch
     assert resumed.promotion_blocked_reason == "", "anti-ratchet must not false-block on resume"
 
 
-def test_resume_of_legacy_checkpoint_without_final_result_warns(monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("missing", ["final_params", "final_score", "orig_score", "baseline_check"])
+def test_resume_refuses_incomplete_checkpoint_without_rewriting(monkeypatch, tmp_path, missing):
     import json
-    import logging
 
     st, _base = _band_scaffold(monkeypatch, {
         "active_momentum_engine": (0.60, 0.55),
         "active_quality_stack":   (0.50, 0.45),
     })
-    _ckpt_env(monkeypatch, tmp_path)
+    ck = _ckpt_env(monkeypatch, tmp_path)
     precomp = _make_precomp(1250, 2)
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
     clusters = ["active_momentum_engine", "active_quality_stack"]
     first = st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy")
 
-    # Simulate a checkpoint written before final-result persistence existed.
-    raw = json.loads((tmp_path / "tlegacy.json").read_text())
-    raw.pop("final_params", None)
-    raw.pop("final_score", None)
-    (tmp_path / "tlegacy.json").write_text(json.dumps(raw))
-
-    with caplog.at_level(logging.WARNING, logger="tuning.staged_tune"):
-        resumed = st.run_staged_tune(
-            precomp, clusters, run_matrix, checkpoint="tlegacy", resume=True
-        )
-    assert "predates final-result persistence" in caplog.text
-
-    # The legacy fallback must rebuild the winner from the TOP ACCEPTED MARGINAL —
-    # with >=2 accepted clusters it previously kept the incumbent, false-blocked the
-    # promotion, and then PERSISTED final_params=incumbent, so every later resume
-    # silently restored the incumbent as "the stored final vector".
-    top = max(
-        (raw["marginals"][c] for c in first.accepted_clusters),
-        key=lambda v: v["score"],
-    )
-    np.testing.assert_allclose(
-        resumed.final_params,
-        np.asarray(top["params"], dtype=float),
-        err_msg="legacy resume returned the incumbent instead of the top marginal",
-    )
-    assert resumed.promotion_blocked_reason == "", "legacy resume must not false-block"
-
-    # And the checkpoint must now hold the REBUILT winner, not the incumbent.
-    healed = json.loads((tmp_path / "tlegacy.json").read_text())
-    np.testing.assert_allclose(
-        np.asarray(healed["final_params"], dtype=float),
-        np.asarray(top["params"], dtype=float),
-        err_msg="legacy resume poisoned the checkpoint with the incumbent",
-    )
+    assert first.promotable
+    path = tmp_path / "tlegacy.json"
+    raw = json.loads(path.read_text())
+    del raw[missing]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ck.CheckpointMismatch):
+        st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy", resume=True)
+    assert json.loads(path.read_text()) == raw
 
 
 # ---------------------------------------------------------------------------
