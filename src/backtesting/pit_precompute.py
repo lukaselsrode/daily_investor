@@ -35,6 +35,8 @@ import logging
 import numpy as np
 import pandas as pd
 
+from core import progress
+
 logger = logging.getLogger(__name__)
 
 # Statement-derived feature columns pulled from FundamentalsCache timelines into
@@ -158,7 +160,12 @@ def build_pit_factor_panels(
     streak_gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
 
     n_with_fund = 0
-    for j, sym in enumerate(symbols):
+    if progress.observation_scope() is not None:
+        progress.stage("Fundamentals", "Point-in-time filings and dividends")
+        symbols_iter = progress.tracked(symbols, "Filing history", unit="stocks")
+    else:
+        symbols_iter = symbols
+    for j, sym in enumerate(symbols_iter):
         tl = cache.timeline(sym)
         if tl is not None and len(tl):
             n_with_fund += 1
@@ -237,7 +244,12 @@ def build_pit_factor_panels(
     val_pen_r = np.zeros((n_rebal, n_sym))
     qual_r = np.zeros((n_rebal, n_sym))
     inc_r = np.zeros((n_rebal, n_sym))
-    for ri, d in enumerate(rebal):
+    if progress.observation_scope() is not None:
+        progress.stage("Peer scores", f"{n_rebal} rebalance dates")
+        rebalance_iter = progress.tracked(rebal, "Scoring factors", unit="dates")
+    else:
+        rebalance_iter = rebal
+    for ri, d in enumerate(rebalance_iter):
         px = prices[d, :]
         tradeable = np.isfinite(px) & (px > 0)
         if not tradeable.any():

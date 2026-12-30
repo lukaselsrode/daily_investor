@@ -7,13 +7,14 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
 import yfinance as yf
 
+from core import progress
 from core.instruments import is_fund_instrument_type
-from core.progress import staged as _staged
 from util import (
     BACKTEST_PARAMS,
     ETFS,
@@ -168,7 +169,19 @@ def select_backtest_universe(
     return selected.reset_index(drop=True), bias
 
 
-@_staged("Load data", "Loading price history and precomputing features")
+def _window_stat(reducer, values):
+    # Sparse panels include days before listing and after delisting. Preserve
+    # NaN for an empty column; don't hide unrelated numerical warnings.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"^(All-NaN slice encountered|Mean of empty slice|Degrees of freedom <= 0 for slice\.?)$",
+            category=RuntimeWarning,
+        )
+        with np.errstate(invalid="ignore"):
+            return reducer(values, axis=0)
+
+
 def load_and_precompute(
     n_days: int,
     max_symbols: int | None = None,
@@ -188,6 +201,7 @@ def load_and_precompute(
     which is 0 = FULL universe — the algo's edge is breadth of selection, so backtests
     must never silently run on a subset (see select_backtest_universe).
     """
+    progress.stage("Load data", "Universe and price history")
     max_symbols = max_symbols if max_symbols is not None else BACKTEST_PARAMS["max_symbols"]
     mode = mode or BACKTEST_PARAMS["default_mode"]
     # Back-compat: the MEDIUM-bias mode was renamed liquid_universe_sanity_test ->
@@ -281,11 +295,13 @@ def load_and_precompute(
             agg_df, symbols, etf_list, benchmark_symbol, n_days
         )
         symbols = agg_df["symbol"].tolist()
-        # Keep the fundamentals caveat: prices are survivorship-free, but fundamentals remain
-        # the static current snapshot (the original look-ahead annotation must not be erased).
-        lookahead_bias = (
-            f"SURVIVORSHIP_FREE ({lookahead_bias}: static current-snapshot fundamentals)"
+        # Keep the universe-selection caveat even if PIT panels subsequently succeed.
+        source = (
+            "price only"
+            if mode == "walk_forward_price_only_test"
+            else "static current-snapshot fundamentals"
         )
+        lookahead_bias = f"SURVIVORSHIP_FREE ({lookahead_bias}: {source})"
         # The FMP cache spans ~2021-2026; if the caller asked for more days than exist, cap to what
         # we have (with a warning) instead of hard-failing the downstream `len(closes) < n_days` check.
         if len(closes) < n_days:
@@ -518,13 +534,18 @@ def load_and_precompute(
     above_50dma_daily = np.zeros((n_days, n_stocks), dtype=bool)
     above_200dma_daily = np.zeros((n_days, n_stocks), dtype=bool)
 
-    for d in range(n_days):
+    progress.metric("Stocks", f"{n_stocks:,}")
+    progress.metric("Loaded", f"{n_days}d")
+    progress.stage("Price features", f"{n_stocks:,} stocks")
+    days = range(n_days)
+    if progress.observation_scope() is not None:
+        days = progress.tracked(days, "Rolling indicators", unit="days")
+    for d in days:
         curr = stock_prices[d]
         win_start = max(0, d - 251)
         window = stock_prices[win_start : d + 1]
-        with np.errstate(invalid="ignore"):
-            lo = np.nanmin(window, axis=0)
-            hi = np.nanmax(window, axis=0)
+        lo = _window_stat(np.nanmin, window)
+        hi = _window_stat(np.nanmax, window)
         rng = hi - lo
         valid52 = np.isfinite(rng) & (rng > 0) & np.isfinite(curr)
         safe_rng = np.where(valid52, rng, 1.0)
@@ -555,8 +576,7 @@ def load_and_precompute(
             p_prev, p_next = w63[:-1], w63[1:]
             ok63 = (p_prev > 0) & np.isfinite(p_prev) & np.isfinite(p_next)
             dr63 = np.where(ok63, p_next / p_prev - 1.0, np.nan)
-            with np.errstate(invalid="ignore"):
-                vol_3m_daily[d] = np.nanstd(dr63, axis=0) * np.sqrt(252)
+            vol_3m_daily[d] = _window_stat(np.nanstd, dr63) * np.sqrt(252)
 
             sp63 = bench_prices[d - 63]
             sp_d = bench_prices[d]
@@ -580,14 +600,12 @@ def load_and_precompute(
 
         if d >= 50:
             w50 = stock_prices[d - 49 : d + 1]
-            with np.errstate(invalid="ignore"):
-                ma50 = np.nanmean(w50, axis=0)
+            ma50 = _window_stat(np.nanmean, w50)
             above_50dma_daily[d] = np.isfinite(curr) & (curr > 0) & (curr > ma50)
 
         if d >= 200:
             w200 = stock_prices[d - 199 : d + 1]
-            with np.errstate(invalid="ignore"):
-                ma200 = np.nanmean(w200, axis=0)
+            ma200 = _window_stat(np.nanmean, w200)
             above_200dma_daily[d] = np.isfinite(curr) & (curr > 0) & (curr > ma200)
 
     has_pos_daily = np.isfinite(pos_52w_daily)
@@ -617,10 +635,6 @@ def load_and_precompute(
             .values.astype(np.float64)
         )
 
-    print(
-        f"Precomputed: {n_stocks} stocks, {len(etf_cols)} ETFs, {n_days} trading days "
-        f"(lookahead bias: {lookahead_bias}). Ready."
-    )
     precomp = PrecomputedData(
         symbols=stock_cols,
         prices=stock_prices,
@@ -696,6 +710,9 @@ def load_and_precompute(
                 dollar_volume_daily=dollar_volume_daily,
             )
             precomp = precomp._replace(
+                lookahead_bias_level=lookahead_bias.replace(
+                    "static current-snapshot fundamentals", "point-in-time fundamentals"
+                ),
                 pe_comp_daily=_panels["pe_comp_daily"],
                 pb_comp_daily=_panels["pb_comp_daily"],
                 value_penalty_daily=_panels["value_penalty_daily"],
@@ -715,4 +732,8 @@ def load_and_precompute(
             logger.warning(
                 "PIT panels failed (%s) — falling back to STATIC fundamentals (look-ahead).", exc
             )
+    print(
+        f"Precomputed: {n_stocks} stocks, {len(etf_cols)} ETFs, {n_days} trading days "
+        f"(lookahead bias: {precomp.lookahead_bias_level}). Ready."
+    )
     return precomp

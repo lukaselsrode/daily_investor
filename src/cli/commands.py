@@ -287,10 +287,20 @@ def cmd_backtest(
         comparison = compare_candidate_selection_modes(precomp, default_params)
         print_comparison_report(comparison)
     else:
+        from core import progress
+
+        progress.metric(
+            "Scope",
+            {"active_sleeve_compounding": "Active", "overall_strategy": "Portfolio"}.get(
+                scope, scope
+            ),
+        )
+        progress.metric("Requested", f"{n_days}d")
         result = engine.run(
             n_days=n_days, params=params, mode=mode, scope=scope, regime_scope=regime_scope
         )
         print_backtest_report(result.report)
+        progress.observe("backtest_result", result=result)
 
 
 def _print_archetype_comparison(result: dict, n_days: int) -> None:

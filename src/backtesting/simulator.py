@@ -2986,6 +2986,7 @@ def run_simulation(
         pool_diagnostics=_init_diag,
         trade_log=trade_log,
         equity_curve=daily_values.copy(),
+        ca_equity_curve=ca_daily_values,
         benchmark_equity=bench_equity,
         benchmark_ca_equity=bench_ca_equity,
         archetype_pnl=_arch_pnl,

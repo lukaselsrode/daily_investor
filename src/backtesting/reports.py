@@ -25,7 +25,9 @@ def print_backtest_report(report: BacktestReport) -> None:
     print(f"\n{'=' * 64}")
     print(f"BACKTEST REPORT  [{r.mode}  sel={r.universe_selection}  bias={r.lookahead_bias_level}]")
     print(f"{'=' * 64}")
-    print(f"  Universe: {r.n_symbols} symbols, {r.n_days} trading days")
+    val_days = len(r.validation_result.equity_curve) if r.validation_result is not None else 0
+    split = f" ({r.n_days} train / {val_days} validation)" if val_days else ""
+    print(f"  Universe: {r.n_symbols} symbols, {r.n_days + val_days} trading days{split}")
 
     pc = r.peer_config or {}
     blend = pc.get("blend", {}) or {}
@@ -41,7 +43,9 @@ def print_backtest_report(report: BacktestReport) -> None:
 
     pool = tr.pool_diagnostics
     if pool is not None:
-        print(f"\n  CANDIDATE POOL  (selection mode: {CANDIDATE_SELECTION_PARAMS['mode']})")
+        print(
+            f"\n  CANDIDATE POOL  (first training day · selection mode: {CANDIDATE_SELECTION_PARAMS['mode']})"
+        )
         print(f"    Candidates:    {pool.n_candidates}  (cutoff={pool.score_cutoff:.3f})")
         print(
             f"    Avg factors:   quality={pool.avg_quality:.2f}  momentum={pool.avg_momentum:.2f}  "
@@ -67,6 +71,8 @@ def print_backtest_report(report: BacktestReport) -> None:
 
     print("\n  TRAIN WINDOW")
     print(f"    Return (TWR):    {tr.total_return:+.2%}  (bench TWR {r.train_benchmark_twr:+.2%})")
+    if tr.active_total_return is not None:
+        print(f"    Active sleeve TWR: {tr.active_total_return:+.2%}")
     print(f"    Benchmark (buy-hold):  {r.benchmark_return:+.2%}")
     print(f"    Excess return:   {r.excess_return:+.2%}")
     print(f"    Sharpe:          {tr.sharpe:+.3f}  (benchmark {r.benchmark_sharpe:+.3f})")
@@ -99,6 +105,8 @@ def print_backtest_report(report: BacktestReport) -> None:
         print(
             f"    Return (TWR):    {vr.total_return:+.2%}  (bench TWR {r.val_benchmark_twr:+.2%})"
         )
+        if vr.active_total_return is not None:
+            print(f"    Active sleeve TWR: {vr.active_total_return:+.2%}")
         print(f"    Benchmark:       {r.validation_benchmark_return:+.2%}")
         print(f"    Sharpe:          {vr.sharpe:+.3f}")
         print(f"    Calmar:          {vr.calmar:+.3f}")

@@ -215,6 +215,8 @@ class SimResult:
     repeat_buy_count: int = 0
     buy_amount: float = 0.0
     repeat_buy_amount: float = 0.0
+    # Exact time-weighted path used for performance metrics, not the cash balance.
+    ca_equity_curve: np.ndarray = field(default_factory=lambda: np.array([]))
 
     @property
     def buy_count(self) -> int:

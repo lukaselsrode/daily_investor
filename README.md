@@ -433,7 +433,19 @@ DAILY_INVESTOR_TUI=0 make run               # No dashboard — scrolling line ou
 DAILY_INVESTOR_PLAIN=1 make run             # Plain line output — no bars or colour (automatic when piped or under cron)
 DAILY_INVESTOR_LOG_LEVEL=DEBUG make run     # Also show per-symbol detail (classification overrides, benchmark changes)
 
+# Research launcher (no live trading actions)
+make                       # In a terminal: pick days, scope and universe, preview command
+make tui                   # Explicit launcher; Esc cancels
+make help                  # Full text reference; also the default when piped
+
 # Backtesting
+make backtest DAYS=720 SCOPE=active_sleeve_compounding
+# Single backtests open an interactive chart on completion. Validation is shown
+# first when available. Returns exclude deposits. Zoom keeps the original basis.
+# Click / ← →: inspect a session   +/-: zoom   0: reset zoom   Home/End: jump
+# Tab: train/validation   d: return/drawdown   a: active/portfolio (active scope)
+# q or Esc: return to the printed report. Comparisons and pipes stay text-only.
+DAILY_INVESTOR_TUI=0 make backtest DAYS=720  # Skip the chart and dashboard
 make backtest              # 365-day backtest (default mode)
 make backtest DAYS=180
 make backtest BT_MODE=walk_forward_price_only_test   # Walk-forward mode (low lookahead)

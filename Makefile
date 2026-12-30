@@ -117,6 +117,11 @@ run:                         ## Live trading run (OP_MODE=safe|automated|no-sent
 # ── Backtesting ───────────────────────────────────────────────────────────────
 ##@ Backtesting
 
+ifneq ($(filter backtest tui menu,$(MAKECMDGOALS)),)
+  ifeq ($(origin DAYA),command line)
+    $(error Unknown DAYA. Use DAYS instead, for example: make backtest DAYS=720)
+  endif
+endif
 DAYS    ?= 365
 BT_MODE ?= liquid_universe_full
 SCOPE   ?=
@@ -294,4 +299,15 @@ help:                        ## Show this help
 		"make venv                              # rebuild .venv after a Python upgrade breaks it"
 	@printf "\nMore CLI commands (snapshots, experiment, factor-map, fmp <action>): \033[36mdaily-investor help\033[0m\n\n"
 
-.DEFAULT_GOAL := help
+# Never prompt in a pipe, CI, cron, or plain mode. Keep make help scriptable.
+.PHONY: tui menu
+tui:                         ## Interactive research setup and backtest charts (no trading)
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.launcher
+
+menu:
+	@if [ -t 0 ] && [ -t 1 ] && [ -z "$$CI$$DAILY_INVESTOR_PLAIN" ] && \
+	    PYTHONPATH=$(SRC) $(PYTHON) -c 'from cli.run_dashboard import dashboard_enabled; raise SystemExit(not dashboard_enabled())' 2>/dev/null; then \
+	    $(MAKE) --no-print-directory tui; \
+	else $(MAKE) --no-print-directory help; fi
+
+.DEFAULT_GOAL := menu

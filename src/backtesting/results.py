@@ -16,6 +16,8 @@ class BacktestResult:
     report: BacktestReport
     n_days: int
     mode: str
+    dates: tuple[str, ...] = ()
+    benchmark: str = "Benchmark"
 
     @property
     def total_return(self) -> float:

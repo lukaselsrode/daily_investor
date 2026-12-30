@@ -71,6 +71,13 @@ class BacktestEngine:
         train_slice, val_slice = split_price_window(actual_n, train_pct)
         effective_val = val_slice if with_validation else None
 
+        from core import progress
+
+        if progress.observation_scope() is not None:
+            progress.stage(
+                "Simulate",
+                f"{train_slice.stop} training · {actual_n - train_slice.stop if with_validation else 0} validation days",
+            )
         report = run_backtest_report(
             precomp,
             params,
@@ -93,4 +100,6 @@ class BacktestEngine:
             report=report,
             n_days=actual_n,
             mode=precomp.mode,
+            dates=tuple(precomp.dates) if precomp.dates is not None else (),
+            benchmark=precomp.benchmark_symbol,
         )

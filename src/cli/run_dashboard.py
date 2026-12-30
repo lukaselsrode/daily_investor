@@ -136,6 +136,8 @@ class RunState:
         )
         self.seq = 0
         self.metrics: dict[str, str] = {}
+        self.backtest = None
+        self.completed_at = None
         self.counters: dict[str, int] = {}
         self.warnings = 0
         self.errors = 0
@@ -259,6 +261,9 @@ class RunState:
 
     def observe(self, topic, **fields):
         with self.lock:
+            if topic == "backtest_result":
+                self.backtest = fields["result"]
+                return
             self.book.receive(topic, fields)
             if topic == "allocation" and fields.get("cash") is not None:
                 self.metrics["Cash"] = review.money(fields["cash"])
@@ -1233,7 +1238,7 @@ def _print_summary(state: RunState, title: str) -> None:
     except Exception:
         return
     con = Console(highlight=False)
-    total = _clock(time.monotonic() - state.started)
+    total = _clock((state.completed_at or time.monotonic()) - state.started)
     result = state.book.outcome(state.error, state.warnings, state.errors)
     color = (
         "green"
@@ -1292,6 +1297,7 @@ def _start_worker(state: RunState, fn: Callable[[], Any]) -> threading.Thread:
             state.error = exc
         finally:
             state.finish_stages()
+            state.completed_at = time.monotonic()
             state.finished = True
 
     worker = threading.Thread(target=_run, name="pipeline", daemon=True)
@@ -1426,6 +1432,20 @@ def run_with_dashboard(
             app.run()
     finally:
         _restore()
+
+    if (
+        state.backtest is not None
+        and not worker.is_alive()
+        and state.error is None
+        and dashboard_enabled()
+    ):
+        # We have the real TTY back. Exclude chart browsing time from the pipeline clock.
+        try:
+            from cli.backtest_chart import BacktestChart
+
+            BacktestChart(state.backtest).run()
+        except Exception as exc:
+            print(f"Chart unavailable ({exc}); showing text report.", file=sys.stderr)
 
     if app is None:  # finished inside the grace window — behave like a plain command
         _replay(state, everything=True)
