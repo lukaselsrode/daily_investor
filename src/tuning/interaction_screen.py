@@ -176,8 +176,15 @@ def _tune_subset(
     bounds = _effective_bounds(scope, preset=preset)
     active_bounds = [bounds[i] for i in active]
 
+    # DE polishing can revisit its own winner. This closure owns exactly one
+    # immutable search environment; replication and confirmation never share it.
+    losses: dict[tuple, float] = {}
+
     def _obj(reduced: np.ndarray) -> float:
         full = _expand_params(reduced, active, frozen)
+        key = (full.dtype, full.shape, full.tobytes())
+        if key in losses:
+            return losses[key]
         try:
             scan = run_robust_scan(
                 precomp,
@@ -187,7 +194,13 @@ def _tune_subset(
                 regime_scope=regime_scope,
                 oc_enabled_override=oc_enabled_override,
             )
-            return -float(scan.overall_robust_score)
+            loss = -float(scan.overall_robust_score)
+            if not np.isfinite(loss) or getattr(scan, "failed_cells", 0):
+                return loss
+            if len(losses) >= 512:
+                losses.pop(next(iter(losses)))
+            losses[key] = loss
+            return loss
         except Exception:
             # differential_evolution MINIMIZES this objective and robust scores are
             # routinely negative (so valid configs score > 0 here). Returning 0.0 made
