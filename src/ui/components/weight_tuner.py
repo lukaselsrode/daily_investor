@@ -1211,7 +1211,10 @@ def _render_scipy_mode(
                             )
                             return -float(scan.overall_robust_score)
                         except Exception:
-                            return 0.0
+                            # Minimizing objective, robust scores routinely negative:
+                            # 0.0 made a crashing config outrank valid negative-score
+                            # configs. Crashes must rank last.
+                            return 1e6
 
                     opt = differential_evolution(
                         _obj,
@@ -1233,6 +1236,9 @@ def _render_scipy_mode(
                             run_matrix=effective_run_matrix,
                             scope=scope,
                             regime_scope=regime_scope,
+                            # Display-only heatmap: show the surviving cells rather
+                            # than nothing (failed_cells is surfaced in the result).
+                            on_cell_error="skip",
                         )
                     except Exception:
                         pass

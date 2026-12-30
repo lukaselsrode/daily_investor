@@ -1722,6 +1722,16 @@ def run_simulation(
         falling back to cost basis only for a held name that never printed."""
         return np.where(np.isfinite(stock_last_price), stock_last_price, stock_avg_cost)
 
+    def _etf_value(etf_prices_d: np.ndarray) -> float:
+        """ETF sleeve value with un-held NaN prices zeroed.
+
+        An ETF listed mid-window keeps LEADING NaNs after the loader's ffill, and
+        0 shares x NaN = NaN poisoned port_val for every pre-inception day (metrics
+        then went NaN silently — NaN <= 0 is False, so no exception). A NaN price on
+        a HELD ETF stays NaN on purpose: that is a data fault worth failing on.
+        """
+        return float(np.sum(np.where(etf_shares > 0, etf_shares * etf_prices_d, 0.0)))
+
     def _mark_prices(prices_d: np.ndarray, valid: np.ndarray) -> np.ndarray:
         """Per-symbol mark price vector: today's print where valid, else last traded."""
         return np.where(valid, prices_d, _mark_fallback())
@@ -1737,7 +1747,7 @@ def run_simulation(
         prices_d = precomp.prices[day]
         valid = np.isfinite(prices_d) & (prices_d > 0)
         sv = float(np.sum(stock_shares * _mark_prices(prices_d, valid)))
-        ev = float(np.sum(etf_shares * precomp.etf_prices[day])) if n_etfs > 0 else 0.0
+        ev = _etf_value(precomp.etf_prices[day]) if n_etfs > 0 else 0.0
         return cash + sv + ev
 
     def _sector_exposures(day: int) -> dict:
@@ -2835,7 +2845,7 @@ def run_simulation(
             _ro_days_active += 1
         if _overlay_value > _ro_max_value:
             _ro_max_value = _overlay_value
-        etf_value = float(np.sum(etf_shares * precomp.etf_prices[d])) if n_etfs > 0 else 0.0
+        etf_value = _etf_value(precomp.etf_prices[d]) if n_etfs > 0 else 0.0
         stock_value = float(np.sum(stock_shares * _mark_prices(prices, valid_price)))
         port_val = cash + stock_value + etf_value + _overlay_value
         daily_values[d] = port_val

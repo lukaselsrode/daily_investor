@@ -228,7 +228,7 @@ def fmt_horizon_heatmap(df: pd.DataFrame) -> pd.DataFrame:
     """Display-format a RobustScanResult.horizon_heatmap_df() (NaN → '—')."""
     disp = df.copy()
     for cols, spec in (
-        (["median excess", "median DD"], "+.1%"),
+        (["median excess", "median DD", "worst-decile DD"], "+.1%"),
         (["median Sharpe", "robust score"], ".3f"),
         (["% beating"], ".0%"),
     ):

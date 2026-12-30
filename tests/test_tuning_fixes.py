@@ -850,7 +850,7 @@ def test_resume_of_legacy_checkpoint_without_final_result_warns(monkeypatch, tmp
     precomp = SimpleNamespace(prices=np.zeros((100, 2)))
     run_matrix = [{"horizon_days": 20, "seed": 1, "n_windows": 3}]
     clusters = ["active_momentum_engine", "active_quality_stack"]
-    st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy")
+    first = st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy")
 
     # Simulate a checkpoint written before final-result persistence existed.
     raw = json.loads((tmp_path / "tlegacy.json").read_text())
@@ -859,8 +859,33 @@ def test_resume_of_legacy_checkpoint_without_final_result_warns(monkeypatch, tmp
     (tmp_path / "tlegacy.json").write_text(json.dumps(raw))
 
     with caplog.at_level(logging.WARNING, logger="tuning.staged_tune"):
-        st.run_staged_tune(precomp, clusters, run_matrix, checkpoint="tlegacy", resume=True)
+        resumed = st.run_staged_tune(
+            precomp, clusters, run_matrix, checkpoint="tlegacy", resume=True
+        )
     assert "predates final-result persistence" in caplog.text
+
+    # The legacy fallback must rebuild the winner from the TOP ACCEPTED MARGINAL —
+    # with >=2 accepted clusters it previously kept the incumbent, false-blocked the
+    # promotion, and then PERSISTED final_params=incumbent, so every later resume
+    # silently restored the incumbent as "the stored final vector".
+    top = max(
+        (raw["marginals"][c] for c in first.accepted_clusters),
+        key=lambda v: v["score"],
+    )
+    np.testing.assert_allclose(
+        resumed.final_params,
+        np.asarray(top["params"], dtype=float),
+        err_msg="legacy resume returned the incumbent instead of the top marginal",
+    )
+    assert resumed.promotion_blocked_reason == "", "legacy resume must not false-block"
+
+    # And the checkpoint must now hold the REBUILT winner, not the incumbent.
+    healed = json.loads((tmp_path / "tlegacy.json").read_text())
+    np.testing.assert_allclose(
+        np.asarray(healed["final_params"], dtype=float),
+        np.asarray(top["params"], dtype=float),
+        err_msg="legacy resume poisoned the checkpoint with the incumbent",
+    )
 
 
 # ---------------------------------------------------------------------------

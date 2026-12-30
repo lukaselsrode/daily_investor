@@ -409,11 +409,24 @@ def run_staged_tune(
         else:
             logger.warning(
                 "staged tune: checkpoint '%s' predates final-result persistence — it "
-                "marks the run complete but stored no final vector. Falling back to the "
-                "legacy resume path, which can only rebuild the winner from the saved "
-                "marginals (a joint-pass result, if one existed, is lost).",
+                "marks the run complete but stored no final vector. Rebuilding the "
+                "winner from the saved marginals (a joint-pass result, if one existed, "
+                "is lost).",
                 checkpoint,
             )
+            # Rebuild from the top accepted marginal. Without this, `best` stayed at
+            # the incumbent for >=2 accepted clusters (the joint elif below is
+            # suppressed when ckpt.joint_done), the anti-ratchet tied, and the final
+            # _persist then wrote final_params=INCUMBENT — upgrading the checkpoint to
+            # new-format so every later resume silently restored the incumbent as
+            # "the stored final vector".
+            if out.accepted_clusters:
+                _top = max(
+                    (marginals[c] for c in out.accepted_clusters), key=lambda v: v["score"]
+                )
+                best = np.asarray(_top["params"], dtype=float)
+                best_score = float(_top["score"])
+                restored_final = True
     if restored_final:
         pass
     elif len(out.accepted_clusters) == 1:

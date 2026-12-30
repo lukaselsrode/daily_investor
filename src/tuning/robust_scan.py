@@ -156,6 +156,7 @@ def run_robust_scan(
     progress_callback: Callable | None = None,
     starting_capital: float | None = None,
     weekly_contribution: float | None = None,
+    on_cell_error: str = "raise",
 ) -> RobustScanResult:
     """
     Run random_window_backtest() once per (horizon, seed) cell in run_matrix.
@@ -167,6 +168,10 @@ def run_robust_scan(
     run_matrix   : output of profiles.expand_run_matrix()
     scope        : "overall_strategy" or "active_sleeve_compounding"
     progress_callback : optional (current_cell: int, total_cells: int) → None
+    on_cell_error : "raise" (default) — a failed cell aborts the scan so gate/DE
+                    wrappers convert it to their crash penalty; "skip" — count the
+                    cell in failed_cells and aggregate the survivors (exploration
+                    only; NEVER score a comparison on survivor cells)
     starting_capital / weekly_contribution : None → the config backtest values (the
         same schedule gate_simulation uses); pass a number to override.
     """
@@ -212,6 +217,15 @@ def run_robust_scan(
             )
             cells.append(ScanCell(horizon_days=horizon, seed=seed, summary=summary))
         except Exception as exc:
+            if on_cell_error == "raise":
+                # DE objectives and gates wrap this call and convert the raise into
+                # their crash penalty. Swallowing the cell instead scored the
+                # SURVIVING cells — so a config that crashed every cell aggregated to
+                # 0.0 and outranked every valid negative-scoring config, rewarding DE
+                # for walking into parameter regions that blow up the simulator.
+                raise RuntimeError(
+                    f"robust scan cell (horizon={horizon}, seed={seed}) failed: {exc}"
+                ) from exc
             failed += 1
             logger.warning("Cell (horizon=%d, seed=%d) failed: %s", horizon, seed, exc)
 

@@ -122,8 +122,27 @@ def run_identity(
             ],
         }
 
+    # The OBJECTIVE ENVIRONMENT also decides every robust score: cost/cadence
+    # assumptions and the enabled-flags that gate whole exit families. A between-
+    # session cfg edit to any of these would compare a fresh-environment candidate
+    # against a stale-environment stored baseline — the anti-ratchet could then
+    # spuriously pass (e.g. slippage 10→0bps inflates every candidate score).
+    from util import BACKTEST_PARAMS, CONTRIBUTION_TIMING_PARAMS, EXIT_DECISION_PARAMS
+
+    _bp = BACKTEST_PARAMS or {}
+    _oc = (EXIT_DECISION_PARAMS or {}).get("opportunity_cost") or {}
+    _ct = CONTRIBUTION_TIMING_PARAMS or {}
+    objective_env = {
+        "slippage_bps": round(float(_bp.get("slippage_bps", 10.0)), 6),
+        "commission_per_trade": round(float(_bp.get("commission_per_trade", 0.0)), 6),
+        "rebalance_frequency_days": int(_bp.get("rebalance_frequency_days", 5)),
+        "opportunity_cost_enabled": bool(_oc.get("enabled", False)),
+        "contribution_timing_enabled": bool(_ct.get("enabled", False)),
+    }
+
     payload = {
         "run_matrix": [dict(sorted(c.items())) for c in run_matrix],
+        "objective_env": objective_env,
         "clusters": list(clusters),
         "scope": str(scope),
         "regime_scope": str(regime_scope),
@@ -245,8 +264,10 @@ def load(
         raise CheckpointMismatch(
             f"checkpoint {path.name} belongs to a different run configuration "
             f"({ckpt.identity} vs {expected_identity}) — run matrix, clusters, scope, DE "
-            "budget, the starting baseline, the effective parameter bounds, or the "
-            "frozen-parameter set changed. Use a new --checkpoint name."
+            "budget, the starting baseline, the effective parameter bounds, the "
+            "frozen-parameter set, or the objective environment (cost/cadence "
+            "assumptions, opportunity-cost / contribution-timing enabled flags) "
+            "changed. Use a new --checkpoint name."
         )
     return ckpt
 

@@ -504,8 +504,12 @@ def _check_refresh(status: int, payload: object, symbol: str) -> None:
     # A provider-wide error is not a bad symbol. Never persist the message or URL.
     if isinstance(payload, dict) and ("Error Message" in payload or "error" in payload):
         raise FMPNetworkError("provider error")
+    # FMP echoes ITS OWN spelling (BRK-B) in each row, never the broker one (BRK.B);
+    # comparing against the broker spelling permanently rejected every dot-class
+    # refresh (ValueError → 2-day defer, forever) while still burning the API call.
     if not isinstance(payload, list) or any(
-        not isinstance(row, dict) or row.get("symbol", symbol) != symbol for row in payload
+        not isinstance(row, dict) or row.get("symbol", symbol) not in (symbol, _api_symbol(symbol))
+        for row in payload
     ):
         raise ValueError("invalid FMP response")
 
@@ -574,7 +578,8 @@ def _signal(symbol, kind, path, limit, refresh):
         with open(path) as fh:
             prior = json.load(fh)
         if not isinstance(prior, list) or not all(
-            isinstance(row, dict) and row.get("symbol", symbol) == symbol for row in prior
+            isinstance(row, dict) and row.get("symbol", symbol) in (symbol, _api_symbol(symbol))
+            for row in prior
         ):
             prior = []
     except (ValueError, OSError):
