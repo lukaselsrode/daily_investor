@@ -1,4 +1,4 @@
-"""D02 — cash accounting of the `overall_strategy` simulation.
+"""D02 / D12 — cash accounting of the `overall_strategy` and `etf_allocation` simulations.
 
 Defect: the simulator gave ETFs `index_pct` of each contribution and nothing else, kept
 every unspent dollar in one cash pot at zero return, and offered 100% of that pot to
@@ -13,7 +13,10 @@ and fires the trailing stop on day 10. Every expectation is computed from the li
 config (index share, tolerance band, minimum order) by an auditor written from the live
 rule, taking the simulator's own stock fills as given.
 
-`active_sleeve_compounding` keeps its own cash on purpose and must not move.
+`etf_allocation` (D12) is the same whole portfolio, scored for its ETF leg: the only
+difference is that the ETF weights come from the vector's slots. It had the same defect
+and follows the same rule. `active_sleeve_compounding` keeps its own cash on purpose and
+must not move.
 """
 
 import hashlib
@@ -36,6 +39,7 @@ DEFICIT = bool(REBALANCE_PARAMS["proportional_deficit_routing"])
 CENT = 0.005
 REBALANCES = range(FREQ, N_DAYS, FREQ)
 PEAK = 150.0
+WHOLE_PORTFOLIO = ["overall_strategy", "etf_allocation"]
 
 
 def _path(peak=PEAK):
@@ -136,12 +140,13 @@ def test_sweep_equals_the_live_end_of_run_sweep():
 def test_default_policy_per_scope():
     assert cr.resolve_cash_routing("overall_strategy") == cr.ROUTING_RESPLIT
     assert cr.resolve_cash_routing("active_sleeve_compounding") == cr.ROUTING_SLEEVE
-    assert cr.resolve_cash_routing("etf_allocation") == cr.ROUTING_SLEEVE
-    assert cr.resolve_cash_routing("overall_strategy", cr.ROUTING_SLEEVE) == cr.ROUTING_SLEEVE
+    assert cr.resolve_cash_routing("etf_allocation") == cr.ROUTING_RESPLIT
+    for scope in WHOLE_PORTFOLIO:  # the "before" arm
+        assert cr.resolve_cash_routing(scope, cr.ROUTING_SLEEVE) == cr.ROUTING_SLEEVE
 
 
-@pytest.mark.parametrize("scope", ["active_sleeve_compounding", "etf_allocation"])
-def test_isolated_book_scopes_refuse_the_resplit(scope):
+def test_the_isolated_book_refuses_the_resplit():
+    scope = "active_sleeve_compounding"
     with pytest.raises(ValueError, match="not comparable"):
         cr.resolve_cash_routing(scope, cr.ROUTING_RESPLIT)
     with pytest.raises(ValueError, match="not comparable"):
@@ -154,26 +159,29 @@ def test_unknown_policy_is_refused():
 
 
 def test_trace_names_the_policy_so_runs_cannot_be_mixed_silently():
-    assert {r["cash_routing"] for r in _run()[1]} == {cr.ROUTING_RESPLIT}
+    for scope in WHOLE_PORTFOLIO:
+        assert {r["cash_routing"] for r in _run(scope)[1]} == {cr.ROUTING_RESPLIT}
     assert {r["cash_routing"] for r in _run("active_sleeve_compounding")[1]} == {cr.ROUTING_SLEEVE}
 
 
 # ── the defect (these fail on the pre-D02 simulator) ────────────────────────────
 
 
-def test_carried_cash_is_new_money_at_the_next_rebalance():
+@pytest.mark.parametrize("scope", WHOLE_PORTFOLIO)
+def test_carried_cash_is_new_money_at_the_next_rebalance(scope):
     """Day 5: $200 carried in, nothing sold, ETFs far below target. Live splits
     carried + new cash; the old simulator sent ETFs index_pct × contribution only."""
-    _, trace, _ = _run()
+    _, trace, _ = _run(scope)
     carried = trace[FREQ - 1]["cash"]
     assert carried > MIN_ORDER
     assert _etf_bought(trace, FREQ) > INDEX * CONTRIBUTION + CENT
 
 
-def test_etf_shortfall_never_coexists_with_idle_cash_after_a_rebalance():
+@pytest.mark.parametrize("scope", WHOLE_PORTFOLIO)
+def test_etf_shortfall_never_coexists_with_idle_cash_after_a_rebalance(scope):
     """Live end state of a run: either the ETF sleeve is at its target share or there
     is no cash left to move (up to one minimum order per ETF slice)."""
-    _, trace, pc = _run()
+    _, trace, pc = _run(scope)
     slack = MIN_ORDER * pc.etf_prices.shape[1]
     for d in REBALANCES:
         row = trace[d]
@@ -233,9 +241,10 @@ def _audit(result, trace, pc, contribution):
     return expected
 
 
+@pytest.mark.parametrize("scope", WHOLE_PORTFOLIO)
 @pytest.mark.parametrize("contribution", [CONTRIBUTION, 50.0, 0.0])
-def test_every_rebalance_matches_the_live_rule_to_the_cent(contribution):
-    result, trace, pc = _run(contribution=contribution)
+def test_every_rebalance_matches_the_live_rule_to_the_cent(contribution, scope):
+    result, trace, pc = _run(scope, contribution=contribution)
     expected = _audit(result, trace, pc, contribution)
     for d, (etf_bought, cash, sweep) in expected.items():
         assert _etf_bought(trace, d) == pytest.approx(etf_bought, abs=CENT), d
@@ -300,6 +309,7 @@ def _assert_conserved(result, trace, pc, contribution, *, equity_tol, commission
 
 @pytest.mark.parametrize("scope,policy", [
     ("overall_strategy", None), ("overall_strategy", cr.ROUTING_SLEEVE),
+    ("etf_allocation", None), ("etf_allocation", cr.ROUTING_SLEEVE),
     ("active_sleeve_compounding", None)])
 @pytest.mark.parametrize("etf_growth", [0.0, 0.02])
 def test_conservation_without_costs_is_exact(scope, policy, etf_growth):
@@ -328,6 +338,76 @@ def test_conservation_with_costs_and_free_etf_transfers():
                          for day in sells.values() for a, _ in day))
     assert result.friction_cost == pytest.approx(stock_costs, abs=1e-6)
     assert sum(r["etf_bought"] for r in trace) > INDEX * CAPITAL + 4 * INDEX * CONTRIBUTION
+
+
+# ── the ETF-allocation scope (D12) ──────────────────────────────────────────────
+
+
+def _slot_run(policy, *, enabled):
+    """`etf_allocation` with the ETF weights read from the vector's slots, on ETFs whose
+    prices drift apart so that the rebalance band can bind."""
+    from tuning.constants import (
+        _ETF_BUCKETS,
+        _ETF_ENABLED_SLOT,
+        _ETF_REGIMES,
+        _ETF_WEIGHT_SLOT_OFFSET,
+        _current_params,
+    )
+
+    params = _current_params().copy()
+    head = _no_exit_params(index_pct=INDEX)
+    params[: len(head)] = head
+    params[8] = -0.10
+    params[40:44] = [1.0, -999.0, -999.0, float(RISK_LIMITS["max_single_position_pct"])]
+    params[_ETF_ENABLED_SLOT] = float(enabled)
+    for k in range(len(_ETF_REGIMES) * len(_ETF_BUCKETS)):
+        params[_ETF_WEIGHT_SLOT_OFFSET + k] = 0.4 if k % len(_ETF_BUCKETS) == 0 else 0.1
+    n = len(ETFS)
+    drift = 1.0 + np.linspace(-0.25, 0.35, n)
+    etf_prices = 200.0 * drift[None, :] ** (np.arange(N_DAYS) // FREQ)[:, None]
+    pc = _market()._replace(etf_symbols=list(ETFS), etf_prices=etf_prices)
+    trace: list = []
+    # A large book: every ETF slice clears the minimum order under any weights.
+    result = run_simulation(
+        pc, params, starting_capital=100 * CAPITAL, weekly_contribution=100 * CONTRIBUTION,
+        exit_check_frequency_days=FREQ, cs_params=_OPEN_CS, scope="etf_allocation",
+        accounting_trace=trace, archetype_aware=False, carried_cash_routing=policy)
+    return result, trace
+
+
+@pytest.mark.parametrize("policy", [None, cr.ROUTING_SLEEVE])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cash_is_conserved_when_the_etf_weights_come_from_the_vector(monkeypatch, policy, enabled):
+    """Band-breach trades between ETFs are cash-neutral on top of either routing. The
+    shipped band (1.0) never binds, so the test narrows it."""
+    import util
+
+    monkeypatch.setitem(util.ETF_ALLOCATION_PARAMS, "constraints", {
+        **util.ETF_ALLOCATION_PARAMS["constraints"], "rebalance_band": 0.02})
+    result, trace = _slot_run(policy, enabled=enabled)
+    assert (result.etf_turnover > 0) == enabled, "the band must bind iff weights are set"
+    buys, sells = _fills(result, "buy"), _fills(result, "sell")
+    for d in range(1, N_DAYS):
+        prev, row = trace[d - 1], trace[d]
+        flow = sum(a for a, _ in sells.get(d, [])) - sum(a for a, _ in buys.get(d, []))
+        assert row["cash"] == pytest.approx(
+            prev["cash"] + row["contribution"] + flow - row["etf_bought"], abs=1e-6), d
+        assert row["cash"] >= -1e-6
+
+
+def test_with_equal_weights_the_etf_scope_is_the_overall_run():
+    """Same portfolio, same rule: without weight slots the two scopes are one simulation,
+    under the default and under the before arm."""
+    for policy in (None, cr.ROUTING_SLEEVE):
+        assert _digest(*_run("etf_allocation", carried_cash_routing=policy)[:2]) == _digest(
+            *_run("overall_strategy", carried_cash_routing=policy)[:2])
+
+
+def test_the_etf_scope_before_arm_is_the_old_accounting():
+    _, trace, _ = _run("etf_allocation", carried_cash_routing=cr.ROUTING_SLEEVE)
+    for d in REBALANCES:
+        assert _etf_bought(trace, d) == pytest.approx(INDEX * CONTRIBUTION, abs=1e-9)
+        assert trace[d]["route"] is None
 
 
 # ── what must not move ──────────────────────────────────────────────────────────

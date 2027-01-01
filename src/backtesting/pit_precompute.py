@@ -192,11 +192,15 @@ def build_pit_factor_panels(
     scoring_cfg: dict,
     dollar_volume_daily: np.ndarray | None = None,
     tradeable_mask_daily: np.ndarray | None = None,
+    statement_basis: bool = True,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily, market_caps_daily, yield_trap_mask_daily}, each (n_days, n_symbols),
     float64 except for the boolean trap mask. Raises RuntimeError if NO
-    symbol has usable PIT data (so the loader can hard-raise rather than silently degrade)."""
+    symbol has usable PIT data (so the loader can hard-raise rather than silently degrade).
+
+    statement_basis=False is the "before" arm of D13: PE, PB and market cap on the level
+    close alone, without putting it on the statements' share basis (spin-offs)."""
     build = partial(
         _build_panels,
         symbols,
@@ -208,6 +212,7 @@ def build_pit_factor_panels(
         rebalance_freq,
         scoring_cfg,
         tradeable_mask_daily,
+        statement_basis=statement_basis,
     )
     workers = _pit_workers(len(symbols))
     if workers > 1:
@@ -237,6 +242,7 @@ def _build_panels(
     scoring_cfg,
     tradeable_mask_daily,
     ordered_map,
+    statement_basis=True,
 ):
     from data.filing_availability import BASIS_FILED, BASIS_NAMES
     from data.fundamental_features import (
@@ -254,6 +260,7 @@ def _build_panels(
         level_asof,
         level_counts,
     )
+    from data.statement_basis import CONSISTENT, basis_asof, basis_counts
     from data.valuation_units import (
         NEGATIVE_EPS_PE,
         UNIT_UNKNOWN_CURRENCY,
@@ -285,6 +292,9 @@ def _build_panels(
     # Price-basis contract (data.price_levels): as-traded ÷ cached close per cell.
     level_panel = np.ones((n_rebal, n_sym))
     level_basis_panel = np.full((n_rebal, n_sym), LEVEL_NO_DIVIDENDS, dtype=np.int8)
+    # Share-basis contract (data.statement_basis): level close → the statements' shares.
+    share_panel = np.ones((n_rebal, n_sym))
+    share_reason_panel = np.zeros((n_rebal, n_sym), dtype=np.int8)
     max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
     streak_gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
 
@@ -307,6 +317,11 @@ def _build_panels(
         # A history without a level series is a non-payer only if it has no dividends.
         steps = level[0] if level else (NO_DIVIDENDS if records is None else None)
         level_panel[:, j], level_basis_panel[:, j] = level_asof(steps, rebal_ts)
+        if statement_basis:
+            shares_as = level[1] if len(level) > 1 else CONSISTENT
+            share_panel[:, j], share_reason_panel[:, j] = basis_asof(
+                shares_as, rebal_ts, level_basis_panel[:, j]
+            )
         if tl is not None:
             fd = tl["_fd"]
             # index of the LATEST filing available strictly before each rebalance date
@@ -389,6 +404,8 @@ def _build_panels(
                 div_streak_panel,
                 level_panel,
                 level_basis_panel,
+                share_panel,
+                share_reason_panel,
             ):
                 panel[:, duplicate] = panel[:, j]
 
@@ -403,6 +420,10 @@ def _build_panels(
     # LEVEL close: as traded on today's split basis. NaN where a payer's dividend basis
     # is ungrounded, which leaves PE, PB, market cap and yield unavailable for the cell.
     px_level = px_rebal * level_panel
+    # The same close on the share basis of the statements: a spin-off factor is in the price
+    # but not in as-filed share counts and EPS. NaN where that basis is unknown. Dividends
+    # carry the factor too, so the yield stays on px_level.
+    px_share = px_level * share_panel
     priced = np.isfinite(px_rebal) & (px_rebal > 0)
     level_missing = priced & (level_basis_panel == LEVEL_UNGROUNDED)
     # Unit contract: the price is USD per listed unit, EPS and book are in the filer's
@@ -417,7 +438,7 @@ def _build_panels(
         # penalty never fired in backtests (sim tail ≠ live tail).
         pe_rebal = np.where(
             np.isfinite(eps_usd) & (eps_usd != 0.0),
-            px_level / eps_usd,
+            px_share / eps_usd,
             np.nan,
         )
         # A loss is a loss in any single currency: keep the negative-EPS marker so the
@@ -425,11 +446,11 @@ def _build_panels(
         pe_rebal = np.where(
             (loss_marker(ttm_eps_panel, pe_unit_panel) & priced)
             # The sign of a loss needs no price level either.
-            | (level_missing & np.isfinite(eps_usd) & (eps_usd < 0.0)),
+            | (priced & ~np.isfinite(px_share) & np.isfinite(eps_usd) & (eps_usd < 0.0)),
             NEGATIVE_EPS_PE,
             pe_rebal,
         )
-        mcap = px_level * shares_panel
+        mcap = px_share * shares_panel
         pb_rebal = np.where((shares_panel > 0) & (book_usd > 0), mcap / book_usd, np.nan)
         dy_rebal = np.where(px_level > 0, div_panel / px_level, 0.0)
         # Ungrounded payer: no yield (scored as a non-payer, never as a high yielder).
@@ -540,6 +561,11 @@ def _build_panels(
         "dividend-paying cells left without a yield: %d",
         level_counts(level_basis_panel, priced),
         int((level_missing & (div_panel > 0)).sum()),
+    )
+    logger.info(
+        "PIT statement share basis (priced rebalance cells): %s; cells left without PE/PB/market cap: %d",
+        basis_counts(share_reason_panel, priced),
+        int((priced & ~np.isfinite(share_panel)).sum()),
     )
     return {
         "pe_comp_daily": _ffill_daily(pe_comp_r),

@@ -350,13 +350,14 @@ class TestStabilityAnalyzerScan:
     def test_passes_windows_to_scan(self):
         with patch("tuning.stability.run_stability_scan", return_value=self._raw_result()) as mock_rss:
             StabilityAnalyzer().scan(windows=[30, 45, 60])
-        mock_rss.assert_called_once_with(windows=[30, 45, 60], mode=None, output_dir=None)
+        mock_rss.assert_called_once_with(windows=[30, 45, 60], mode=None, output_dir=None, on_window_error="raise")
 
     def test_passes_mode_and_output_dir(self):
         with patch("tuning.stability.run_stability_scan", return_value=self._raw_result()) as mock_rss:
             StabilityAnalyzer().scan(mode="walk_forward_price_only_test", output_dir="/out")
         mock_rss.assert_called_once_with(
-            windows=None, mode="walk_forward_price_only_test", output_dir="/out"
+            windows=None, mode="walk_forward_price_only_test", output_dir="/out",
+            on_window_error="raise",
         )
 
     def test_stability_df_forwarded(self):

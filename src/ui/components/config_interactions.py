@@ -93,7 +93,7 @@ def render() -> None:
         try:
             from ui.services.backtest_service import load_precomp
 
-            precomp = load_precomp(n_days, mode=mode)
+            precomp = load_precomp(n_days, mode=mode, require_vix=True)
         except Exception as exc:
             bar.empty()
             st.error(f"Failed to load data: {exc}")

@@ -54,7 +54,17 @@ from .price_levels import (
     level_asof,
     level_series,
 )
+from .statement_basis import (
+    BASIS_CONSISTENT,
+    CONSISTENT,
+    STATEMENT_BASIS_REASONS,
+    BasisSeries,
+    basis_asof,
+    basis_series,
+    has_event,
+)
 from .valuation_units import (
+    LISTING_CURRENCY,
     UNIT_OK,
     UNIT_REASONS,
     currency_ids,
@@ -436,6 +446,7 @@ class FundamentalsCache:
         self._dividends: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
         self._closes: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
         self._levels: dict[str, LevelSeries] = {}
+        self._bases: dict[str, BasisSeries] = {}
 
     def timeline(self, symbol: str) -> pd.DataFrame | None:
         if not symbol or not isinstance(symbol, str):
@@ -506,6 +517,25 @@ class FundamentalsCache:
             self._levels[symbol] = _level_series_for(symbol, self._cached_closes)
         return self._levels[symbol]
 
+    def statement_basis(self, symbol: str) -> BasisSeries:
+        """Level close → the statements' share basis, by date (data.statement_basis)."""
+        if not symbol or not isinstance(symbol, str):
+            return CONSISTENT
+        if symbol not in self._bases:
+            self._bases[symbol] = _statement_basis_for(symbol, self._cached_closes)
+        return self._bases[symbol]
+
+    def statement_multiplier_asof(
+        self, symbol: str, date_iso: str, level_basis: int
+    ) -> tuple[float, int]:
+        """(multiplier, BASIS_* reason) for a level close dated `date_iso`."""
+        mult, why = basis_asof(
+            self.statement_basis(symbol),
+            np.array([date_iso], dtype="datetime64[D]"),
+            np.array([level_basis]),
+        )
+        return float(mult[0]), int(why[0])
+
     def _cached_closes(self, symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
         if symbol not in self._closes:
             self._closes[symbol] = self._load_closes(symbol)
@@ -526,6 +556,15 @@ class FundamentalsCache:
             return float("nan"), LEVEL_UNGROUNDED
         mult, basis = self.level_multiplier_asof(symbol, bar)
         return close * mult, basis
+
+    def statement_basis_asof(
+        self, symbol: str, asof_iso: str, level_basis: int
+    ) -> tuple[float, int]:
+        """statement_multiplier_asof at the bar level_close_asof reads."""
+        bar = self._close_bar_asof(symbol, asof_iso)[0]
+        if bar is None:
+            return 1.0, BASIS_CONSISTENT
+        return self.statement_multiplier_asof(symbol, bar, level_basis)
 
     @staticmethod
     def _load_closes(symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -576,6 +615,88 @@ def _level_series_for(symbol: str, load_closes) -> LevelSeries:
         per_date["amt"].to_numpy(dtype=float),
         per_date["yld"].to_numpy(dtype=float),
     )
+
+
+# A payment without a payment date is placed this long after its ex-date.
+_PAYMENT_LAG = pd.Timedelta(days=25)
+_MAX_QUARTER = pd.Timedelta(days=100)
+_QUARTER = pd.Timedelta(days=91)
+
+
+def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:
+    """Share-basis steps of one symbol from its dividend, income and cash-flow records.
+
+    Statements and closes are read only for a symbol with a material event on record.
+    """
+    try:
+        dv = statement(symbol, "dividends", allow_fetch=False)
+    except Exception:
+        return CONSISTENT  # unreadable dividends: the level close is ungrounded already
+    if dv is None or not {"date", "dividend", "adjDividend"} <= set(dv.columns):
+        return CONSISTENT
+    d = pd.DataFrame({"ex": pd.to_datetime(dv["date"], errors="coerce")})
+    d["raw"] = pd.to_numeric(dv["dividend"], errors="coerce")
+    d["adj"] = pd.to_numeric(dv["adjDividend"], errors="coerce")
+    paid = (
+        pd.to_datetime(dv["paymentDate"], errors="coerce")
+        if "paymentDate" in dv
+        else pd.Series(pd.NaT, index=dv.index)
+    )
+    d["paid"] = paid.fillna(d["ex"] + _PAYMENT_LAG)
+    d["freq"] = dv["frequency"].astype(str) if "frequency" in dv else ""
+    d = d[d["ex"].notna() & (d["raw"] > 0) & (d["adj"] > 0)]
+    d = d.drop_duplicates(subset=["ex", "adj", "freq"], keep="last").sort_values("ex")
+    per_ex = d.groupby("ex", sort=True)[["raw", "adj"]].sum()
+    ex = per_ex.index.to_numpy(dtype="datetime64[D]")
+    factor = (per_ex["raw"] / per_ex["adj"]).to_numpy()
+    if not has_event(factor):
+        return CONSISTENT
+    closes = load_closes(symbol)
+    dates, close = closes if closes is not None else (np.array([], dtype=str), np.array([]))
+    return basis_series(ex, factor, *_dividend_evidence(symbol, d), dates, close)
+
+
+def _dividend_evidence(symbol: str, d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, bool]:
+    """(quarter ends, paid-per-share ÷ adjusted dividends of the quarter, listing currency?)."""
+    nothing = np.array([], dtype="datetime64[D]"), np.array([]), True
+    try:
+        inc = statement(symbol, "income-statement", allow_fetch=False)
+        cf = statement(symbol, "cash-flow-statement", allow_fetch=False)
+    except Exception:
+        return nothing
+    if inc is None or cf is None or not len(inc) or not len(cf):
+        return nothing
+    codes = set(inc["reportedCurrency"].dropna()) if "reportedCurrency" in inc else set()
+    if codes - {LISTING_CURRENCY}:
+        return nothing[0], nothing[1], False
+    if "weightedAverageShsOut" not in inc or "commonDividendsPaid" not in cf:
+        return nothing
+    parts = []
+    for frame, col in ((inc, "weightedAverageShsOut"), (cf, "commonDividendsPaid")):
+        part = frame.sort_values("filingDate", kind="stable") if "filingDate" in frame else frame
+        values = pd.Series(
+            pd.to_numeric(part[col], errors="coerce").to_numpy(),
+            index=pd.to_datetime(part["date"], errors="coerce"),
+        )
+        parts.append(values[values.index.notna() & ~values.index.duplicated(keep="last")])
+    q = pd.concat(parts, axis=1, join="inner", keys=["shares", "cash"]).sort_index()
+    if q.empty:
+        return nothing
+    end = q.index.to_series()
+    start = end.shift(1)
+    start = start.where(end - start <= _MAX_QUARTER, end - _QUARTER)
+    when = d["paid"].to_numpy(dtype="datetime64[ns]")
+    order = np.argsort(when, kind="stable")
+    cum = np.concatenate([[0.0], np.cumsum(d["adj"].to_numpy()[order])])
+
+    def paid_by(t: pd.Series) -> np.ndarray:
+        return cum[np.searchsorted(when[order], t.to_numpy(dtype="datetime64[ns]"), side="right")]
+
+    declared = paid_by(end) - paid_by(start)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        per_share = np.where(q["shares"] > 0, -q["cash"] / q["shares"], np.nan)
+        evidence = np.where(declared > 1e-9, per_share / declared, np.nan)
+    return end.to_numpy(dtype="datetime64[D]"), evidence, True
 
 
 def dividend_streak_at_ex(ex_dates: np.ndarray) -> np.ndarray:
@@ -893,7 +1014,9 @@ def add_valuation_ratios_asof(
     broker quote, as traded), else the LEVEL close as-of: the cached split+dividend-
     adjusted close × the symbol's level multiplier (data.price_levels). A payer whose
     dividend basis is ungrounded gets no reconstructed cell at all; rows priced from the
-    cache are counted by level basis into `unit_report["price_level"]`.
+    cache are counted by level basis into `unit_report["price_level"]`. PE, PB and market
+    cap of a cache-priced row are formed on the statements' share basis
+    (data.statement_basis), counted into `unit_report["statement_basis"]`.
     Returns the post-fill pe_ratio coverage fraction.
 
     Unit contract (data.valuation_units): PE/PB are reconstructed only when the
@@ -929,15 +1052,20 @@ def add_valuation_ratios_asof(
         col: dict.fromkeys(UNIT_REASONS.values(), 0) for col in ("pe_ratio", "pb_ratio")
     }
     levels = dict.fromkeys(LEVEL_REASONS.values(), 0)
+    bases = dict.fromkeys(STATEMENT_BASIS_REASONS.values(), 0)
     for i in df.index:
         sym = df.at[i, "symbol"]
         sym = "" if pd.isna(sym) else str(sym)
         if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0:
             price = float(px_frame.at[i])
+            to_statement = 1.0
         else:
             price, level_basis = cache.level_close_asof(sym, iso)
             if np.isfinite(cache.close_asof(sym, iso)):
                 levels[LEVEL_REASONS[level_basis]] += 1
+            to_statement, why = cache.statement_basis_asof(sym, iso, level_basis)
+            if np.isfinite(price):
+                bases[STATEMENT_BASIS_REASONS[why]] += 1
         pe = pb = mcap = dy = np.nan
         if np.isfinite(price) and price > 0:
             row = _timeline_row_asof(cache.timeline(sym), a_ts)
@@ -950,9 +1078,9 @@ def add_valuation_ratios_asof(
                 if np.isfinite(ttm_eps) and ttm_eps > 0:
                     units["pe_ratio"][UNIT_REASONS[pe_unit]] += 1
                     if pe_unit == UNIT_OK:
-                        pe = price / ttm_eps
+                        pe = price * to_statement / ttm_eps
                 if np.isfinite(shares) and shares > 0:
-                    mcap = price * shares
+                    mcap = price * to_statement * shares
                     if np.isfinite(book) and book > 0:
                         units["pb_ratio"][UNIT_REASONS[pb_unit]] += 1
                         if pb_unit == UNIT_OK:
@@ -981,9 +1109,11 @@ def add_valuation_ratios_asof(
     if unit_report is not None:
         unit_report.update(units)
         unit_report["price_level"] = levels
+        unit_report["statement_basis"] = bases
     logger.info(
         "valuation_ratios: asof=%s pe coverage=%.1f%% (n=%d, fill_missing_only=%s) "
-        "reconstructable units pe=%s pb=%s cache-priced rows by level basis=%s",
+        "reconstructable units pe=%s pb=%s cache-priced rows by level basis=%s "
+        "by statement share basis=%s",
         iso,
         coverage * 100,
         len(df),
@@ -991,5 +1121,6 @@ def add_valuation_ratios_asof(
         units["pe_ratio"],
         units["pb_ratio"],
         levels,
+        bases,
     )
     return coverage

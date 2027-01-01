@@ -709,7 +709,7 @@ def cmd_interaction_screen(
 
     _progress.plan([("Load data", 120), ("Screen clusters", 3600)])
     print("Loading full-universe data …")
-    precomp = load_and_precompute(n_days, mode=mode)
+    precomp = load_and_precompute(n_days, mode=mode, require_vix=True)
 
     _progress.stage("Screen clusters", f"{len(DEFAULT_CLUSTERS)} clusters · solo + pairwise tunes")
     _tune_bar = _progress.open_track(None, "Tunes", "tunes")
@@ -957,7 +957,7 @@ def cmd_experiment(
     print("-" * 145)
 
     for n_days in window_days:
-        precomp = load_and_precompute(n_days=n_days, mode=mode)
+        precomp = load_and_precompute(n_days=n_days, mode=mode, require_vix=True)
         train_slice, _ = split_price_window(precomp.prices.shape[0], train_pct=0.70)
 
         # The canonical slicer — the hand-rolled field list that lived here left newer

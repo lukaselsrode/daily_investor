@@ -9,7 +9,9 @@ home (the `data/` layer owns FMP access).
 Price basis (data.price_levels): the `price` a local caller holds is the cached close,
 which is split-AND-dividend-adjusted. Ratios here are formed on the LEVEL close (split-
 adjusted, dividend-unadjusted) = cached close × the symbol's level multiplier as of
-`asof`. A payer whose dividend basis is ungrounded gets no PE/PB/market cap and a 0.0
+`asof`. PE, PB and market cap additionally put that close on the STATEMENTS' share basis
+(data.statement_basis): the vendor adjusts past prices for a spin-off but leaves the old
+share counts and EPS as filed. A payer whose dividend basis is ungrounded gets no PE/PB/market cap and a 0.0
 yield. Pass `price_basis=PRICE_AS_TRADED` only for a price that was quoted that day.
 
 Availability is the RESEARCH policy of data.filing_availability on every path in this
@@ -38,6 +40,7 @@ import pandas as pd
 
 from data import fmp_client as fmp
 from data.price_levels import LEVEL_REASONS, PRICE_CACHED_CLOSE, LevelSeries, check_price_basis
+from data.statement_basis import STATEMENT_BASIS_REASONS, BasisSeries
 
 
 def panel_cache_spawn_safe() -> bool:
@@ -53,11 +56,17 @@ def panel_cache_spawn_safe() -> bool:
 
 def panel_history(
     symbol: str,
-) -> tuple[dict[str, np.ndarray] | None, tuple[np.ndarray, np.ndarray] | None, LevelSeries]:
+) -> tuple[
+    dict[str, np.ndarray] | None,
+    tuple[np.ndarray, np.ndarray] | None,
+    LevelSeries,
+    BasisSeries,
+]:
     """One independent, cache-only PIT panel input, suitable for a spawned worker.
 
     The third element is the price-level step series (data.price_levels) that turns
-    the cached split+dividend-adjusted close into the level close for ratios.
+    the cached split+dividend-adjusted close into the level close for ratios. The fourth
+    (data.statement_basis) puts that level close on the statements' share basis.
 
     Keep the canonical timeline (including filer cadence and restatements). Pass
     arrays rather than pandas objects back to the caller and release the cache
@@ -72,15 +81,24 @@ def panel_history(
     if tl is not None and len(tl):
         columns = {col: tl[col].to_numpy() for col in tl.columns}
         columns["_fd"] = pd.to_datetime(tl["_fd"]).to_numpy()
-    return columns, cache.dividends(symbol), cache.level(symbol)
+    return columns, cache.dividends(symbol), cache.level(symbol), cache.statement_basis(symbol)
 
 
-def _level_price(cache, symbol: str, asof: str, price: float, price_basis: str) -> tuple[float, str]:
-    """(level price, basis name) for a caller-supplied price dated `asof`."""
+def _level_price(
+    cache, symbol: str, asof: str, price: float, price_basis: str
+) -> tuple[float, str, float, str]:
+    """(level price, its basis, multiplier to the statements' share basis, its reason)."""
     if check_price_basis(price_basis) != PRICE_CACHED_CLOSE:
-        return price, price_basis
-    multiplier, basis = cache.level_multiplier_asof(symbol, str(pd.Timestamp(asof).date()))
-    return price * multiplier, LEVEL_REASONS[basis]
+        return price, price_basis, 1.0, price_basis
+    day = str(pd.Timestamp(asof).date())
+    multiplier, basis = cache.level_multiplier_asof(symbol, day)
+    to_statement, reason = cache.statement_multiplier_asof(symbol, day, basis)
+    return (
+        price * multiplier,
+        LEVEL_REASONS[basis],
+        to_statement,
+        STATEMENT_BASIS_REASONS[reason],
+    )
 
 
 def fundamentals_asof(
@@ -96,7 +114,8 @@ def fundamentals_asof(
 
     `price` is the cached (split+dividend-adjusted) close unless `price_basis` says it
     was as traded; `pe`/`pb`/`market_cap` are formed on the level close and are NaN
-    when the level is ungrounded. `price_level_basis` names how it was obtained.
+    when the level is ungrounded. `price_level_basis` names how it was obtained, and
+    `statement_basis` how the price was put on the statements' share basis (spin-offs).
 
     TTM figures come from consecutive fiscal periods only. `ttm_window` is
     "consecutive", or the reason the newest income period could not close a trailing
@@ -110,7 +129,10 @@ def fundamentals_asof(
     row = _timeline_row_asof(cache.timeline(symbol), pd.Timestamp(asof))
     if row is None:
         return None
-    price, level_basis = _level_price(cache, symbol, asof, price, price_basis)
+    level, level_basis, to_statement, statement_basis = _level_price(
+        cache, symbol, asof, price, price_basis
+    )
+    price = level * to_statement
     basis = row.get("_income_basis")
     gap = row.get("_ttm_gap")
     ttm_eps = row["ttm_eps"]
@@ -124,6 +146,7 @@ def fundamentals_asof(
         "pb_unit": UNIT_REASONS[pb_unit],
         "availability_basis": BASIS_NAMES[int(basis) if pd.notna(basis) else BASIS_FILED],
         "price_level_basis": level_basis,
+        "statement_basis": statement_basis,
         "ttm_window": TTM_REASONS[int(gap) if pd.notna(gap) else 0],
         "market_cap": mcap,
         "roe": row["roe_ttm"],
@@ -150,7 +173,8 @@ def dividend_yield_asof(
         return 0.0
     from data.fundamental_features import FundamentalsCache
 
-    price, _ = _level_price(FundamentalsCache(), symbol, asof, price, price_basis)
+    # adjDividend and the price carry the same share factor: no statement basis here.
+    price = _level_price(FundamentalsCache(), symbol, asof, price, price_basis)[0]
     if not np.isfinite(price) or price <= 0:
         return 0.0
     dv = fmp.statement(symbol, "dividends", allow_fetch=False)

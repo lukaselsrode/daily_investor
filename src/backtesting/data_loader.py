@@ -169,6 +169,18 @@ def select_backtest_universe(
     return selected.reset_index(drop=True), bias
 
 
+# A VIX close stands in for at most this many later sessions without one (a holiday
+# mismatch or a late print). Live trusts its last complete label for a week, no longer.
+_VIX_MAX_FILL_SESSIONS = 5
+
+
+def _align_vix(closes: pd.Series, calendar: list[str]) -> np.ndarray:
+    """^VIX closes on the benchmark calendar; NaN once the last print is too old."""
+    closes = closes.astype(float)
+    closes.index = [str(d)[:10] for d in closes.index]
+    return closes.reindex(calendar).ffill(limit=_VIX_MAX_FILL_SESSIONS).to_numpy(dtype=np.float64)
+
+
 def _window_stat(reducer, values):
     # Sparse panels include days before listing and after delisting. Preserve
     # NaN for an empty column; don't hide unrelated numerical warnings.
@@ -193,6 +205,7 @@ def load_and_precompute(
     survivorship_free: bool | None = None,
     *,
     strict_tuning: bool = False,
+    require_vix: bool = False,
 ) -> PrecomputedData:
     """
     Load fundamentals and download price history.
@@ -202,6 +215,10 @@ def load_and_precompute(
     stability) honors config. max_symbols defaults to config `backtest.max_symbols`,
     which is 0 = FULL universe — the algo's edge is breadth of selection, so backtests
     must never silently run on a subset (see select_backtest_universe).
+
+    require_vix (implied by strict_tuning; every tuning and validation caller sets it)
+    raises when any session past the 200-day warm-up has no finite VIX. Other callers get
+    a counted warning and live's missing-VIX labels.
     """
     progress.stage("Load data", "Universe and price history")
     if strict_tuning:
@@ -401,7 +418,8 @@ def load_and_precompute(
 
     # ^VIX aligned to the benchmark calendar — lets the backtest use the SAME VIX-primary
     # regime classifier as live (strategy/regimes/classifier.py) instead of a SPY-only proxy.
-    # None → simulator falls back to the legacy SPY-vs-200DMA rule. Source matches the price path.
+    # None or NaN → live's missing-VIX rule (never defensive), counted by check_vix below.
+    # Source matches the price path.
     vix_prices = None
     try:
         _cal = [str(d)[:10] for d in closes.index]
@@ -410,9 +428,7 @@ def load_and_precompute(
 
             _vdf = _eod("^VIX", _cal[0], _cal[-1], allow_fetch=True, adjusted=False)
             if _vdf is not None and len(_vdf):
-                _vs = _vdf["close"].astype(float)
-                _vs.index = [str(d)[:10] for d in _vs.index]
-                vix_prices = _vs.reindex(_cal).ffill().to_numpy(dtype=np.float64)
+                vix_prices = _align_vix(_vdf["close"], _cal)
         else:
             _vraw = yf.download(
                 "^VIX", start=_cal[0], end=_cal[-1], progress=False, auto_adjust=False
@@ -421,10 +437,9 @@ def load_and_precompute(
                 _vc = _vraw["Close"]
                 if hasattr(_vc, "columns"):
                     _vc = _vc.iloc[:, 0]
-                _vc.index = [str(d)[:10] for d in _vc.index]
-                vix_prices = _vc.reindex(_cal).ffill().to_numpy(dtype=np.float64)
+                vix_prices = _align_vix(_vc, _cal)
     except Exception as _vexc:
-        logger.warning("VIX load failed (%s) — backtest falls back to SPY-only regime.", _vexc)
+        logger.warning("VIX load failed (%s)", _vexc)
         vix_prices = None
 
     agg_df = agg_df[agg_df["symbol"].isin(set(stock_cols))].copy()
@@ -747,8 +762,9 @@ def load_and_precompute(
     # context exists. Windows sliced at offset k >= 200 then carry correct labels instead
     # of resetting to the day<200 "bullish" fallback at their day 0 (regime_scope warns
     # once about the genuinely history-less first 200 days of the full load).
-    from .regime_scope import regime_labels
+    from .regime_scope import check_vix, regime_labels
 
+    check_vix(precomp, required=strict_tuning or require_vix)
     precomp = precomp._replace(regime_labels_daily=regime_labels(precomp))
 
     # Point-in-time fundamentals: replace the static current-snapshot value/quality/income

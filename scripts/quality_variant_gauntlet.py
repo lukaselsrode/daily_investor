@@ -78,7 +78,7 @@ def main() -> None:
         SCORING_PARAMS["quality_components"].update(comps)
 
         t_arm = time.time()
-        precomp = load_and_precompute(N_DAYS, mode=None)
+        precomp = load_and_precompute(N_DAYS, mode=None, require_vix=True)
         print(f"  precomputed in {time.time() - t_arm:.0f}s (PIT panels rebuilt for this arm)",
               flush=True)
 

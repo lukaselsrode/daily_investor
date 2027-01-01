@@ -71,7 +71,7 @@ class PrecomputedData(NamedTuple):
     regime_labels_daily: np.ndarray | None = None
     # (n_days,) ^VIX close aligned to the benchmark calendar. Lets the backtest use the
     # SAME VIX-primary regime classifier as live (strategy/regimes/classifier.py). None →
-    # the simulator falls back to the legacy SPY-vs-200DMA rule (byte-identical to pre-VIX).
+    # or NaN: live's missing-VIX rule (SPY vs its 200-day mean, never "defensive").
     vix_prices: np.ndarray | None = None
     # (n_days, n_stocks) bool — a NATIVE positive print, independent of liquidity.
     # Built by the survivorship-free loader: dead names' prices are forward-filled past their

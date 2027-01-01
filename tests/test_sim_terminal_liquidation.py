@@ -210,6 +210,24 @@ def test_a_gap_one_session_longer_than_the_grace_is_liquidated():
     assert sells[0].exit_type == "delisted_or_acquired"
 
 
+@pytest.mark.parametrize("scope", SCOPES)
+def test_a_forced_sale_starts_the_ordinary_rebuy_cooldown(monkeypatch, scope):
+    """DEAD prints again right after the sale. It can be bought back at the next
+    rebalance iff the AFTER-SELL cooldown (not the stop-out one) has run out by then."""
+    first = next(d for d in range(LIQ_DAY + 1, N_DAYS) if d % FREQ == 0)
+
+    def rebuy_day(after_sell):
+        monkeypatch.setattr(sim, "BACKTEST_PARAMS", {
+            **sim.BACKTEST_PARAMS, "cooldown_days_after_sell": after_sell,
+            "cooldown_days_after_stopout": N_DAYS})
+        result, _ = _run(_panel(halt=K + 1), scope)
+        assert [int(t.date) for t in _dead_trades(result, "sell")] == [LIQ_DAY]
+        return min(int(t.date) for t in _dead_trades(result, "buy") if int(t.date) > LIQ_DAY)
+
+    assert rebuy_day(first - LIQ_DAY) == first
+    assert rebuy_day(first - LIQ_DAY + 1) > first
+
+
 # ── 3. no lookahead ─────────────────────────────────────────────────────────────
 
 
@@ -396,6 +414,8 @@ def test_per_run_counters(scope):
         sum(r["stock_value"] for r in before_trace), abs=0.01)
     assert 0.0 < b["max_frozen_share_of_active_equity"] <= 1.0
     assert a["max_frozen_share_of_active_equity"] == 0.0
+    # Counts what the entry filter removes, so the before arm reports 0, not "none padded".
+    assert b["padded_row_universe_blocks"] == 0
     assert before_trace[LIQ_DAY]["frozen_value"] == pytest.approx(qty * 110.0, abs=CENT)
 
 

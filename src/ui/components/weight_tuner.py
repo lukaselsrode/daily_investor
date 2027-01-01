@@ -747,7 +747,7 @@ Config bounds from `tuning.parameter_bounds` are respected when enabled.
         try:
             from ui.services.backtest_service import load_precomp
 
-            precomp = load_precomp(int(n_days_load), mode=mode)
+            precomp = load_precomp(int(n_days_load), mode=mode, require_vix=True)
         except Exception as exc:
             bar.empty()
             st.error(f"Failed to load data: {exc}")
@@ -1164,7 +1164,7 @@ def _render_scipy_mode(
             try:
                 from ui.services.backtest_service import load_precomp
 
-                precomp = load_precomp(int(n_days_load), mode=mode)
+                precomp = load_precomp(int(n_days_load), mode=mode, require_vix=True)
             except Exception as exc:
                 bar.empty()
                 st.error(f"Failed to load data: {exc}")
@@ -1511,7 +1511,7 @@ def _render_auto_tune_all() -> None:
             try:
                 from ui.services.backtest_service import load_precomp
 
-                precomp = load_precomp(n_days, mode=BACKTEST_MODES[0])
+                precomp = load_precomp(n_days, mode=BACKTEST_MODES[0], require_vix=True)
             except Exception as exc:
                 bar.empty()
                 st.error(f"Failed to load data: {exc}")
@@ -1731,9 +1731,10 @@ def _render_advanced_tuning() -> None:
     _cache = st.session_state.get("_precomp_cache", {})
     if _cache:
         _keys = sorted(_cache.keys())
-        # Cache key is (n_days, mode, survivorship_free) — see backtest_service.load_precomp.
+        # Cache key is (n_days, mode, survivorship_free, require_vix) — see backtest_service.load_precomp.
         _desc = ", ".join(
-            f"{d}d/{m or 'default'}{'/surv-free' if sf else ''}" for d, m, sf in _keys
+            f"{d}d/{m or 'default'}{'/surv-free' if sf else ''}{'/VIX checked' if vix else ''}"
+            for d, m, sf, vix in _keys
         )
         _col1, _col2 = st.columns([4, 1])
         _col1.caption(f"💾 Full-universe data cached for: {_desc} — 2nd+ runs skip the download")

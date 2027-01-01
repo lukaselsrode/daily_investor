@@ -26,7 +26,8 @@ def cache(tmp_path, monkeypatch):
     )
     monkeypatch.setitem(data_loader.BACKTEST_PARAMS, "point_in_time_fundamentals", True)
     monkeypatch.setitem(data_loader.BACKTEST_PARAMS, "rebalance_frequency_days", 50)
-    monkeypatch.setattr(fmp_client, "eod_prices", lambda *a, **kw: None)  # no VIX fetch
+    vix = pd.DataFrame({"close": 15.0}, index=_DATES)  # strict loads refuse a missing VIX
+    monkeypatch.setattr(fmp_client, "eod_prices", lambda *a, **kw: vix)
     history = {"_fd": np.array(["2023-12-01"], dtype="datetime64[ns]")}
     monkeypatch.setattr(pit_fundamentals, "panel_history", lambda _: (history, None))
 

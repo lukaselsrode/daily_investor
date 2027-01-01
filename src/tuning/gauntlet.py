@@ -95,7 +95,7 @@ def stress_gauntlet(
 
     if precomp is None:
         try:
-            precomp = load_and_precompute(int(cfg.get("history_days", 5000)), mode=mode)
+            precomp = load_and_precompute(int(cfg.get("history_days", 5000)), mode=mode, require_vix=True)
         except Exception as exc:
             return False, [f"gauntlet: could not load deep history ({exc})"], []
     if precomp.dates is None:

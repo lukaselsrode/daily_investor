@@ -88,25 +88,49 @@ def _frozen_regime_labels(precomp: PrecomputedData) -> np.ndarray:
             if vix_arr is not None and d < len(vix_arr) and np.isfinite(vix_arr[d])
             else None
         )
-        if vix is not None:
-            labels[d] = classify_regime(float(bench[d]), ma200, vix, regime_config=frozen)
-        elif bench[d] < ma200 * 0.95:
-            labels[d] = "defensive"
-        elif bench[d] < ma200:
-            labels[d] = "neutral"
-        else:
-            labels[d] = "bullish"
+        # Without VIX this is live's missing-VIX label, as in the simulator (D14).
+        labels[d] = classify_regime(float(bench[d]), ma200, vix, regime_config=frozen)
     return labels
 
 
-def regime_labels(precomp: PrecomputedData) -> np.ndarray:
+def sessions_without_vix(precomp: PrecomputedData) -> int:
+    """Sessions past the 200-day warm-up whose regime label had no finite VIX to read."""
+    n = int(precomp.prices.shape[0])
+    vix = getattr(precomp, "vix_prices", None)
+    if vix is None:
+        return max(0, n - 200)
+    return max(0, n - 200) - int(np.isfinite(vix[200:n]).sum())
+
+
+def check_vix(precomp: PrecomputedData, *, required: bool) -> None:
+    """Raise (tuning, validation) or warn with a count when regime labels lack VIX."""
+    missing = sessions_without_vix(precomp)
+    if not missing:
+        return
+    scored = max(0, int(precomp.prices.shape[0]) - 200)
+    fact = f"{missing} of {scored} labelled sessions have no finite VIX"
+    if required:
+        raise RuntimeError(
+            f"{fact}: their regime label cannot show a volatility spike, so the defensive buy "
+            "gate, the stop tightening and the per-regime caps would not match live. "
+            "Repair ^VIX in the price cache; a tune or a validation is not run without it."
+        )
+    logger.warning(
+        "%s: labelled by live's missing-VIX rule (bullish or neutral, never defensive), so the "
+        "defensive buy gate is OFF on them. Do not use this run to tune or to confirm.",
+        fact,
+    )
+
+
+def regime_labels(precomp: PrecomputedData, *, legacy_missing_vix: bool = False) -> np.ndarray:
     """Return the simulator's point-in-time regime label for every day.
 
     Compute these on the FULL load (where 200-day MA context exists) and attach them
     via ``regime_labels_daily`` BEFORE slicing windows — a window sliced at offset k
     then carries correct labels instead of resetting the 200DMA warm-up at its day 0.
     Days < 200 of the full load have no 200DMA history and keep the bullish fallback
-    (warned once).
+    (warned once). legacy_missing_vix=True labels sessions without VIX by the pre-D14 rule
+    (the "before" arm); it does not change sessions with VIX or labels already attached.
     """
     stored = getattr(precomp, "regime_labels_daily", None)
     if stored is not None:
@@ -120,7 +144,10 @@ def regime_labels(precomp: PrecomputedData) -> np.ndarray:
             min(200, n_days),
         )
         _warned_warmup_bullish = True
-    return np.array([_detect_regime(precomp, d) for d in range(n_days)], dtype=object)
+    return np.array(
+        [_detect_regime(precomp, d, legacy_missing_vix=legacy_missing_vix) for d in range(n_days)],
+        dtype=object,
+    )
 
 
 def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:

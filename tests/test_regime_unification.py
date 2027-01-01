@@ -8,7 +8,8 @@ whether you tune/validate or deploy. Covers:
      — the single-source-of-truth guarantee (catches any future drift).
   2. The VIX-primary thresholds + the vix=None fallback.
   3. The backtest uses VIX when present (defensive ⇔ VIX≥30, even with SPY above 200DMA).
-  4. Behavior gate: with no VIX, _detect_regime is the legacy SPY-vs-200DMA rule (unchanged).
+  4. With no VIX, _detect_regime is live's missing-VIX rule (D14); the legacy rule is the
+     "before" arm only.
 """
 from __future__ import annotations
 
@@ -80,12 +81,13 @@ def test_backtest_uses_vix_when_present():
     assert _detect_regime(pc_calm, 259) == "bullish"
 
 
-def test_backtest_no_vix_is_legacy_spy_rule():
-    """Behavior gate: vix_prices=None → legacy SPY-vs-200DMA (incl. the 0.95 defensive band)."""
+def test_legacy_spy_rule_is_the_before_arm_only():
+    """legacy_missing_vix=True → SPY-vs-200DMA incl. the 0.95 "defensive" band live lacks."""
     # Sharp drop so the last day sits >5% below its trailing 200DMA.
     bench = np.concatenate([np.linspace(100, 150, 200), np.linspace(150, 95, 60)])
     pc = _bench_precomp(bench, None)
-    assert _detect_regime(pc, 259) == "defensive"         # SPY < 0.95×MA200, legacy rule
+    assert _detect_regime(pc, 259, legacy_missing_vix=True) == "defensive"
+    assert _detect_regime(pc, 259) == "neutral"           # live's rule without VIX
     # Steady uptrend with no VIX → bullish.
     pc_up = _bench_precomp(np.linspace(100, 200, 260), None)
     assert _detect_regime(pc_up, 259) == "bullish"

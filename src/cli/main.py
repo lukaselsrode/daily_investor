@@ -200,7 +200,7 @@ def _etf_sleeve_reports(n_days: int, mode: str | None, *param_sets):
     from backtesting.data_loader import load_and_precompute
     from backtesting.simulator import run_backtest_report, split_price_window
 
-    _pc = load_and_precompute(n_days, mode=mode)
+    _pc = load_and_precompute(n_days, mode=mode, require_vix=True)
     _tr, _vl = split_price_window(_pc.prices.shape[0], 0.70)
     return [run_backtest_report(_pc, p, _tr, _vl, scope="etf_allocation") for p in param_sets]
 

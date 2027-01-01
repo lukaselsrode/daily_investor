@@ -262,12 +262,15 @@ def test_etf_allocation_changes_only_etf_sleeve():
         pytest.skip(f"requires data/agg_data.csv (full-universe precomp): {exc}")
     base = _current_params().copy()
     base[_ETF_ENABLED_SLOT] = 0.0
-    r_eq = run_simulation(pc, base, scope="etf_allocation")  # enabled=0 → equal weight
+    # The live cash split reads the ETF sleeve's value (D12), so the default routing lets the
+    # weights move the stock budget. Hold it fixed to isolate the weighting itself.
+    fixed = {"scope": "etf_allocation", "carried_cash_routing": "hold_in_sleeve"}
+    r_eq = run_simulation(pc, base, **fixed)  # enabled=0 → equal weight
     cand = base.copy()
     cand[_ETF_ENABLED_SLOT] = 1.0
     for k in range(21):  # valid core-heavy: core 0.4, satellites 0.1
         cand[_ETF_WEIGHT_SLOT_OFFSET + k] = 0.4 if (k % 7 == 0) else 0.1
-    r_alt = run_simulation(pc, cand, scope="etf_allocation")
+    r_alt = run_simulation(pc, cand, **fixed)
     # Active sleeve (stock book) is driven by the frozen active-stock params → identical
     # trade count; only the ETF sleeve weighting differs.
     assert r_eq.trades_made == r_alt.trades_made

@@ -13,7 +13,7 @@ import logging
 import numpy as np
 
 from backtesting.data_loader import load_and_precompute
-from backtesting.simulator import run_backtest_report, run_simulation, split_price_window
+from backtesting.simulator import run_backtest_report, split_price_window
 from util import BACKTEST_PARAMS, STABILITY_PARAMS
 
 from . import telemetry
@@ -31,6 +31,8 @@ def run_stability_scan(
     mode: str | None = None,
     starting_capital: float = 10_000.0,
     output_dir: str | None = None,
+    *,
+    on_window_error: str = "raise",
 ) -> dict:
     """
     Run the optimizer across multiple time windows and objectives to assess
@@ -38,11 +40,20 @@ def run_stability_scan(
 
     DIAGNOSTIC ONLY — results are never applied to config.yaml.
 
+    A window that fails to load, to optimize or to report RAISES: a table built on the
+    windows that survived says nothing about the horizons that were asked for.
+    on_window_error="skip" is for exploration only. It counts the failures and, if there are
+    any, gives no stability table, no verdict and no report files.
+
     Returns a dict with:
-        window_results:  list of per-window result dicts
-        stability_df:    pd.DataFrame of per-parameter stability metrics
-        output_paths:    dict of file paths written to output_dir
+        window_results:     list of per-window result dicts
+        stability_df:       pd.DataFrame of per-parameter stability metrics
+        output_paths:       dict of file paths written to output_dir
+        requested_windows:  list of horizons asked for
+        failed_windows:     dict of horizon -> reason
     """
+    if on_window_error not in ("raise", "skip"):
+        raise ValueError(f"on_window_error must be 'raise' or 'skip', got {on_window_error!r}")
     try:
         from scipy.optimize import differential_evolution  # noqa: F401
     except ImportError as exc:
@@ -71,14 +82,24 @@ def run_stability_scan(
     )
 
     window_results: list[dict] = []
+    failed: dict[int, str] = {}
+
+    def _window_failed(n_days: int, step: str, exc: Exception) -> None:
+        if on_window_error == "raise":
+            raise RuntimeError(
+                f"stability scan: the {n_days}d window failed ({step}: {exc}). The scan gives no "
+                "result on a partial window set. Pass on_window_error='skip' only to explore."
+            ) from exc
+        failed[n_days] = f"{step}: {exc}"
+        print(f"  ⚠ {n_days}d window failed ({step}: {exc})")
 
     for w_idx, n_days in enumerate(windows):
         print(f"\n[{w_idx + 1}/{len(windows)}] Window: {n_days}d …")
 
         try:
-            precomp = load_and_precompute(n_days, mode=mode)
+            precomp = load_and_precompute(n_days, mode=mode, require_vix=True)
         except Exception as e:
-            print(f"  ⚠ Skipping {n_days}d — load failed: {e}")
+            _window_failed(n_days, "load", e)
             continue
 
         train_sl, val_sl = split_price_window(n_days, bp.get("train_pct", 0.70))
@@ -90,9 +111,9 @@ def run_stability_scan(
         tune_precomp = slice_precomp(precomp, train_sl)
 
         per_obj: dict = {}
-        for obj in objectives:
-            print(f"  Optimizing {obj} …", end=" ", flush=True)
-            try:
+        try:
+            for obj in objectives:
+                print(f"  Optimizing {obj} …", end=" ", flush=True)
                 params, result = _run_single(
                     tune_precomp,
                     obj,
@@ -106,16 +127,11 @@ def run_stability_scan(
                     f"{obj}={result.sharpe if obj == 'sharpe' else result.calmar:+.3f}  "
                     f"Opens {result.trades_made:,}"
                 )
-            except Exception as e:
-                print(f"FAILED: {e}")
-                per_obj[obj] = None
-
-        valid_params = [v["params"] for v in per_obj.values() if v is not None]
-        if not valid_params:
-            print(f"  ⚠ All objectives failed for {n_days}d — skipping")
+        except Exception as e:
+            _window_failed(n_days, f"optimize {obj}", e)
             continue
 
-        avg_params = np.mean(valid_params, axis=0)
+        avg_params = np.mean([v["params"] for v in per_obj.values()], axis=0)
 
         try:
             report = run_backtest_report(precomp, avg_params, train_sl, val_sl)
@@ -137,18 +153,8 @@ def run_stability_scan(
                         note="Absolute validation only. Each horizon fits a different vector.",
                     )
         except Exception as e:
-            print(f"  ⚠ Report failed for {n_days}d: {e}")
-            val_passed = False
-            val_excess = val_sharpe = val_drawdown = 0.0
-            avg_result = run_simulation(
-                tune_precomp,
-                avg_params,
-                starting_capital,
-                slippage_bps=bp["slippage_bps"],
-                commission_per_trade=bp["commission_per_trade"],
-                weekly_contribution=bp["weekly_contribution"],
-                rebalance_frequency_days=bp["rebalance_frequency_days"],
-            )
+            _window_failed(n_days, "report", e)
+            continue
 
         sharpe_p = per_obj.get("sharpe", {})
         calmar_p = per_obj.get("calmar", {})
@@ -187,11 +193,21 @@ def run_stability_scan(
             f"  Unstable settings: {unstable_count:,}"
         )
 
-    if not window_results:
+    counts = {"requested_windows": list(windows), "failed_windows": failed}
+    if failed or not window_results:
         import pandas as pd
 
-        print("\n⚠ No windows completed successfully — no reports generated.")
-        return {"window_results": [], "stability_df": pd.DataFrame(), "output_paths": {}}
+        print(
+            f"\n⚠ {len(failed)} of {len(windows)} requested windows failed: "
+            f"{', '.join(f'{d}d' for d in failed)}. Partial scan: no stability table, no verdict, "
+            "no report files. Not evidence."
+        )
+        return {
+            "window_results": window_results,
+            "stability_df": pd.DataFrame(),
+            "output_paths": {},
+            **counts,
+        }
 
     stability_df = compute_parameter_stability(
         window_results, PARAM_NAMES, cv_threshold=cv_thr, spread_threshold=spread_thr
@@ -203,7 +219,7 @@ def run_stability_scan(
     max_allow = sp["max_unstable_params"]
 
     print(f"\n{'=' * 64}")
-    print(f"Stability scan complete: {len(window_results)} windows")
+    print(f"Stability scan complete: {len(window_results)} of {len(windows)} requested windows")
     print(f"Unstable parameters: {n_unstable} (threshold: {max_allow})")
     if n_unstable > max_allow:
         print(f"⚠ {n_unstable} unstable params exceed max_unstable_params={max_allow}")
@@ -226,6 +242,7 @@ def run_stability_scan(
         "window_results": window_results,
         "stability_df": stability_df,
         "output_paths": output_paths,
+        **counts,
     }
 
 
@@ -246,14 +263,17 @@ class StabilityAnalyzer:
         windows: list[int] | None = None,
         mode: str | None = None,
         output_dir: str | None = None,
+        on_window_error: str = "raise",
     ) -> StabilityReport:
         raw = run_stability_scan(
             windows=windows,
             mode=mode,
             output_dir=output_dir,
+            on_window_error=on_window_error,
         )
         return StabilityReport(
             window_results=raw.get("window_results", []),
             stability_df=raw.get("stability_df"),
             output_paths=raw.get("output_paths", {}),
+            failed_windows=raw.get("failed_windows", {}),
         )

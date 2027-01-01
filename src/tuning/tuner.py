@@ -150,7 +150,7 @@ def paired_random_window_gate(
     min_win_rate = float(gw.get("min_win_rate", 0.5))
 
     if precomp is None:
-        precomp = load_and_precompute(history_days, mode=mode)
+        precomp = load_and_precompute(history_days, mode=mode, require_vix=True)
 
     common = dict(
         n_windows=n_windows,
@@ -253,7 +253,7 @@ def multi_horizon_confirm(
     turn_mult = float(backtest_cfg.get("max_turnover_multiple", 2.0))
 
     try:
-        full = load_and_precompute(max(windows), mode=mode)
+        full = load_and_precompute(max(windows), mode=mode, require_vix=True)
     except Exception as exc:
         return False, [f"multi-horizon confirm: could not load history ({exc})"], []
     n_full = full.prices.shape[0]
@@ -847,7 +847,7 @@ def _load_tune_precomp(n_days: int, mode: str | None, preset: str | None, regime
     except ImportError as exc:
         raise RuntimeError("scipy is required. Install: pip install scipy") from exc
 
-    precomp = load_and_precompute(n_days, mode=mode)
+    precomp = load_and_precompute(n_days, mode=mode, require_vix=True)
     if regime_scope != "all":
         from backtesting.regime_scope import apply_regime_scope
 

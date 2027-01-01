@@ -1,10 +1,10 @@
 """
 backtesting/cash_routing.py — how the simulator routes cash between the ETF core and
-the stock sleeve at a rebalance (ticket D02).
+the stock sleeve at a rebalance (tickets D02 and D12).
 
 Two policies:
 
-``live_resplit`` (default for ``overall_strategy``)
+``live_resplit`` (default for ``overall_strategy`` and ``etf_allocation``)
     Mirrors the live run (``portfolio/manager.py``): cash carried in from earlier runs
     is NOT tagged as sleeve cash. At the next run it is split together with the new
     contribution by the deficit-aware rule of ``_compute_contribution_split``; only cash
@@ -12,18 +12,22 @@ Two policies:
     budget; and after the stock buys an end-of-run sweep fills the ETF shortfall against
     ``index_pct`` of portfolio value (``_compute_etf_sweep_amount``).
 
-``hold_in_sleeve`` (the only policy of ``active_sleeve_compounding`` and
-    ``etf_allocation``; selectable for ``overall_strategy`` as the pre-D02 "before" arm)
+``hold_in_sleeve`` (the only policy of ``active_sleeve_compounding``; selectable for the
+    other two scopes as the "before" arm: pre-D02 ``overall_strategy``, pre-D12
+    ``etf_allocation``)
     ETFs receive ``index_pct`` of each contribution and nothing else; unspent cash stays
     in the sleeve and all of it is the stock budget of every later rebalance.
-    For ``etf_allocation`` this is NOT a design choice: that scope has the D02 defect and
-    is NOT REPAIRED (its ETF leg never sees carried cash). Read no ETF-allocation tune
-    until its own ticket is done.
+
+``etf_allocation`` is the same whole portfolio as ``overall_strategy``, scored for its ETF
+leg (ETF weights from the vector's slots), so it follows the same rule. Consequence: the
+split reads the ETF sleeve's value, so two ETF candidates no longer hold identical stock
+books; the stock PARAMETERS are still frozen and identical.
 
 ``active_sleeve_compounding`` keeps its own cash ON PURPOSE: it measures the stock
 picker as an isolated compounding book, so cash it could not deploy must stay inside it
-and drag on it. That reason holds for this scope only. A cash balance, cash drag or idle-cash figure is therefore NOT
-comparable across scopes, and the re-split is refused there rather than silently mixed.
+and drag on it. A cash balance, cash drag or idle-cash figure is therefore NOT comparable
+between that scope and the other two, and the re-split is refused there rather than
+silently mixed.
 
 The arithmetic below is a re-statement of the live rule on plain numbers. Parity with
 the live methods is pinned by ``tests/test_sim_cash_routing.py``; live code is not
@@ -35,7 +39,7 @@ from __future__ import annotations
 ROUTING_RESPLIT = "live_resplit"
 ROUTING_SLEEVE = "hold_in_sleeve"
 CASH_ROUTING_POLICIES = (ROUTING_RESPLIT, ROUTING_SLEEVE)
-_RESPLIT_SCOPES = ("overall_strategy",)
+_RESPLIT_SCOPES = ("overall_strategy", "etf_allocation")
 
 
 def resolve_cash_routing(scope: str, requested: str | None = None) -> str:
@@ -49,13 +53,8 @@ def resolve_cash_routing(scope: str, requested: str | None = None) -> str:
     if requested == ROUTING_RESPLIT and scope not in _RESPLIT_SCOPES:
         raise ValueError(
             f"carried_cash_routing={ROUTING_RESPLIT!r} is defined for {_RESPLIT_SCOPES} only: "
-            f"scope {scope!r} "
-            + (
-                "keeps unspent cash in its own book by design"
-                if scope == "active_sleeve_compounding"
-                else "still holds carried cash in the sleeve (not repaired)"
-            )
-            + ", so its cash figures are not comparable with overall_strategy"
+            f"scope {scope!r} keeps unspent cash in its own book by design, so its cash "
+            "figures are not comparable with the whole-portfolio scopes"
         )
     return requested
 

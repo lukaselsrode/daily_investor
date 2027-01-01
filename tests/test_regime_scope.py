@@ -7,6 +7,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from tests.regime_fixtures import vix_for_falling_spy
+
 
 def _precomp_with_benchmark(bench: np.ndarray, n_stocks: int = 3):
     from backtesting.types import PrecomputedData
@@ -41,6 +43,7 @@ def _precomp_with_benchmark(bench: np.ndarray, n_stocks: int = 3):
         return_1m_daily=np.zeros((n_days, n_stocks)),
         bin_indices_daily=np.zeros((n_days, n_stocks), np.int32),
         has_position_52w_daily=np.ones((n_days, n_stocks), bool),
+        vix_prices=vix_for_falling_spy(bench),
     )
 
 

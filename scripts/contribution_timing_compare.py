@@ -349,7 +349,7 @@ def main() -> None:
     args = ap.parse_args()
 
     print(f"Loading {args.days}d precomp …", flush=True)
-    full = load_and_precompute(args.days)
+    full = load_and_precompute(args.days, require_vix=True)
     n_full = full.prices.shape[0]
     # Attach PIT regime labels once so every slice keeps real labels (defensive cap live).
     if full.regime_labels_daily is None:

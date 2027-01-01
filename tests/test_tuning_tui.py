@@ -140,7 +140,7 @@ def test_stability_scan_reports_both_horizons(monkeypatch, tmp_path):
     from tests.test_backtest_fixes import _make_precomp
     from tuning import stability
 
-    monkeypatch.setattr(stability, "load_and_precompute", lambda days, mode: _make_precomp(days, 4))
+    monkeypatch.setattr(stability, "load_and_precompute", lambda days, mode, **kw: _make_precomp(days, 4))
     monkeypatch.setattr(
         stability,
         "_run_single",

@@ -4,7 +4,7 @@ tuning/results.py — Typed result containers for ParameterTuner and StabilityAn
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -83,6 +83,7 @@ class StabilityReport:
     window_results: list[dict]
     output_paths: dict[str, str]
     stability_df: object = None  # pd.DataFrame when available
+    failed_windows: dict[int, str] = field(default_factory=dict)  # horizon -> reason
 
     @property
     def n_windows(self) -> int:
@@ -98,6 +99,12 @@ class StabilityReport:
         return df.loc[df["stability"] == "UNSTABLE", "param"].tolist()
 
     def summary(self) -> str:
+        if self.failed_windows:
+            requested = self.n_windows + len(self.failed_windows)
+            return (
+                f"StabilityReport: {len(self.failed_windows)} of {requested} windows failed: "
+                "no verdict, not evidence"
+            )
         unstable = self.unstable_params
         return f"StabilityReport: {self.n_windows} windows, {len(unstable)} unstable params" + (
             f": {unstable}" if unstable else ""

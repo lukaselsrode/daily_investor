@@ -272,6 +272,23 @@ def test_share_adv_drop_blocks_adds_not_held_scores_or_exits(local_history, monk
     assert trades[-1].exit_type == "quality_floor"
 
 
+def test_share_floor_admits_a_name_exactly_on_the_floor(local_history):
+    """The floor is inclusive. Volume is constant and the close alternates, so no row is an
+    exact (close, volume) repeat (vendor padding, D11) and the trailing mean is exact."""
+    _, series, frame = local_history
+    floor = 500_000
+    series["B"]["close"] = np.where(np.arange(len(frame)) % 2, 40.5, 40.0)
+
+    def eligible(volume):
+        series["B"]["volume"] = float(volume)
+        pc = data_loader.load_and_precompute(len(frame), survivorship_free=True, min_volume=floor)
+        assert pc.real_print_mask_daily[:, 1].all()
+        return pc.share_adv_mask_daily[simulator._DV21_MIN_ROWS:, 1]
+
+    assert eligible(floor).all()
+    assert not eligible(floor - 1).any()
+
+
 def test_pit_consumers_ignore_poisoned_static_inputs(monkeypatch):
     from portfolio import position_archetypes as archetypes
 

@@ -35,7 +35,7 @@ def main() -> None:
     print(f"Gauntlet peer-3 A/B — engine={SCORING_MODEL_VERSION} label={LABEL} "
           f"profile={PROFILE} horizon={_HORIZON} n_days={N_DAYS}")
     print("Loading full-universe data …", flush=True)
-    precomp = load_and_precompute(N_DAYS, mode=None)
+    precomp = load_and_precompute(N_DAYS, mode=None, require_vix=True)
     run_matrix = expand_run_matrix(PROFILE, _HORIZON)
 
     incumbent = _current_params().astype(float)

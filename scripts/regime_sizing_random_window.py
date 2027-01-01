@@ -62,7 +62,7 @@ def main() -> None:
     from util import REGIME_PARAMS, RISK_LIMITS
 
     print("Loading historical prices and portfolio inputs...", flush=True)
-    precomp = load_and_precompute(args.n_days, mode=args.mode)
+    precomp = load_and_precompute(args.n_days, mode=args.mode, require_vix=True)
     print(f"Loaded {precomp.prices.shape[0]:,} days for {precomp.prices.shape[1]:,} stocks.", flush=True)
 
     for wd in sorted({30, 45, 60, int(args.window_days)}):

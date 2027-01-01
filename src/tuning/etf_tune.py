@@ -241,7 +241,7 @@ def run_etf_allocation_tune(
     from backtesting.data_loader import load_and_precompute
 
     bcfg = BACKTEST_PARAMS
-    precomp = load_and_precompute(n_days, mode=mode)
+    precomp = load_and_precompute(n_days, mode=mode, require_vix=True)
     train_sl, val_sl = split_price_window(precomp.prices.shape[0], bcfg.get("train_pct", 0.70))
 
     incumbent = _current_params()  # enabled=0 → equal-weight (current behavior)

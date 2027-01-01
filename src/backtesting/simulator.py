@@ -885,7 +885,15 @@ def _momentum_score_at_day(precomp: PrecomputedData, params: np.ndarray, day: in
     return pool.score((*args, settings), _momentum_score_warmup_vec, *args)
 
 
-def _detect_regime(precomp: PrecomputedData, day: int) -> str:
+def _detect_regime(
+    precomp: PrecomputedData, day: int, *, legacy_missing_vix: bool = False
+) -> str:
+    """Market regime of one session, by the rule the live run uses (D14).
+
+    A session without a finite VIX gets live's missing-VIX label: bullish or neutral from
+    SPY against its 200-day mean, never "defensive". legacy_missing_vix=True is the "before"
+    arm: SPY 5% under its 200-day mean was called defensive, a state live does not know.
+    """
     labels = getattr(precomp, "regime_labels_daily", None)
     if labels is not None and day < len(labels):
         label = str(labels[day])
@@ -895,18 +903,18 @@ def _detect_regime(precomp: PrecomputedData, day: int) -> str:
     if day < 200 or not (np.isfinite(bench[day]) and bench[day] > 0):
         return "bullish"
     ma200 = float(np.nanmean(bench[max(0, day - 199) : day + 1]))
-    # VIX present → the SHARED VIX-primary classifier, so backtest regime == live regime.
     vix_arr = getattr(precomp, "vix_prices", None)
+    vix = None
     if vix_arr is not None and day < len(vix_arr) and np.isfinite(vix_arr[day]):
-        from strategy.regimes.classifier import classify_regime
+        vix = float(vix_arr[day])
+    if vix is None and legacy_missing_vix:
+        if bench[day] < ma200 * 0.95:
+            return "defensive"
+        return "neutral" if bench[day] < ma200 else "bullish"
+    # The SHARED classifier with or without VIX, so backtest regime == live regime.
+    from strategy.regimes.classifier import classify_regime
 
-        return classify_regime(float(bench[day]), ma200, float(vix_arr[day]))
-    # No VIX → legacy SPY-vs-200DMA rule (byte-identical to pre-VIX backtests).
-    if bench[day] < ma200 * 0.95:
-        return "defensive"
-    if bench[day] < ma200:
-        return "neutral"
-    return "bullish"
+    return classify_regime(float(bench[day]), ma200, vix)
 
 
 # ---------------------------------------------------------------------------
@@ -1410,7 +1418,9 @@ def run_simulation(
     broker's payout is simply in the next run's pool). NOT MODELLED: deal consideration,
     acquirer shares, bankruptcy recovery and payout delay. False reproduces the pre-D11
     simulator, which carried such a holding at its last cached close to the end of the run.
-    `SimResult.terminal_liquidation` counts both sides in either arm.
+    `SimResult.terminal_liquidation` counts no-print and frozen holdings and padded-row
+    buys in either arm. `forced_liquidations` and `padded_row_universe_blocks` count what the
+    rule itself does, so both are 0 by construction when it is off.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -1424,11 +1434,11 @@ def run_simulation(
     Pass False to reproduce the pre-D08 simulator as a "before" arm.
 
     carried_cash_routing=None (default) takes the scope's policy from
-    backtesting.cash_routing: `overall_strategy` re-splits carried cash like the live
-    run ("live_resplit"); `active_sleeve_compounding` and `etf_allocation` keep unspent
-    cash in the sleeve ("hold_in_sleeve"). Pass "hold_in_sleeve" with `overall_strategy`
-    to reproduce the pre-D02 accounting as a "before" arm. Asking an isolated-book scope
-    for the re-split raises: cash figures are not comparable across scopes.
+    backtesting.cash_routing: `overall_strategy` and `etf_allocation` re-split carried cash
+    like the live run ("live_resplit"); `active_sleeve_compounding` keeps unspent cash in
+    the sleeve ("hold_in_sleeve"). Pass "hold_in_sleeve" with either of the first two to
+    reproduce the old accounting (pre-D02 / pre-D12) as a "before" arm. Asking the
+    isolated-book scope for the re-split raises: its cash figures are not comparable.
 
     archetype_aware=None (default) follows the live config
     (archetype_management.enabled) so every caller — robust scan, tuner objective,
@@ -1595,11 +1605,11 @@ def run_simulation(
     if scope == "active_sleeve_compounding":
         _trim_to_etfs_pct = 0.0
         _harvest_to_etfs_pct = 0.0
-    # ── Carried-cash routing (D02) ────────────────────────────────────────────
-    # overall_strategy: cash left unspent by a rebalance is new money at the next one
+    # ── Carried-cash routing (D02, D12) ────────────────────────────────────────────
+    # overall_strategy, etf_allocation: cash left unspent by a rebalance is new money at the next one
     # (deficit-aware ETF/stock split), same-run exit proceeds are recycled whole into
     # the stock budget, and an end-of-run sweep fills the ETF shortfall — the live
-    # run's rules (portfolio/manager.py). The isolated-book scopes keep their cash.
+    # run's rules (portfolio/manager.py). The isolated stock book keeps its cash.
     from .cash_routing import ROUTING_RESPLIT, resolve_cash_routing, split_new_cash, sweep_amount
 
     _cash_routing = resolve_cash_routing(scope, carried_cash_routing)
@@ -3179,7 +3189,7 @@ def run_simulation(
 
             if defensive_buy_gate and _detect_regime(precomp, d) == "defensive":
                 # No stock buys in a defensive regime. The budget is not spent: in
-                # overall_strategy the sweep below fills the ETF shortfall and the rest
+                # whole-portfolio scopes the sweep below fills the ETF shortfall and the rest
                 # is re-split next rebalance; an isolated-book scope keeps it as cash.
                 _gated_today = True
             elif cash >= min_order:

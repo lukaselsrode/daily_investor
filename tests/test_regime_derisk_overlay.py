@@ -25,6 +25,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import numpy as np
 import pytest
 
+from tests.regime_fixtures import vix_for_falling_spy
+
 try:
     import backtesting.simulator as _sim
     from backtesting.simulator import run_simulation
@@ -57,6 +59,7 @@ _OPEN_CS = {
 def _bench_path_with_crash(n_days: int) -> np.ndarray:
     """Benchmark that rises steadily then crashes >5% below its 200DMA.
 
+    The VIX fixture spikes with the crash (live needs a VIX spike to be defensive).
     First 220 days climb 300 -> ~360 (so the 200DMA sits well below spot), then a
     sharp ~20% crash that pushes spot more than 5% under the trailing 200DMA →
     _detect_regime returns 'defensive'. Tail recovers above the MA so the overlay
@@ -110,6 +113,7 @@ def _make_precomp(n_days: int, bench_prices: np.ndarray) -> PrecomputedData:
         above_50dma_daily=None,
         above_200dma_daily=None,
         spy_prices=None,
+        vix_prices=vix_for_falling_spy(bench_prices),
     )
 
 

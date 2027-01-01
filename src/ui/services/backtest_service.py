@@ -8,7 +8,7 @@ consistent and makes it easy to add caching or logging in one place.
 Caching
 -------
 load_precomp() caches the last PrecomputedData in st.session_state keyed by
-(n_days, mode).  Downloading 308 tickers from yfinance takes ~35 s; this avoids
+(n_days, mode, survivorship_free, require_vix).  Downloading 308 tickers from yfinance takes ~35 s; this avoids
 re-downloading on every button click within the same Streamlit session as long as
 the parameters haven't changed.  The cache is intentionally per-session (not
 cross-session) because the underlying data files change daily.
@@ -17,7 +17,7 @@ cross-session) because the underlying data files change daily.
 from __future__ import annotations
 
 
-def load_precomp(n_days: int, mode: str | None = None):
+def load_precomp(n_days: int, mode: str | None = None, *, require_vix: bool = False):
     """Load (or return cached) PrecomputedData for the given parameters.
 
     Caches in st.session_state under key '_precomp_cache' so that subsequent
@@ -26,26 +26,29 @@ def load_precomp(n_days: int, mode: str | None = None):
     (~2700+ symbols, max_symbols=0) so the first load is multi-minute, not seconds —
     the cache makes repeat runs instant. Call this instead of load_and_precompute()
     directly from UI code.
+
+    require_vix: every page that tunes sets it. The load then raises when regime labels
+    lack VIX, and a panel cached by a plain backtest is never handed to a tune.
     """
+    from backtesting.data_loader import load_and_precompute
+    from util import BACKTEST_PARAMS
+
     try:
         import streamlit as st
 
-        from util import BACKTEST_PARAMS
-
         cache = st.session_state.setdefault("_precomp_cache", {})
-        # Include the survivorship-free flag in the cache key so the UI toggle actually takes effect —
-        # otherwise flipping it would return the stale precomp loaded under the previous setting.
-        key = (n_days, mode, bool(BACKTEST_PARAMS.get("survivorship_free", False)))
-        if key not in cache:
-            from backtesting.data_loader import load_and_precompute
-
-            cache[key] = load_and_precompute(n_days, mode=mode)
-        return cache[key]
     except Exception:
-        # Outside Streamlit context (tests, CLI): fall through to direct load.
-        from backtesting.data_loader import load_and_precompute
-
-        return load_and_precompute(n_days, mode=mode)
+        # Outside Streamlit context (tests, CLI): no session to cache in.
+        cache = {}
+    # Include the survivorship-free flag in the cache key so the UI toggle actually takes effect —
+    # otherwise flipping it would return the stale precomp loaded under the previous setting.
+    base = (n_days, mode, bool(BACKTEST_PARAMS.get("survivorship_free", False)))
+    key = (*base, require_vix)
+    if key not in cache and (*base, True) in cache:
+        key = (*base, True)  # a panel that passed the check also serves a plain backtest
+    if key not in cache:
+        cache[key] = load_and_precompute(n_days, mode=mode, require_vix=require_vix)
+    return cache[key]
 
 
 def run_single_backtest(

@@ -72,7 +72,7 @@ def main() -> None:
     print(f"Three-way weight comparison — engine={SCORING_MODEL_VERSION}, {N_DAYS}d, "
           f"confirm matrix={len(confirm_matrix)} cells, scope=active_sleeve_compounding")
     print("Loading full-universe data …", flush=True)
-    precomp = load_and_precompute(N_DAYS, mode=None)
+    precomp = load_and_precompute(N_DAYS, mode=None, require_vix=True)
     print(f"  loaded in {time.time() - t0:.0f}s\n", flush=True)
 
     base = _current_params().astype(float)
