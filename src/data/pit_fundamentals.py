@@ -56,6 +56,7 @@ def panel_cache_spawn_safe() -> bool:
 
 def panel_history(
     symbol: str,
+    never_adjusted: bool = True,
 ) -> tuple[
     dict[str, np.ndarray] | None,
     tuple[np.ndarray, np.ndarray] | None,
@@ -68,7 +69,8 @@ def panel_history(
     The third element is the price-level step series (data.price_levels) that turns
     the cached split+dividend-adjusted close into the level close for ratios. The fourth
     (data.statement_basis) puts that level close on the statements' share basis. The fifth
-    is the factor per dividend record onto the price's split basis (data.split_basis).
+    is the factor per dividend record onto the price's split basis (data.split_basis);
+    never_adjusted=False is its "before" arm of D21.
 
     Keep the canonical timeline (including filer cadence and restatements). Pass
     arrays rather than pandas objects back to the caller and release the cache
@@ -88,7 +90,7 @@ def panel_history(
         cache.dividends(symbol),
         cache.level(symbol),
         cache.statement_basis(symbol),
-        cache.dividend_correction(symbol),
+        cache.dividend_correction(symbol, never_adjusted),
     )
 
 

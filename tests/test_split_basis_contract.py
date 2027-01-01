@@ -15,6 +15,7 @@ import pytest
 from backtesting import pit_precompute as pit
 from data.fundamental_features import FundamentalsCache, add_valuation_ratios_asof
 from data.pit_fundamentals import dividend_yield_asof, fundamentals_asof
+from data.split_basis import never_split, recorded_splits
 from tests import test_price_level_contract as levels
 from tests.test_price_level_contract import (
     ASOF,
@@ -327,6 +328,171 @@ def test_a_yearly_payer_with_half_year_cash_keeps_its_yield(vendor, frames, spli
     vendor.panels(["YEARLY"])
     assert FundamentalsCache("research").dividend_correction("YEARLY") is None
     assert np.isfinite(_ratios(frames, "YEARLY")[2]).all()
+
+
+# ── dividend rows older than a split and its exact inverse (D21) ────────────────────────
+
+MISSED = pd.Timestamp("2024-08-01")
+
+
+def _never_adjusted(vendor, symbol, k, *, as_filed=None, adjusted=1.0):
+    """A split of k after SPLIT. Rows before MISSED are served as paid (F = 1), the later ones
+    adjusted (F = k): on record, the split is undone and made again. No cash dividends on file."""
+    _company(vendor, symbol, k=k, as_filed=as_filed)
+    _edit(vendor, symbol, "cash-flow-statement", lambda r, end: r.update(commonDividendsPaid=None))
+
+    def row(r, ex):
+        if ex < MISSED:
+            r["dividend"] = r["adjDividend"] = adjusted * r["dividend"]
+
+    _edit(vendor, symbol, "dividends", row)
+
+
+def _yield(vendor, frames, symbol, **arms):
+    frames.clear()
+    pit.build_pit_factor_panels([symbol], WINDOW, vendor.prices([symbol], WINDOW), ["S"], ["I"],
+                                None, None, 5, levels.SCORING_PARAMS, **arms)
+    return _ratios(frames, symbol)[2]
+
+
+@pytest.mark.parametrize("k, as_filed", [(3.0, 3.0), (10.0, None)], ids=["statements", "amounts"])
+def test_dividends_older_than_a_split_and_its_inverse_give_no_yield(vendor, frames, k, as_filed):
+    """Confirmed by a statement repair of that ratio, or, for a large one, by the amounts."""
+    _never_adjusted(vendor, "OLDDIV", k, as_filed=as_filed)
+    assert np.isnan(_yield(vendor, frames, "OLDDIV")).all()
+    assert np.isfinite(_ratios(frames, "OLDDIV")[0]).all()  # only the yield is withheld
+    assert dividend_yield_asof("OLDDIV", ASOF, float(vendor.close["OLDDIV"][ASOF])) == 0.0
+    df = pd.DataFrame({"symbol": ["OLDDIV"]})
+    add_valuation_ratios_asof(df, ASOF, FundamentalsCache("research"))
+    assert np.isnan(df.loc[0, "dividend_yield"])
+    fix = FundamentalsCache("research").dividend_correction("OLDDIV")
+    np.testing.assert_array_equal(np.isnan(fix), EX_DATES < MISSED)
+    assert FundamentalsCache().dividend_correction("OLDDIV") is None  # live never corrects
+
+
+def test_the_before_arm_serves_the_old_dividends(vendor, frames):
+    _never_adjusted(vendor, "OLDDIV", 10.0)
+    assert np.isfinite(_yield(vendor, frames, "OLDDIV", never_adjusted_dividends=False)).all()
+
+
+def test_a_small_split_that_nothing_confirms_is_left(vendor, frames):
+    """A dividend can halve by itself: below 4:1 the amounts alone prove nothing."""
+    _never_adjusted(vendor, "SMALL", 3.0)
+    assert np.isfinite(_yield(vendor, frames, "SMALL")).all()
+
+
+def test_a_true_split_and_its_later_inverse_are_left(vendor, frames):
+    """1:10 and later 10:1, every row adjusted: the amounts run through without a gap."""
+    _never_adjusted(vendor, "TRUE", 10.0, adjusted=0.1)
+    assert np.isfinite(_yield(vendor, frames, "TRUE")).all()
+    assert FundamentalsCache("research").dividend_correction("TRUE") is None
+
+
+def test_two_ordinary_splits_in_a_row_are_left(vendor):
+    """2:1 and then 3:1: the oldest rows carry both, unlike the rows after the second."""
+    _company(vendor, "CHAIN", k=3.0, as_filed=3.0)
+    _old_split(vendor, "CHAIN", 2.0, pd.Timestamp("2022-01-31"))
+    assert FundamentalsCache("research").dividend_correction("CHAIN") is None
+
+
+def test_still_older_rows_that_carry_the_split_are_kept(vendor):
+    _never_adjusted(vendor, "PARTLY", 10.0)
+    adjusted = pd.Timestamp("2022-01-31")
+
+    def row(r, ex):
+        if ex < adjusted:
+            r["adjDividend"] = r["dividend"] / 10.0
+
+    _edit(vendor, "PARTLY", "dividends", row)
+    fix = FundamentalsCache("research").dividend_correction("PARTLY")
+    np.testing.assert_array_equal(np.isnan(fix), (EX_DATES >= adjusted) & (EX_DATES < MISSED))
+
+
+def test_amounts_that_come_back_after_the_split_are_left(vendor):
+    """Rows before and after agree and only those between differ: they are the odd ones."""
+    _never_adjusted(vendor, "MIDDLE", 10.0)
+
+    def row(r, ex):
+        if ex >= SPLIT:
+            r["dividend"] = r["adjDividend"] = 10.0
+
+    _edit(vendor, "MIDDLE", "dividends", row)
+    assert FundamentalsCache("research").dividend_correction("MIDDLE") is None
+
+
+def test_a_statement_repair_of_another_split_confirms_nothing(vendor):
+    """One odd row in 2020 looks like a 3:1 and its inverse; the repaired 3:1 came in 2025."""
+    _company(vendor, "ODD", k=3.0, as_filed=3.0)
+
+    def row(r, ex):
+        if ex == pd.Timestamp("2020-05-15"):
+            r["dividend"] *= 3.0
+
+    _edit(vendor, "ODD", "dividends", row)
+    assert FundamentalsCache("research").dividend_correction("ODD") is None
+
+
+def test_older_rows_that_carry_the_split_survive_a_real_cut(vendor, frames):
+    """A later 1:10 is in every row but one, and the dividend is cut to a tenth just there.
+    The odd row lacks the split; the older ones carry it and keep their yield."""
+    _company(vendor, "CUT", k=0.1)
+    _edit(vendor, "CUT", "cash-flow-statement", lambda r, end: r.update(commonDividendsPaid=None))
+
+    def row(r, ex):
+        if ex >= MISSED:
+            r["dividend"], r["adjDividend"] = 0.1 * r["dividend"], 0.1 * r["adjDividend"]
+        if ex == EX_DATES[EX_DATES >= MISSED][0]:
+            r["dividend"] = r["adjDividend"]
+
+    _edit(vendor, "CUT", "dividends", row)
+    assert FundamentalsCache("research").dividend_correction("CUT") is None
+    assert np.isfinite(_yield(vendor, frames, "CUT")).all()
+
+
+def _stretches(before, between, after, *, split=10.0, carried=1.0, repaired=None):
+    """never_split on bare rows: amounts before, between and after; F = carried, split, 1."""
+    factor = np.array([carried] * len(before) + [split] * len(between) + [1.0] * len(after))
+    ex = np.datetime64("2015-01-01") + np.timedelta64(90, "D") * np.arange(len(factor))
+    amount = np.array([*before, *between, *after])
+    return never_split(factor, amount, recorded_splits(ex, factor), ex, repaired or {})
+
+
+@pytest.mark.parametrize("split, withheld", [(3.0, False), (4.0, True)])
+def test_amounts_confirm_from_four_to_one(split, withheld):
+    assert bool(_stretches([split] * 4, [1.0] * 4, [1.0] * 4, split=split)) is withheld
+
+
+@pytest.mark.parametrize("share, withheld", [(0.4, False), (0.6, True)])
+def test_the_gap_must_exceed_half_the_split(share, withheld):
+    assert bool(_stretches([10.0**share] * 4, [1.0] * 4, [1.0] * 4)) is withheld
+
+
+@pytest.mark.parametrize("share, withheld", [(0.4, True), (0.6, False)])
+def test_the_amounts_may_come_back_by_less_than_half(share, withheld):
+    assert bool(_stretches([10.0] * 4, [1.0] * 4, [10.0**share] * 4)) is withheld
+
+
+def test_only_the_nearest_rows_are_compared():
+    """A higher dividend years before or after is not a gap at the split."""
+    assert not _stretches([10.0] * 12 + [1.0] * 4, [1.0] * 4, [1.0] * 4)
+    assert _stretches([10.0] * 4, [1.0] * 4, [1.0] * 4 + [10.0] * 12)
+
+
+@pytest.mark.filterwarnings("error")  # the median of no rows would be a NaN, not an answer
+def test_amounts_need_a_row_after_the_split():
+    assert not _stretches([10.0] * 4, [1.0] * 4, [])
+
+
+def test_rows_on_another_factor_than_the_rows_after_are_left():
+    """F = 2, 10, 1: not a split and its inverse, so the older rows are on a third basis."""
+    assert not _stretches([10.0] * 4, [1.0] * 4, [1.0] * 4, carried=2.0)
+
+
+@pytest.mark.parametrize("ratio, withheld", [(2.0, True), (1.5, False)])
+def test_a_statement_repair_must_have_the_size_of_the_split(ratio, withheld):
+    repaired = {ratio: np.datetime64("2016-06-30")}
+    found = _stretches([1.0] * 4, [1.0] * 4, [1.0] * 4, split=2.0, repaired=repaired)
+    assert bool(found) is withheld
 
 
 # ── what must not change (these hold on the prior tree too) ─────────────────────────────

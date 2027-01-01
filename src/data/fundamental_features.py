@@ -57,8 +57,11 @@ from .price_levels import (
 from .split_basis import (
     SPLIT_OK,
     SPLIT_REASONS,
+    SPLIT_REPAIRED,
+    RecordedSplits,
     dividend_corrections,
     growth_on_split_basis,
+    never_split,
     quarter_multipliers,
     recorded_splits,
 )
@@ -503,7 +506,7 @@ class FundamentalsCache:
         self._closes: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
         self._levels: dict[str, LevelSeries] = {}
         self._bases: dict[str, BasisSeries] = {}
-        self._corrections: dict[str, np.ndarray | None] = {}
+        self._corrections: dict[tuple[str, bool], np.ndarray | None] = {}
 
     def timeline(self, symbol: str) -> pd.DataFrame | None:
         if not symbol or not isinstance(symbol, str):
@@ -524,17 +527,21 @@ class FundamentalsCache:
             self._dividends[symbol] = self._load_dividends(symbol)
         return self._dividends[symbol]
 
-    def dividend_correction(self, symbol: str) -> np.ndarray | None:
+    def dividend_correction(self, symbol: str, never_adjusted: bool = True) -> np.ndarray | None:
         """Factor per dividends() row onto the cached price's split basis; None = all 1.
 
         Research only (data.split_basis). NaN = unsettled. Never applied inside dividends():
-        the price-level anchors need the vendor's own amounts.
+        the price-level anchors need the vendor's own amounts. never_adjusted=False is the
+        "before" arm of D21 (rows older than a split and its inverse stay as served).
         """
         if self.availability == AVAILABILITY_LIVE:
             return None
-        if symbol not in self._corrections:
-            self._corrections[symbol] = _dividend_correction_for(symbol, self.dividends(symbol))
-        return self._corrections[symbol]
+        key = symbol, never_adjusted
+        if key not in self._corrections:
+            self._corrections[key] = _dividend_correction_for(
+                symbol, self.dividends(symbol), never_adjusted
+            )
+        return self._corrections[key]
 
     @staticmethod
     def _load_dividends(symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -759,9 +766,9 @@ def _quarter_split_basis(symbol: str) -> tuple[np.ndarray, np.ndarray, np.ndarra
 
 
 def _dividend_correction_for(
-    symbol: str, records: tuple[np.ndarray, np.ndarray] | None
+    symbol: str, records: tuple[np.ndarray, np.ndarray] | None, never_adjusted: bool
 ) -> np.ndarray | None:
-    """Split-basis factor per dividend record, from cash paid per share (data.split_basis)."""
+    """Split-basis factor per dividend record (data.split_basis)."""
     factors = _share_factors(symbol) if records is not None else None
     if records is None or factors is None:
         return None
@@ -769,10 +776,37 @@ def _dividend_correction_for(
     splits = recorded_splits(ex, factor)
     if not len(splits.ratio):
         return None
+    basis_ends, k, why = _quarter_split_basis(symbol)
+    fix = _cash_correction(symbol, d, ex, factor, splits, basis_ends, k)
+    if never_adjusted:
+        per_ex = d.groupby("ex", sort=True)["adj"].sum().to_numpy()
+        mended = why == SPLIT_REPAIRED  # ascending, so the newest quarter of a ratio stays
+        newest = dict(zip(k[mended], basis_ends[mended].astype("datetime64[D]"), strict=True))
+        for first, last in never_split(factor, per_ex, splits, ex, newest):
+            stretch = fix[first : last + 1]
+            stretch[stretch == 1.0] = np.nan  # what the cash corrected stays corrected
+    if (fix == 1.0).all():
+        return None
+    return (
+        pd.Series(fix, index=pd.DatetimeIndex(ex))
+        .reindex(pd.DatetimeIndex(records[0]), fill_value=1.0)
+        .to_numpy()
+    )
+
+
+def _cash_correction(
+    symbol: str,
+    d: pd.DataFrame,
+    ex: np.ndarray,
+    factor: np.ndarray,
+    splits: RecordedSplits,
+    basis_ends: np.ndarray,
+    k: np.ndarray,
+) -> np.ndarray:
+    """Factor per ex-date from cash dividends paid per share; 1.0 where nothing tells."""
     q, _ = _cash_dividends(symbol)
     if q is None:
-        return None
-    basis_ends, k, _ = _quarter_split_basis(symbol)
+        return np.ones(len(ex))
     on_price = q["shares"] * pd.Series(k, index=pd.DatetimeIndex(basis_ends)).reindex(q.index)
     per_share = (-q["cash"] / on_price.where(on_price > 0)).to_numpy()
     ends = q.index.to_numpy(dtype="datetime64[D]")
@@ -794,14 +828,7 @@ def _dividend_correction_for(
     quarters = compare(zip(start, ends, per_share, strict=True))
     years = compare(_trailing_years(ends, per_share))
     last = int(np.searchsorted(ex, splits.last_ex[-1]))
-    fix = dividend_corrections(factor, last, splits, *quarters, *years)
-    if (fix == 1.0).all():
-        return None
-    return (
-        pd.Series(fix, index=pd.DatetimeIndex(ex))
-        .reindex(pd.DatetimeIndex(records[0]), fill_value=1.0)
-        .to_numpy()
-    )
+    return dividend_corrections(factor, last, splits, *quarters, *years)
 
 
 def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:

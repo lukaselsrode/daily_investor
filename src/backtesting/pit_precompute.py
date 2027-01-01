@@ -177,7 +177,15 @@ def _score_rebalance(frame, *, scoring_cfg):
         # A payer with no grounded price level has no yield to rank, but its
         # cached-close yield is an UPPER bound: at or above the trap line it may be one.
         traps = traps | fr["_trap_upper_bound"].to_numpy()
-    return idx, pe_c, pb_c, pen, fr["quality_score"].to_numpy(), fr["income_score"].to_numpy(), traps
+    return (
+        idx,
+        pe_c,
+        pb_c,
+        pen,
+        fr["quality_score"].to_numpy(),
+        fr["income_score"].to_numpy(),
+        traps,
+    )
 
 
 def build_pit_factor_panels(
@@ -195,6 +203,7 @@ def build_pit_factor_panels(
     statement_basis: bool = True,
     split_basis: bool = True,
     share_growth_basis: bool = True,
+    never_adjusted_dividends: bool = True,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily, market_caps_daily, yield_trap_mask_daily}, each (n_days, n_symbols),
@@ -205,7 +214,9 @@ def build_pit_factor_panels(
     close alone, without putting it on the statements' share basis (spin-offs).
     split_basis=False is the "before" arm of D15: share counts, EPS and dividends as the
     vendor serves them, without putting them on the price's split basis.
-    share_growth_basis=False is the "before" arm of D19b: share growth on the filed counts."""
+    share_growth_basis=False is the "before" arm of D19b: share growth on the filed counts.
+    never_adjusted_dividends=False is the "before" arm of D21: dividend rows older than a
+    recorded split and its exact inverse keep the vendor's amount."""
     build = partial(
         _build_panels,
         symbols,
@@ -220,6 +231,7 @@ def build_pit_factor_panels(
         statement_basis=statement_basis,
         split_basis=split_basis,
         share_growth_basis=share_growth_basis,
+        never_adjusted_dividends=never_adjusted_dividends,
     )
     workers = _pit_workers(len(symbols))
     if workers > 1:
@@ -252,6 +264,7 @@ def _build_panels(
     statement_basis=True,
     split_basis=True,
     share_growth_basis=True,
+    never_adjusted_dividends=True,
 ):
     from data.filing_availability import BASIS_FILED, BASIS_NAMES
     from data.fundamental_features import (
@@ -320,7 +333,10 @@ def _build_panels(
     columns = {}
     for j, sym in enumerate(symbols):
         columns.setdefault(sym, []).append(j)
-    histories = ordered_map(panel_history, columns)
+    load = panel_history
+    if not never_adjusted_dividends:
+        load = partial(panel_history, never_adjusted=False)
+    histories = ordered_map(load, columns)
     if progress.observation_scope() is not None:
         progress.stage("Fundamentals", "Point-in-time filings and dividends")
         histories = progress.tracked(histories, "Filing history", total=len(columns), unit="stocks")

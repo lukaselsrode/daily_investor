@@ -39,6 +39,14 @@ shows no gap: some rows spread a half-year's cash evenly over two quarters):
   corrected F is the F of other rows before that split    amounts x that ratio. REPAIRED.
   no row before the split carries that F                  amount NaN, no yield. CONTAINED
                                        (an inverted record, or a spin-off of a plain size).
+Rows BEFORE a step of F and its exact inverse carry the same F as the rows after the pair
+(D21). If the rows between carry MORE adjustment, they alone were adjusted for the split and
+those before never were; the other way round the rows before are fine. They are withheld when
+the split is confirmed and the cash did not already correct them, by either
+  a statement repair of the same ratio whose newest quarter lies between them and the split,
+  or, for a split of 4:1 or more, adjDividend: the rows before differ from those between by
+  over half the split, and those between agree with the rows after (a true pair leaves no gap).
+Known limit: a real cut of that size at exactly the row where the record breaks looks the same.
 A gap that is the same before and after (partnership units), or one that wanders (preferred
 dividends), is not a split and is left.
 
@@ -60,6 +68,7 @@ Live scoring never comes here.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import NamedTuple
 
 import numpy as np
@@ -87,6 +96,9 @@ MATCH_TOLERANCE = 0.05
 MIN_QUARTERS = 3
 # Two recorded factors are the same within this (log).
 F_TOLERANCE = 0.02
+# A recorded split of at least this size (log) shows in the dividends themselves.
+LARGE_SPLIT = float(np.log(4.0)) - F_TOLERANCE
+NEAR_ROWS = 4
 AFTER = np.iinfo(int).max  # label of the ex-dates after the last plain split
 
 SPLIT_OK = 0
@@ -329,6 +341,48 @@ def dividend_corrections(
         corrected = np.log(factor[mine][0] / fit)
         known = (np.abs(before - corrected) <= F_TOLERANCE).any()
         out[mine] = fit if known else np.nan
+    return out
+
+
+def never_split(
+    factor: np.ndarray,
+    amount: np.ndarray,
+    splits: RecordedSplits,
+    ex_dates: np.ndarray,
+    repaired: dict[float, np.datetime64],
+) -> list[tuple[int, int]]:
+    """[first, last] ex-date index of each stretch whose adjDividend never got a later split.
+
+    factor / amount: F and adjDividend per ex-date. repaired: each ratio by which share
+    counts were put right (quarter_multipliers) and the newest quarter that needed it; it
+    belongs to this split only when that quarter lies between the stretch and the split.
+    """
+    log_f = np.log(np.append(np.asarray(factor, dtype=float), 1.0))  # no row: nothing later
+    size_of = np.log(np.asarray(amount, dtype=float))
+    ex = np.asarray(ex_dates, dtype="datetime64[D]")
+    steps = np.searchsorted(ex, splits.last_ex)
+    out = []
+    for (old, back), split_by in zip(pairwise(steps), splits.next_ex[1:], strict=True):
+        split = float(log_f[back] - log_f[back + 1])
+        if abs(log_f[old] - log_f[back + 1]) > F_TOLERANCE:
+            continue  # the rows before are not on the basis of the rows after the split
+        if abs(log_f[old]) >= abs(log_f[old + 1]):
+            continue  # the rows before carry the split, those between lack it
+        first = int(old)
+        while first > 0 and abs(log_f[first - 1] - log_f[old]) < abs(split) / 2:
+            first -= 1
+        confirmed = any(
+            abs(np.log(ratio) - split) <= F_TOLERANCE and ex[old] <= newest < split_by
+            for ratio, newest in repaired.items()
+        )
+        after = size_of[back + 1 : back + 1 + NEAR_ROWS]
+        if not confirmed and abs(split) >= LARGE_SPLIT and len(after):
+            between = float(np.median(size_of[old + 1 : back + 1]))
+            before = float(np.median(size_of[max(first, old + 1 - NEAR_ROWS) : old + 1]))
+            gap, same = before - between, between - float(np.median(after))
+            confirmed = gap / split > 0.5 and abs(same / split) < 0.5
+        if confirmed:
+            out.append((first, int(old)))
     return out
 
 
