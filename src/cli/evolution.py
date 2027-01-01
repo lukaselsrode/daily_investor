@@ -245,6 +245,11 @@ def _parser():
         if name == "save":
             p.add_argument("--name", required=True)
         if name == "run":
+            p.add_argument(
+                "--allow-partial",
+                action="store_true",
+                help="accept a call cap below the pre-retry forecast",
+            )
             p.add_argument("--expected", help="require this preview signature before launch")
             p.add_argument("--detach", action="store_true", help="run in an independent worker")
             p.add_argument(
@@ -362,6 +367,7 @@ def _dispatch(action, **kw):
     kw.pop("headless", None)
     detach = kw.pop("detach", False)
     expected = kw.pop("expected", None)
+    allow_partial = kw.pop("allow_partial", False)
     # The service's reproduction command uses a content-addressed preset.
     # Recheck its identity if replaying verbatim, before spending any calls.
     replay = (
@@ -379,7 +385,13 @@ def _dispatch(action, **kw):
     )
     for warning in preview["warnings"]:
         print(warning, file=sys.stderr, flush=True)
-    return api("run", options=preview["options"], expected=preview["signature"], detach=detach)
+    return api(
+        "run",
+        options=preview["options"],
+        expected=preview["signature"],
+        detach=detach,
+        allow_partial=allow_partial,
+    )
 
 
 def main(argv=None) -> None:

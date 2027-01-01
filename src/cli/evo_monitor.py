@@ -564,7 +564,10 @@ class MonitorScreen(Screen):
                     bundle = dict(bundle, status="interrupted")
             if self.paused:
                 return
-            self._text("error", "")
+            problem = bundle.get("problem")
+            if problem == "call ceiling reached":
+                problem = "Call limit reached. Partial results saved. Clone to change budget."
+            self._text("error", problem or "")
             if (
                 self.bundle
                 and bundle.get("seq") == self.bundle.get("seq")

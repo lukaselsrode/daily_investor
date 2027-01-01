@@ -163,9 +163,25 @@ def _form(key):
         st.caption(", ".join(plan["parameters"]))
     with st.expander("Equivalent terminal command"):
         st.code(plan["command"], language="bash")
+    from research.evolution.planning import budget_warning
+
+    risk = budget_warning(plan["forecast"]) if genetic else ""
+    if risk:
+        st.warning(risk)
+        if not st.checkbox(
+            "I accept that this search may stop partway through",
+            key=key + "partial-" + plan["signature"],
+        ):
+            return
     if st.button("Start reviewed search", key=key + "go-" + plan["signature"]):
         if genetic:
-            job = api("run", options=plan["options"], expected=plan["signature"], detach=True)
+            job = api(
+                "run",
+                options=plan["options"],
+                expected=plan["signature"],
+                detach=True,
+                allow_partial=bool(risk),
+            )
         else:
             job = api("standard", expected=plan["signature"], **plan["options"])
         st.session_state.pop(state, None)

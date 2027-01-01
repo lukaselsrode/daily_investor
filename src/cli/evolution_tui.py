@@ -217,6 +217,13 @@ class Home(Page):
                 self.monitor(key)
             elif mode == "resume":
                 opts = row.get("options", {})
+                if row.get("problem") == "call ceiling reached":
+                    self.confirm(
+                        "CLONE",
+                        "Call limit reached. Open a new editable draft? No simulations will start.",
+                        lambda: self.edit_loaded({"options": opts}),
+                    )
+                    return
                 self.confirm(
                     "RESUME",
                     f"Resume {key} using its frozen budget (call cap {show(opts.get('limit'))}, wall seconds {show(opts.get('seconds'))}).",

@@ -164,6 +164,47 @@ def test_preview_command_replays_exact_manifest_with_forecast_first(
     assert len(launches) == 1
 
 
+def test_custom_schedule_cannot_accidentally_exhaust_quick_budget(
+    invoke, capsys, monkeypatch, isolated
+):
+    flags = ["--id", "two-seeds", "--seeds", "17,19", "--rounds", "10", "--limit", "160"]
+    preview = invoke("plan", *flags)
+    f = preview["forecast"]
+    assert f["slots"] == 288 and f["upper"] > f["limit"]
+    with pytest.raises(SystemExit):
+        evolution.main(["run", *flags])
+    assert "--allow-partial" in capsys.readouterr().err
+    assert not (isolated / "campaigns").exists()
+    launch = Mock(return_value={"id": "two-seeds"})
+    monkeypatch.setattr(service, "_launch", launch)
+    invoke("run", *flags, "--allow-partial")
+    launch.assert_called_once()
+    assert service._manifest(isolated / "campaigns/two-seeds")["limit"] == 160
+
+
+def test_wrong_day_variable_explains_auto_tune():
+    result = make("TUNE_DAYS=3650")
+    assert result.returncode and "TUNE_DAYS" in result.stderr and "AUTO_DAYS" in result.stderr
+
+
+def test_exhausted_campaign_shows_cause_and_rejects_resume(isolated, monkeypatch):
+    plan = service.api("plan", options={"id": "spent"})
+    path = isolated / "campaigns/spent"
+    path.mkdir(parents=True)
+    (path / "manifest.json").write_text(json.dumps(plan))
+    (path / "ledger.sqlite").touch()
+    monkeypatch.setattr(service, "events", lambda p: [])
+    monkeypatch.setattr(service, "project", lambda _: dict(status="failed", stats={"remaining": 0}))
+    monkeypatch.setattr(
+        service,
+        "_status",
+        lambda p: dict(status="failed", problem="call ceiling reached", stats={"remaining": 0}),
+    )
+    assert "call ceiling" in service.api("attach", id="spent")["problem"]
+    with pytest.raises(ValueError, match=r"[Cc]lone"):
+        service.api("resume", id="spent", detach=True)
+
+
 def test_balanced_launch_and_stale_preview_guard(invoke, capsys, monkeypatch, isolated):
     opts = ["--id", "example", "--preset", "balanced", "--headless", "--detach"]
     with pytest.raises(SystemExit):

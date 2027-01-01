@@ -199,7 +199,7 @@ class Preview(Page):
     keys = "Enter Inspect   / Filter   S Save preset   L Launch   Tab Panel   Esc Edit"
     help_text = (
         "Read the budget, warnings and exact strategies. Each seed has one founder roster "
-        "shared across matched arms. Press L and type RUN to launch the signed plan. "
+        "shared across matched arms. Press L and type RUN (PARTIAL if below forecast). "
         "Esc returns to the draft; any change requires a fresh plan."
     )
 
@@ -210,7 +210,13 @@ class Preview(Page):
 
         panel = plan.get("context", {}).get("panel")
         dates = coverage(panel) if panel else "Review dataset details under Context"
+        from research.evolution.planning import budget_warning
+
         forecast = plan["forecast"]
+        self.risk = budget_warning(forecast)
+        if self.risk:
+            self.keys = "Esc Edit resources   L Accept partial run risk   S Save   Tab Panel"
+
         self.cost = (
             f"{forecast['slots']} slots  ·  ≤{forecast['upper']} calls before retries  ·  cap {forecast['limit']} calls\n"
             f"{opts['workers']} workers  ·  {opts['seconds']}s wall  ·  retries {opts['retries']}  ·  cache {show(opts['cache'])}"
@@ -223,6 +229,8 @@ class Preview(Page):
             "Actual calls depend on duplicates and failures.\n\n"
             + ("WARNINGS\n" + warning if warning else "No plan warnings.")
         )
+        if self.risk:
+            overview = self.risk + "\n\n" + overview
         super().__init__("Review  /  " + plan["id"], subtitle=self.cost)
         self.rows = [
             Row(
@@ -250,7 +258,11 @@ class Preview(Page):
                 self.save,
                 "Keep settings and resolved seeds without reserving the ID.",
             ),
-            Row(" L  Launch detached", self.launch, overview),
+            Row(
+                " L  Accept partial run risk" if self.risk else " L  Launch detached",
+                self.launch,
+                overview,
+            ),
         ]
         for seed, rows in plan["founders"].items():
             summary = population_summary(rows, opts["capacity"] * opts["islands"])
@@ -304,13 +316,15 @@ class Preview(Page):
 
     def launch(self):
         self.confirm(
-            "RUN",
-            f"{self.plan['id']}  /  Retrospective only\n{self.cost}\nRuns independently after exit.",
+            "PARTIAL" if self.risk else "RUN",
+            self.risk
+            or f"{self.plan['id']}  /  Retrospective only\n{self.cost}\nRuns independently after exit.",
             lambda: self.request(
                 "run",
                 self.launched,
                 options=deepcopy(self.plan["options"]),
                 expected=self.plan["signature"],
                 detach=True,
+                **({"allow_partial": True} if self.risk else {}),
             ),
         )

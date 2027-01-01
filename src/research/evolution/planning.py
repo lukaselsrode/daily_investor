@@ -203,6 +203,16 @@ def implementation():
     return token({str(p.relative_to(package.parent)): p.read_text() for p in sources})
 
 
+def budget_warning(forecast):
+    limit, upper = forecast["limit"], forecast["upper"]
+    if limit >= upper:
+        return ""
+    return (
+        f"Partial run risk: cap {limit}, up to {upper} calls before retries. "
+        "Later seeds or rounds may not finish. Increase the cap or reduce the schedule."
+    )
+
+
 def plan(home, changes):
     from . import archive, engine, seeding
 
@@ -285,10 +295,8 @@ def plan(home, changes):
         seconds=o["seconds"],
         counts=counts,
     )
-    if upper > o["limit"]:
-        warnings.append(
-            "Call limit may stop training early. Cached evaluations are not guaranteed."
-        )
+    if warning := budget_warning(forecast):
+        warnings.append(warning)
     code = implementation()
     data = dict(
         version=5,

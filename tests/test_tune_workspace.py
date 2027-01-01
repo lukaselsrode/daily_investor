@@ -107,9 +107,41 @@ def test_gui_uses_same_plan_and_invalidates_preview(trained_catalog):
         reference = api("standard") if route == "Standard" else api("plan", options=plan["options"])
         assert reference["signature"] == plan["signature"]
         assert any(b.label == "Start reviewed search" for b in gui.button)
+    gui.number_input(key="tuning-quick-limit").set_value(10).run()
+    gui.button(key="tuning-review").click().run()
+    assert not any(b.label == "Start reviewed search" for b in gui.button)
+    assert any("Partial run risk" in w.value for w in gui.warning)
+    next(c for c in gui.checkbox if "partway" in c.label).check().run()
+    assert any(b.label == "Start reviewed search" for b in gui.button)
     gui.number_input(key="tuning-quick-rounds").set_value(2).run()
     assert not any(b.label == "Start reviewed search" for b in gui.button)
     assert not (trained_catalog / "standard").exists()
+
+
+def test_short_budget_needs_distinct_confirmation(trained_catalog):
+    import asyncio
+
+    pytest.importorskip("textual")
+    from cli.evo_review import Preview
+    from cli.evo_ui import Prompt
+    from cli.evolution_tui import EvolutionApp
+    from research.evolution.service import api
+
+    plan = api("plan", options={"seeds": [17, 19], "rounds": 10, "limit": 160})
+
+    async def keys():
+        app = EvolutionApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            await app.push_screen(Preview(plan))
+            await pilot.pause()
+            assert "Partial run risk" in app.screen.rows[0].detail
+            await pilot.press("l", "R", "U", "N", "enter")
+            assert isinstance(app.screen, Prompt)
+            await pilot.press("escape")
+
+    asyncio.run(keys())
+    assert not (trained_catalog / "campaigns").exists()
 
 
 def test_sealed_standard_checks_never_expand_panel(monkeypatch):

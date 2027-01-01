@@ -180,7 +180,9 @@ auto_legacy_env := $(strip $(foreach v,$(auto_legacy_vars),$(if $(filter environ
 
 .PHONY: auto-tune
 auto-tune:                   ##! Evolution workbench or legacy tuning (research only)
-ifeq ($(origin ARGS),command line)
+ifeq ($(origin TUNE_DAYS),command line)
+	$(error TUNE_DAYS belongs to make tune. Use make auto-tune for maximum eligible history or AUTO_DAYS=N RESEARCH_ONLY=1 for legacy comparison)
+else ifeq ($(origin ARGS),command line)
 ifneq ($(auto_legacy_cli),)
 	$(error Use ARGS for evolution or legacy settings ($(auto_legacy_cli)), not both)
 endif

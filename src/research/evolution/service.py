@@ -17,7 +17,7 @@ from research.v4_store import events, project
 from tuning.genetic.run import key
 
 from . import worker
-from .planning import PROFILES, implementation, plan, slug
+from .planning import PROFILES, budget_warning, implementation, plan, slug
 from .planning import defaults as defaults
 
 
@@ -63,8 +63,12 @@ def _read(p):
             kind="training",
         )
     result = project(events(p))
-    if result["status"] == "running":
-        result["status"] = _status(p)["status"]
+    if result["status"] in ("running", "failed", "interrupted"):
+        state = _status(p)
+        if result["status"] == "running":
+            result["status"] = state["status"]
+        if state.get("problem"):
+            result["problem"] = state["problem"]
     return result
 
 
@@ -302,6 +306,9 @@ def _api(action, **kw):
             return m
         if kw.get("expected") and kw["expected"] != m["signature"]:
             raise ValueError("Preview changed. Review the founders and context again.")
+        warning = budget_warning(m["forecast"])
+        if warning and kw.get("allow_partial") is not True:
+            raise ValueError(warning + " To accept this risk explicitly, use --allow-partial.")
         p.mkdir(mode=0o700, parents=True, exist_ok=False)
         atomic_write_text(p / "manifest.json", key(m))
         (p / "manifest.json").chmod(0o400)
@@ -329,6 +336,11 @@ def _api(action, **kw):
     if action == "clone":
         return {"options": m["options"] | {"id": ""}}
     if action == "resume":
+        state = _status(p)
+        if state["status"] == "failed" and state.get("problem") == "call ceiling reached":
+            raise ValueError(
+                "No calls left. Clone this campaign and review the new limit; resume cannot refill it."
+            )
         return _launch(p, True, kw.get("detach", False))
     if action == "attach":
         return _read(p)
