@@ -280,7 +280,7 @@ def test_armed_trail_fires_before_min_hold_days():
     px[1:drop_day] = peak_px
     px[drop_day:] = peak_px * 0.85  # -15% from peak, still well above cost
     pre = _mk_precomp(n_days=n_days, prices=px)
-    r = _run(pre, _params(trail=-0.10, take_profit=5.0, metric_thr=2.0), 1000.0)
+    r = _run(pre, _params(trail=-0.10, take_profit=5.0, metric_thr=2.0), 1000.0, live_run_peak=False)
 
     trails = [t for t in r.trade_log if t.side == "sell" and t.exit_type == "trailing_stop"]
     assert trails, "armed trail did not fire"

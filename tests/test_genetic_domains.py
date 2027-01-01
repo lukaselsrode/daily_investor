@@ -74,6 +74,7 @@ ONE_SIDED = {
     "scoring.momentum_residual_blend",
     "scoring.factors.value.benchmark_blend",
     "candidate_selection.max_candidates",
+    "candidate_selection.top_percentile",
 }
 
 
@@ -101,7 +102,7 @@ def test_one_sided_knobs_are_never_genes(monkeypatch, scope):
     assert not ONE_SIDED & genes(scope).keys()
 
 
-def test_the_freezes_take_only_max_candidates_from_the_v4_and_v5_domains(monkeypatch):
+def test_the_freezes_take_only_the_retired_settings_from_the_v4_and_v5_domains(monkeypatch):
     """Saved founders, manifests and archives name these domains; they must read the same."""
     from dataclasses import asdict
 
@@ -118,12 +119,14 @@ def test_the_freezes_take_only_max_candidates_from_the_v4_and_v5_domains(monkeyp
         return [{k: v for k, v in row.items() if k not in without} for row in rows]
 
     now = domains()
-    cap = "candidate_selection.max_candidates"
-    assert not any(cap in row for row in now)
+    retired = {"candidate_selection.max_candidates", "candidate_selection.top_percentile"}
+    assert not any(retired & row.keys() for row in now)
     monkeypatch.setattr(tc, "typed_exit_level_frozen_paths", lambda: ())
     monkeypatch.setattr(tc, "_NON_PROMOTABLE_SLOTS", frozenset())
     assert GENERAL_LEVELS <= genes(SCOPE).keys()
-    assert all(cap in row for row in domains()) and domains(without=[cap]) == now
+    before = domains()
+    assert all("candidate_selection.max_candidates" in row for row in before)
+    assert any(retired <= row.keys() for row in before) and domains(without=retired) == now
 
 
 def test_a_recorded_domain_with_the_frozen_levels_still_replays():

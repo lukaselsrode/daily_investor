@@ -33,12 +33,12 @@ def _crashing_precomp(n_days: int = 20):
     return _make_precomp(n_days=n_days, stock_prices=prices)
 
 
-def _run(precomp, cadence: int):
+def _run(precomp, cadence, **kw):
     return run_simulation(
         precomp, _no_exit_params(index_pct=0.30), 10_000.0,
         rebalance_frequency_days=5,
         exit_check_frequency_days=cadence,
-        cs_params=_OPEN_CS,
+        cs_params=_OPEN_CS, **kw,
     )
 
 
@@ -66,14 +66,26 @@ class TestExitCadence:
         weekly = _run(_crashing_precomp(), cadence=5)
         assert weekly.final_value < daily.final_value
 
-    def test_final_day_always_evaluates(self):
-        """A breach just before the window ends must not be silently held past
-        the terminal mark."""
+    def test_the_last_day_is_no_run(self):
+        """Live sells on run days only, so the window ends with the breached position marked
+        at its price. The earlier simulator sold it on the last day, whatever day that was."""
         n = 13  # last day index 12 — not a multiple of 5
         prices = np.full((n, 4), 100.0)
         prices[12, 0] = 40.0
-        res = _run(_make_precomp(n_days=n, stock_prices=prices), cadence=5)
-        assert _stop_sell_day(res) == 12
+        pre = _make_precomp(n_days=n, stock_prices=prices)
+        for cadence in (5, None):
+            assert not [t for t in _run(pre, cadence).trade_log if t.side == "sell"]
+            assert _stop_sell_day(_run(pre, cadence, live_exit_days=False)) == 12
+
+    def test_exits_follow_the_runs_when_the_cadence_moves(self):
+        """Slot 57 at 7: live would sell on days 7 and 14, not on 5 and 10."""
+        def stop_day(**kw):
+            return _stop_sell_day(run_simulation(
+                _crashing_precomp(), _no_exit_params(index_pct=0.30), 10_000.0,
+                rebalance_frequency_days=7, cs_params=_OPEN_CS, **kw))
+
+        assert stop_day() == 7
+        assert stop_day(live_exit_days=False) == 10
 
     def test_config_documents_the_knob(self):
         assert "exit_check_frequency_days" in BACKTEST_PARAMS

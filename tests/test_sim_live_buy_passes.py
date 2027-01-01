@@ -132,17 +132,17 @@ def world(monkeypatch, tmp_path):
     return set_case
 
 
-def make_case(rng, **given):
-    """One invented account: names, scores, caps, sales and regimes over four weekly runs."""
-    n, days = int(rng.integers(4, 18)), 16
+def make_case(rng, weeks=4, **given):
+    """One invented account: names, scores, caps, sales and regimes over the weekly runs."""
+    n, days = int(rng.integers(4, 18)), 5 * weeks - 4
     n = given.pop("names", n)
     spread = rng.choice([0.05, 0.4, 1.0])
-    scores = np.repeat(0.5 + spread * rng.random((4, n)), 5, axis=0)[:days]
+    scores = np.repeat(0.5 + spread * rng.random((weeks, n)), 5, axis=0)[:days]
     scores[:, -1] = 0.01  # keeps the percentile entry line under every other name
     path = np.exp(np.cumsum(rng.normal(0, 0.03, (days, n)), axis=0))
-    for week in (5, 10, 15):  # losses past the stop
+    for week in range(5, days, 5):  # losses past the stop
         path[week:, rng.random(n) < rng.choice([0.0, 0.1, 0.3])] *= 0.5
-    below = np.repeat(rng.random((4, n)) < rng.choice([0.0, 0.3, 0.9]), 5, axis=0)[:days]
+    below = np.repeat(rng.random((weeks, n)) < rng.choice([0.0, 0.3, 0.9]), 5, axis=0)[:days]
     below[:, -1] = False
     policies = {
         label: {
@@ -161,7 +161,7 @@ def make_case(rng, **given):
         "quality": 0.5 + 0.01 * np.arange(n), "labels": rng.choice(sorted(ARCHETYPE_LABELS), n).tolist(),
         "sectors": [f"SEC{k}" for k in rng.integers(0, rng.integers(1, 9), n)],
         "clusters": [f"C{k}" for k in rng.integers(0, rng.integers(1, 9), n)],
-        "regimes": np.repeat(rng.choice(["bullish", "neutral", "defensive"], 4, p=[0.6, 0.3, 0.1]), 5)[:days],
+        "regimes": np.repeat(rng.choice(["bullish", "neutral", "defensive"], weeks, p=[0.6, 0.3, 0.1]), 5)[:days],
         "capital": float(rng.choice([1, 1, 3, 10, 60])) * float(rng.uniform(300, 900)),
         "contribution": float(rng.choice([0, 100, 400])),
         "index_pct": float(rng.choice([0.0, 0.5, 0.9])),
@@ -176,7 +176,7 @@ def make_case(rng, **given):
     }
 
 
-def simulate(case, **kw):
+def simulate(case, oc=False, **kw):
     days, n = case["prices"].shape
     pre = _mk_precomp(
         n_days=days, n_stocks=n, prices=case["prices"], quality_daily=np.tile(case["quality"], (days, 1)),
@@ -189,14 +189,14 @@ def simulate(case, **kw):
         pre, _params(index_pct=case["index_pct"], sell_weak=-9.0, take_profit=99.0, trail=-0.99),
         starting_capital=case["capital"], weekly_contribution=case["contribution"], cs_params=LOOSE,
         rebalance_frequency_days=5, exit_check_frequency_days=5, archetype_aware=True,
-        oc_enabled_override=False, accounting_trace=trace, **kw)
+        oc_enabled_override=oc, accounting_trace=trace, **kw)
     return pre, result, trace
 
 
 class _Broker(PaperBroker):
     def __init__(self, cash, price):
         super().__init__(cash, price)
-        self.stock_buys = {}
+        self.stock_buys, self.stock_sales = {}, []
 
     def buy_fractional(self, symbol, amount):
         amount = min(amount, self._cash) if amount - self._cash < 1e-6 else amount
@@ -204,6 +204,10 @@ class _Broker(PaperBroker):
         if result.success and symbol not in ETFS:
             self.stock_buys[symbol] = self.stock_buys.get(symbol, 0.0) + amount
         return result
+
+    def sell(self, symbol, quantity):
+        self.stock_sales.append(symbol)
+        return super().sell(symbol, quantity)
 
     def get_holdings(self):
         held = super().get_holdings()
@@ -215,7 +219,7 @@ class _Broker(PaperBroker):
         return held
 
 
-def live_run(case, pre, result, trace, day, monkeypatch):
+def live_run(case, pre, result, trace, day, monkeypatch, keep_peaks=False):
     """The real live run on the simulator's account as of the morning of `day`."""
     n = len(pre.symbols)
     prices = dict(zip(pre.symbols, pre.prices[day], strict=True)) | dict.fromkeys(ETFS, 100.0)
@@ -226,8 +230,11 @@ def live_run(case, pre, result, trace, day, monkeypatch):
         if int(trade.date) >= day:
             break
         if trade.side == "sell":
-            del broker._holdings[trade.symbol]
-            sold[trade.symbol] = (int(trade.date), trade.pnl < 0)
+            sold[trade.symbol] = (int(trade.date), trade.pnl < 0 and not trade.is_partial)
+            if trade.is_partial:
+                broker._holdings[trade.symbol]["quantity"] -= trade.quantity
+            else:
+                del broker._holdings[trade.symbol]
         else:
             broker._holdings[trade.symbol] = {
                 "quantity": trade.shares_after, "average_buy_price": trade.avg_cost_after}
@@ -237,8 +244,9 @@ def live_run(case, pre, result, trace, day, monkeypatch):
                 "quantity": trace[day - 1]["etf_value"] / 300.0, "average_buy_price": 100.0}
     for symbol, row in broker._holdings.items():
         row["equity"] = row["quantity"] * prices[symbol]
-    for name in ("_PEAK_PRICES_CSV", "_BUY_HISTORY_CSV"):
-        open(getattr(live.PortfolioManager, name), "w").close()
+    manager = live.PortfolioManager
+    for path in (manager._BUY_HISTORY_CSV, *([] if keep_peaks else [manager._PEAK_PRICES_CSV])):
+        open(path, "w").close()
     today, now = datetime.date.today(), np.datetime64(pre.dates[day])
     pd.DataFrame(
         [(s, today - (now - np.datetime64(pre.dates[d])).astype(object), loss)

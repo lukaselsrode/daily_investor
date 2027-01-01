@@ -25,7 +25,7 @@ def test_pit_reads_only_for_scoring_or_exit_checks(monkeypatch):
         _mk_precomp(n_days=14), _params(), cs_params=LOOSE, archetype_aware=False,
         rebalance_frequency_days=3, exit_check_frequency_days=5,
     )
-    assert reads == {0, 3, 6, 9, 12} | {5, 10, 13}
+    assert reads == {0, 3, 6, 9, 12} | {5, 10}
 
 
 @pytest.mark.parametrize("rebalance", [3, 5])
@@ -55,6 +55,7 @@ def test_daily_reference_matches_curves_and_exits(monkeypatch, rebalance):
             rebalance_frequency_days=rebalance, exit_check_frequency_days=cadence,
             scope="active_sleeve_compounding", accounting_trace=trace, weekly_contribution=200.0,
             slippage_bps=10.0, commission_per_trade=0.1, oc_enabled_override=False,
+            live_run_peak=False, live_exit_days=False,
         )
         return result, trace
 
@@ -91,6 +92,7 @@ def test_stall_clock_uses_the_last_momentum_read_on_skipped_days(monkeypatch, sa
     result = sim.run_simulation(
         pre, _params(), cs_params=LOOSE, archetype_aware=False, oc_enabled_override=True,
         rebalance_frequency_days=3, exit_check_frequency_days=5, same_run_exit_scores=same_run,
+        live_run_peak=False, live_exit_days=False,
     )
     assert _sells(result) == [(sold, "S0", "opportunity_cost", 90.0)]
 

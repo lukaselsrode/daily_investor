@@ -116,99 +116,122 @@ def test_slot_45_moves_nothing_in_the_simulator(world):
     assert everyone.sum() == 30 and report.n_candidates == 20
 
 
-# ── max_candidates (slot 45) is no search's to move ───────────────────────────────────────
+# ── max_candidates (slot 45) and top_percentile (slot 40, D26) are no search's to move ─────
 
-CAP = "candidate_selection.max_candidates"
-SLOT = tc._CONFIG_PATH_TO_PARAM_IDX[CAP]
 SIZING = ["active_position_sizing", "active_breadth_turnover"]
+GATES = ["active_candidate_filters", "active_buy_gate", "active_breadth_turnover"]
+# setting: (two moved values, presets that log the freeze, what the log names instead)
+RETIRED = {
+    "candidate_selection.max_candidates": ((30.0, 7.0), SIZING, "risk.max_sentiment_candidates"),
+    "candidate_selection.top_percentile": ((0.33, 0.07), GATES, "entry_threshold_override"),
+}
+retired = pytest.mark.parametrize("key", RETIRED)
 
 
-def _moved(value=30.0):
-    vector = tc._current_params()
-    assert vector[SLOT] != value
-    vector[SLOT] = value
+def _moved(key, which=0):
+    vector, slot = tc._current_params(), tc._CONFIG_PATH_TO_PARAM_IDX[key]
+    assert vector[slot] != RETIRED[key][0][which]
+    vector[slot] = RETIRED[key][0][which]
     return vector
 
 
+@retired
 @pytest.mark.parametrize("scope", ["overall_strategy", "active_sleeve_compounding", "etf_allocation"])
-def test_no_scope_or_preset_searches_it(monkeypatch, scope):
+def test_no_scope_or_preset_searches_it(monkeypatch, scope, key):
     monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
+    slot = tc._CONFIG_PATH_TO_PARAM_IDX[key]
     for preset in (None, *_PRESETS):
-        assert SLOT not in tc._get_active_indices(scope, preset=preset), preset
-    assert not [n for n, spec in _PRESETS.items() if CAP in spec["unfreeze"] or
-                "max_candidates" in spec["description"]]
+        assert slot not in tc._get_active_indices(scope, preset=preset), preset
+    assert not [n for n, spec in _PRESETS.items() if key in spec["unfreeze"] or
+                key.split(".")[1] in spec["description"]]
 
 
-@pytest.mark.parametrize("preset", [*SIZING, "active_exits"])
-def test_a_sizing_search_says_so(caplog, preset):
+@retired
+@pytest.mark.parametrize("preset", sorted({*SIZING, *GATES, "active_exits"}))
+def test_a_sizing_search_says_so(caplog, preset, key):
     with caplog.at_level(logging.WARNING, logger=tc.logger.name):
         tc._get_active_indices(preset=preset)
-    said = [m for m in caplog.messages if "FROZEN" in m and CAP in m]
-    assert len(said) == (preset in SIZING)
-    assert all("risk.max_sentiment_candidates" in m for m in said)
+    said = [m for m in caplog.messages if "FROZEN" in m and key in m]
+    assert len(said) == (preset in RETIRED[key][1])
+    assert all(RETIRED[key][2] in m for m in said)
 
 
-def test_a_lead_that_moves_it_is_refused_before_the_searches(tmp_path, monkeypatch):
+@retired
+def test_a_lead_that_moves_it_is_refused_before_the_searches(tmp_path, monkeypatch, key):
     from tuning import tuner
 
     path, incumbent = tmp_path / "lead.npy", tc._current_params()
-    np.save(path, _moved())
-    with pytest.raises(ValueError, match=f"lead.npy moves {CAP}"):
+    np.save(path, _moved(key))
+    with pytest.raises(ValueError, match=f"lead.npy moves {key}"):
         tuner._load_lead_vectors([str(path)], incumbent)
     np.save(path, incumbent[:80])  # an older, shorter layout at today's value
     assert "lead:lead" in tuner._load_lead_vectors([str(path)], incumbent)
-    np.save(path, _moved()[:80])
-    with pytest.raises(ValueError, match=CAP):
+    np.save(path, _moved(key)[:80])
+    with pytest.raises(ValueError, match=key):
         tuner._load_lead_vectors([str(path)], incumbent)
 
     monkeypatch.setattr(
         tuner, "load_and_precompute", lambda *a, **k: _mk_precomp(n_days=40, n_stocks=3))
     monkeypatch.setattr(tuner, "_run_single", lambda *a, **k: pytest.fail("a search started"))
-    for given in ({"lead_vector_paths": [str(path)]}, {"extra_candidates": {"mine": _moved()}}):
-        with pytest.raises(ValueError, match=CAP):
+    for given in ({"lead_vector_paths": [str(path)]}, {"extra_candidates": {"mine": _moved(key)}}):
+        with pytest.raises(ValueError, match=key):
             tuner.run_auto_tune(n_days=40, **given)
 
 
-def test_the_tournament_pins_it_and_refuses_supplied_vectors():
+@retired
+def test_the_tournament_pins_it_and_refuses_supplied_vectors(key):
     from tuning.tuner import assemble_candidate_pool
 
-    base = tc._current_params()
-    pool = assemble_candidate_pool(_moved(), _moved(7.0), base, random_topk_vectors={"r": _moved()})
-    assert {entry["params"][SLOT] for entry in pool.values()} == {base[SLOT]}
+    base, slot = tc._current_params(), tc._CONFIG_PATH_TO_PARAM_IDX[key]
+    pool = assemble_candidate_pool(_moved(key), _moved(key, 1), base, random_topk_vectors={"r": _moved(key)})
+    assert {entry["params"][slot] for entry in pool.values()} == {base[slot]}
     for group in ("lead_vectors", "manual_vectors"):
-        with pytest.raises(ValueError, match=CAP):
-            assemble_candidate_pool(base, base, base, **{group: {"x": _moved()}})
+        with pytest.raises(ValueError, match=key):
+            assemble_candidate_pool(base, base, base, **{group: {"x": _moved(key)}})
 
 
-def test_promotion_refuses_it(target, panel):  # noqa: F811
+@retired
+def test_promotion_refuses_it(target, panel, key):  # noqa: F811
     from tuning.promotion import prepare
 
-    with pytest.raises(PermissionError, match=f"frozen or out-of-scope parameter: {CAP}"):
-        prepare(_moved(), panel)
+    with pytest.raises(PermissionError, match=f"frozen or out-of-scope parameter: {key}"):
+        prepare(_moved(key), panel)
 
 
-def test_recorded_strategies_keep_it_only_at_today_s_value(tmp_path):
+@retired
+def test_recorded_strategies_keep_it_only_at_today_s_value(tmp_path, key):
     from research.evolution import seeding
 
-    now = CANDIDATE_SELECTION_PARAMS["max_candidates"]
+    now = CANDIDATE_SELECTION_PARAMS[key.split(".")[1]]
     floor = "candidate_selection.min_quality_score"
-    assert CAP not in seeding.domain({}) and CAP not in {r["name"] for r in seeding.registry()}
+    assert key not in seeding.domain({}) and key not in {r["name"] for r in seeding.registry()}
     with pytest.raises(ValueError, match="frozen: no effect"):
-        seeding.domain({"fields": {CAP: [10, 20]}})
-    assert seeding.canonical({CAP: now, floor: 0.1}, {}) == seeding.canonical({floor: 0.1}, {})
+        seeding.domain({"fields": {key: [10, 20]}})
+    assert seeding.canonical({key: now, floor: 0.1}, {}) == seeding.canonical({floor: 0.1}, {})
     for bad in (now + 1, None, True, float("nan")):
         with pytest.raises(ValueError, match="frozen: no effect"):
-            seeding.canonical({CAP: bad}, {})
+            seeding.canonical({key: bad}, {})
 
     path = tmp_path / "mine.yaml"
     options = {"islands": 3, "capacity": 4, "files": [path]}
     for head in ("", "genes:\n  "):
         def founder(cap, project, head=head):
-            path.write_text(f"{head}{CAP}: {cap}\n{'  ' if head else ''}{floor}: 0.1\n")
+            path.write_text(f"{head}{key}: {cap}\n{'  ' if head else ''}{floor}: 0.1\n")
             rows = seeding.founders(options | {"project": project}, 1, [])
             return next(r for r in rows if r["source"] == "manual")
 
         assert founder(now, False)["diff"] == {floor: 0.1}
         with pytest.raises(ValueError, match="frozen: no effect"):
             founder(now + 1, False)
-        assert founder(now + 1, True)["projected"] == [CAP]
+        assert founder(now + 1, True)["projected"] == [key]
+
+
+def test_a_recorded_fixed_line_has_no_percentile():
+    """Campaigns recorded the percentile as inactive when they selected on a fixed score."""
+    from research.evolution.seed_domain import split_retired
+
+    key = "candidate_selection.top_percentile"
+    fixed = {"candidate_selection.mode": "absolute", key: None}
+    assert split_retired(fixed, project=False) == ({"candidate_selection.mode": "absolute"}, [])
+    with pytest.raises(ValueError, match="frozen: no effect"):
+        split_retired({key: None}, project=False)

@@ -310,7 +310,8 @@ def test_nan_priced_position_marks_and_exits_at_last_traded_price():
         "reclaim_band": 0.0, "progress_momentum_floor": 0.10,
     }
     try:
-        sim = run_simulation(pc, get_default_params(), **_sim_kwargs())
+        sim = run_simulation(
+            pc, get_default_params(), **_sim_kwargs(exit_check_frequency_days=1))
     finally:
         if saved is None:
             EXIT_DECISION_PARAMS.pop("opportunity_cost", None)
@@ -661,9 +662,10 @@ def test_oc_enabled_override_activates_stall_exit_without_config_flip():
     }
     try:
         with_override = run_simulation(
-            pc, get_default_params(), **_sim_kwargs(oc_enabled_override=True)
+            pc, get_default_params(), **_sim_kwargs(oc_enabled_override=True, exit_check_frequency_days=1)
         )
-        without = run_simulation(pc, get_default_params(), **_sim_kwargs())
+        without = run_simulation(
+            pc, get_default_params(), **_sim_kwargs(exit_check_frequency_days=1))
     finally:
         if saved is None:
             EXIT_DECISION_PARAMS.pop("opportunity_cost", None)

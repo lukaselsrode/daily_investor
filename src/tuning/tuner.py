@@ -35,7 +35,7 @@ from .constants import (
     _current_params,
     _get_active_indices,
     oc_force_enable_for,
-    refuse_moved_max_candidates,
+    refuse_retired_moves,
     typed_exit_level_frozen_slots,
 )
 from .gauntlet import print_gauntlet_table, stress_gauntlet
@@ -432,7 +432,7 @@ def assemble_candidate_pool(
             if fitted is None:
                 continue
             if source != "random_search":
-                refuse_moved_max_candidates(fitted, incumbent_params, cid)
+                refuse_retired_moves(fitted, incumbent_params, cid)
             if cid in pool:
                 cid = f"{source}:{cid}"
             pool[cid] = {"params": fitted, "source": source}
@@ -619,9 +619,9 @@ def _load_lead_vectors(
     """Load saved .npy lead vectors (e.g. prior research candidates); unreadable
     files are skipped with a warning, never fatal.
 
-    Given the incumbent, a lead that moves a minimum hold is refused unless its sidecar says
-    the hold was searched in calendar days: before D23 the same number meant sessions. A lead
-    that moves max_candidates is refused outright (D25)."""
+    Given the incumbent, a lead that moves a minimum hold or a post-sale cooldown is refused
+    unless its sidecar says it was searched in calendar days: before D23 and D26 the same number
+    meant sessions. A lead that moves max_candidates or top_percentile is refused outright."""
     import os
 
     out: dict[str, np.ndarray] = {}
@@ -633,33 +633,40 @@ def _load_lead_vectors(
             logger.warning("Could not load lead vector %s: %s", p, exc)
             continue
         if incumbent is not None:
-            refuse_moved_max_candidates(vector, incumbent, os.path.basename(p))
-        if incumbent is not None and _hold_unit(p) != _HOLD_UNIT:
-            moved = [
-                field
-                for field, i in _CONFIG_PATH_TO_PARAM_IDX.items()
-                if field.endswith(".minimum_hold_days")
-                and i < min(len(vector), len(incumbent))
-                and vector[i] != incumbent[i]
-            ]
-            if moved:
-                raise ValueError(
-                    f"{os.path.basename(p)} moves {', '.join(moved)} and does not say that these "
-                    "are calendar days. Before D23 the simulator read them as sessions. "
-                    "Search again, or set these slots to the incumbent's values."
-                )
+            refuse_retired_moves(vector, incumbent, os.path.basename(p))
+            units = _units(p)
+            for unit, (suffixes, since) in _CALENDAR_UNITS.items():
+                moved = [
+                    field
+                    for field, i in _CONFIG_PATH_TO_PARAM_IDX.items()
+                    if field.endswith(suffixes)
+                    and i < min(len(vector), len(incumbent))
+                    and vector[i] != incumbent[i]
+                ]
+                if moved and units.get(unit) != _CALENDAR:
+                    raise ValueError(
+                        f"{os.path.basename(p)} moves {', '.join(moved)} and does not say that "
+                        f"these are calendar days. Before {since} the simulator read them as "
+                        "sessions. Search again, or set these slots to the incumbent's values."
+                    )
         out[name] = vector
     return out
 
 
-_HOLD_UNIT = "calendar_days"
+_CALENDAR = "calendar_days"
+# sidecar key -> (slots whose unit changed, the ticket that changed it)
+_CALENDAR_UNITS = {
+    "hold_unit": ((".minimum_hold_days",), "D23"),
+    "cooldown_unit": ((".cooldown_days_after_sell", ".cooldown_days_after_stopout"), "D26"),
+}
 
 
-def _hold_unit(path: str) -> str | None:
+def _units(path: str) -> dict:
     try:
-        return json.loads(Path(path).with_suffix(".json").read_text()).get("hold_unit")
-    except (OSError, ValueError, AttributeError):
-        return None
+        sidecar = json.loads(Path(path).with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return sidecar if isinstance(sidecar, dict) else {}
 
 
 def _selected_lead_path(n_days: int) -> Path:
@@ -682,7 +689,7 @@ def _lead_metadata(payload: bytes, selection_end: date) -> dict[str, str]:
     meta = {
         "selection_end": selection_end.isoformat(),
         "slot_layout": code_fingerprint(),
-        "hold_unit": _HOLD_UNIT,
+        **dict.fromkeys(_CALENDAR_UNITS, _CALENDAR),
     }
     context = json.dumps(meta, sort_keys=True).encode()
     return {**meta, "sha256": hashlib.sha256(context + payload).hexdigest()}
@@ -1115,7 +1122,7 @@ def run_auto_tune(
     # Before the searches: a refused lead must not cost hours first.
     lead_vectors = _load_lead_vectors(lead_vector_paths or [], _current_params())
     for name, vector in (extra_candidates or {}).items():
-        refuse_moved_max_candidates(np.ravel(vector), _current_params(), name)
+        refuse_retired_moves(np.ravel(vector), _current_params(), name)
 
     training_cache = {}
     with reuse_ranks():

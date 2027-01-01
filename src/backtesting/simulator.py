@@ -1546,6 +1546,9 @@ def run_simulation(
     any_weak_score_counts: bool = True,
     live_buy_passes: bool = True,
     live_candidate_pool: bool = True,
+    live_run_peak: bool = True,
+    live_exit_days: bool = True,
+    live_sale_cooldown: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1601,6 +1604,17 @@ def run_simulation(
     their type keeps out still use a place. `candidate_selection.max_candidates` (vector slot
     45) has no effect. False cuts once per rebalance to that setting, which live never reads,
     before the cooldown.
+
+    Three more live-faithful defaults (D26), False restoring the earlier simulator:
+    live_run_peak: the peak behind the trailing stop is the highest price seen on a run day
+    (a rebalance), starting at the cost of the purchase. Live stores it when it runs and no
+    other job does. The opportunity-cost stall clock reads that peak and is likewise reset on
+    run days only. False takes the highest daily close, which arms and fires sooner.
+    live_exit_days: sales happen on run days only. False adds a check on the window's last day
+    and takes the cadence of `backtest.exit_check_frequency_days`.
+    live_sale_cooldown: `cooldown_days_after_*` count CALENDAR days, and the stop-out one
+    applies after any full sale at a loss, whatever the reason, as live records it. False
+    counts sessions and applies it after a stop loss or trailing stop.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -1696,12 +1710,14 @@ def run_simulation(
     _rebal_override = rebalance_cfg_from_params(params)
     if "rebalance_frequency_days" in _rebal_override:
         rebalance_frequency_days = int(_rebal_override["rebalance_frequency_days"])
-    # Exit-evaluation cadence. Live execution sells ONLY on the weekly run — a
-    # mid-week stop breach waits for Wednesday — so daily exit checks (the
-    # legacy behavior, =1) are optimistic about crash protection. 5 mirrors the
-    # live cadence. None -> config backtest.exit_check_frequency_days.
+    # Live sells only inside its weekly run, so exits are checked on the run days and a
+    # breach in between waits. An explicit argument (1 = daily) asks another question.
     if exit_check_frequency_days is None:
-        exit_check_frequency_days = int(BACKTEST_PARAMS.get("exit_check_frequency_days", 1))
+        exit_check_frequency_days = (
+            rebalance_frequency_days
+            if live_exit_days
+            else int(BACKTEST_PARAMS.get("exit_check_frequency_days", 1))
+        )
     _dae_floors.update(exit_floors_cfg_from_params(params))
 
     # ── Contribution-timing overlay (buy-the-dip weekly contribution sizing) ──
@@ -2090,6 +2106,14 @@ def run_simulation(
     stock_weak_streak = np.zeros(n_stocks, dtype=np.int32)
     etf_shares = np.zeros(n_etfs)
 
+    def _cooling(day: int) -> np.ndarray:
+        """Names still waiting after their last sale."""
+        wait = np.where(stock_stopout, cooldown_stop, cooldown_sell)
+        if not live_sale_cooldown:
+            return day - stock_day_sold < wait
+        since = _calendar[day] - _calendar[np.maximum(stock_day_sold, 0)]
+        return (stock_day_sold >= 0) & (since < wait)
+
     def _clear_flat_positions(idx: np.ndarray) -> None:
         """Reset per-position state for names in `idx` that an overlay just sold to zero.
 
@@ -2318,6 +2342,7 @@ def run_simulation(
         if budget <= 0 or (done is None and budget < min_order):
             return 0.0
         prices_d = precomp.prices[day]
+        cooling = _cooling(day)
         eligible = candidate_mask & np.isfinite(prices_d) & (prices_d > 0)
         # Survivorship-free tradeability guard: delisted names' prices are ffilled past
         # their delist date (so holds can mark/exit) but must never be bought there.
@@ -2330,7 +2355,6 @@ def run_simulation(
             eligible &= _real_print[day]
         if done is not None or live_candidate_pool:
             # Live drops recently sold names before it ranks: they take no seat and no share.
-            cooling = day - stock_day_sold < np.where(stock_stopout, cooldown_stop, cooldown_sell)
             if done is not None:
                 eligible &= ~done
                 done |= cooling
@@ -2451,9 +2475,7 @@ def run_simulation(
                     break  # the names from here on stay available to the next pass
                 done[i] = True
 
-            days_since_sell = day - int(stock_day_sold[i])
-            required_cd = cooldown_stop if stock_stopout[i] else cooldown_sell
-            if days_since_sell < required_cd:
+            if cooling[i]:
                 cooldown_skips += 1
                 continue
             if _wash_block and _calendar[day] - stock_loss_sale[i] <= _WASH_SALE_DAYS:
@@ -2685,7 +2707,10 @@ def run_simulation(
                     cluster_id=_cls_for_buy or "",
                 )
             )
-            stock_peak[i] = max(stock_peak[i], p)
+            if not live_run_peak:
+                stock_peak[i] = max(stock_peak[i], p)
+            elif not is_add:  # live starts it at max(average cost, price); an add leaves it
+                stock_peak[i] = effective_price
             sector_exp[sector] = sector_exp.get(sector, 0.0) + alloc
             if _al_i:
                 sleeve_consumed[_al_i] = sleeve_consumed.get(_al_i, 0.0) + alloc
@@ -2863,7 +2888,9 @@ def run_simulation(
                 _term_stats["forced_liquidation_notional"] += gross
 
         _sells_before = sells_made  # a delisting above is no sale live made in this run
-        stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
+        _run_day = d % rebalance_frequency_days == 0
+        if _run_day or not live_run_peak:
+            stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
         # ── Rebalance data refresh ───────────────────────────────────────────────
         # Live refreshes the data, then sells, then buys: one vintage for the whole run.
@@ -2876,8 +2903,7 @@ def run_simulation(
             if same_run_exit_scores:
                 current_mom, current_scores, _rank01 = _mom_d, _scores_d, None
 
-        # Observe progress DAILY using today's peak and the last momentum read.
-        # Only the decision to exit a stalled position waits for the next check.
+        # Progress counts when live can see it: on run days (live_run_peak), else daily.
         if _oc_enabled:
             progress_mask = held & _progress_vec(
                 prices,
@@ -2886,12 +2912,15 @@ def run_simulation(
                 _oc_reclaim_band,
                 _oc_mom_floor,
             )
-            stock_last_progress_day = np.where(progress_mask, d, stock_last_progress_day)
+            if _run_day or not live_run_peak:
+                stock_last_progress_day = np.where(progress_mask, d, stock_last_progress_day)
 
-        # A mid-week breach waits for the next check, except on the final day.
+        # A breach between two runs waits for the next one, at the end of the window too.
         # Gate only the exit ladder: overlays, contributions and marks still run.
         _exits_today = (
-            exit_check_frequency_days <= 1 or d % exit_check_frequency_days == 0 or d == n_days - 1
+            exit_check_frequency_days <= 1
+            or d % exit_check_frequency_days == 0
+            or (not live_exit_days and d == n_days - 1)
         )
         _confirm_checkpoint = (
             _arch_confirm_arr is not None and d > 0 and d % rebalance_frequency_days == 0
@@ -3054,7 +3083,7 @@ def run_simulation(
                 cash += proceeds_i - commission_per_trade
                 is_stopout = bool(stop_loss_mask[i] or trail_mask[i])
                 stock_day_sold[i] = d
-                stock_stopout[i] = is_stopout
+                stock_stopout[i] = pct_from_avg[i] < 0 if live_sale_cooldown else is_stopout
                 if pct_from_avg[i] < 0:
                     stock_loss_sale[i] = _calendar[d]
                 if is_stopout:

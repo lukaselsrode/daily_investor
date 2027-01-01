@@ -22,7 +22,7 @@ _SIM_ONLY = {
     "candidate_selection.use_absolute_score_floor": "Require an additional absolute score floor.",
     "candidate_selection.absolute_score_floor": "Minimum composite score when the floor is enabled.",
     "candidate_selection.mode": "Select by cross-sectional percentile or absolute threshold.",
-    "candidate_selection.top_percentile": "Fraction of eligible names above the percentile cutoff.",
+    "candidate_selection.top_percentile": "Recorded campaigns only: frozen since D26, live has no such line.",
 }
 # DAE soft-exit flags/floors: simulator.py and DecisionAdjustmentEngine._evaluate_soft_exit.
 _REVIEWED = {
@@ -75,12 +75,12 @@ def retired() -> dict:
     A record naming one is still readable: at today's value it is dropped, a move is refused."""
     from tuning import constants as tc
     from tuning.genetic.ladder import FIELDS
+    from util import CANDIDATE_SELECTION_PARAMS as CS
 
     frozen = tc.one_sided_frozen_paths()
-    params = tc._current_params()
     return {
-        name: round(float(params[tc._CONFIG_PATH_TO_PARAM_IDX[name]]))
-        for name in FIELDS
+        name: CS[name.rsplit(".", 1)[1]]
+        for name in dict.fromkeys([*FIELDS, *_REVIEWED])
         if name in frozen
     }
 
@@ -90,11 +90,21 @@ def split_retired(genes: dict, project=True) -> tuple[dict, list[str]]:
 
     Without `project` a field that differs raises."""
     now = retired()
-    moved = [k for k, v in genes.items() if k in now and (type(v) is bool or v != now[k])]
+    # Recorded as inactive: a fixed line was selected instead of the percentile.
+    masked = (
+        {"candidate_selection.top_percentile"}
+        if genes.get("candidate_selection.mode") == "absolute"
+        else set()
+    )
+    moved = [
+        k
+        for k, v in genes.items()
+        if k in now and not (v is None and k in masked) and (type(v) is bool or v != now[k])
+    ]
     if moved and not project:
         raise ValueError(
-            f"{moved} frozen: no effect in live or the simulator since D25, and the record "
-            f"differs from today's config ({', '.join(f'{k}={now[k]}' for k in moved)})"
+            f"{moved} frozen: no effect in live, and the record differs from today's "
+            f"config ({', '.join(f'{k}={now[k]}' for k in moved)})"
         )
     return {k: v for k, v in genes.items() if k not in now}, moved
 
@@ -134,7 +144,7 @@ class Space:
             raise ValueError("fields must map registered names to search controls")
         unknown = fields.keys() - self.space.keys()
         if gone := sorted(unknown & retired().keys()):
-            raise ValueError(f"{gone} frozen: no effect in live or the simulator since D25")
+            raise ValueError(f"{gone} frozen: no effect in live")
         if unknown:
             raise ValueError(f"Unknown or operator-frozen fields: {sorted(map(str, unknown))}")
         self.genes: dict[str, Gene] = {}

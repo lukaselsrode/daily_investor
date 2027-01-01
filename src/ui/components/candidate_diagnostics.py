@@ -244,7 +244,7 @@ def render() -> None:
                 alt.Chart(sens)
                 .mark_line(point=True)
                 .encode(
-                    alt.X("top_percentile:Q", title="Top percentile cutoff"),
+                    alt.X("top_percentile:Q", title="Top percentile cutoff (simulator only)"),
                     alt.Y("n_candidates:Q", title="Candidates selected"),
                     tooltip=["top_percentile", "n_candidates", "score_cutoff"],
                 )

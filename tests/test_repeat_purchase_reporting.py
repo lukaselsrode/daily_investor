@@ -1,5 +1,6 @@
 """Stock fills are events, not new positions or exits. Exercise the real simulator."""
 
+from functools import partial
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -51,7 +52,6 @@ def market(monkeypatch):
         {
             **_COSTS,
             "cooldown_days_after_stopout": 1,
-            "exit_check_frequency_days": 1,
             "max_trades_per_week": 2,
         },
     )
@@ -68,6 +68,10 @@ def market(monkeypatch):
             "size_by_dollar_volume": False,
         },
     )
+    # The fixture sells on day 5, between two rebalances: ask for daily exit checks.
+    daily = partial(sim.run_simulation, exit_check_frequency_days=1)
+    monkeypatch.setattr(sim, "run_simulation", daily)
+    monkeypatch.setattr("tuning.objective.run_simulation", daily)
     return pc, params
 
 

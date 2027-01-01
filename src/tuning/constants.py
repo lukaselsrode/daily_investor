@@ -520,12 +520,22 @@ _CONFIG_PATH_TO_PARAM_IDX["scoring.factors.value.benchmark_blend"] = _VALUE_BENC
 # Keep these slots in the vector for config fidelity and offline experiments, but
 # never promote a difference that only the simulator (47/49), only live (103) or, since D25,
 # neither of them (45, max_candidates) sees: both take the pool size from
-# risk.max_sentiment_candidates.
+# risk.max_sentiment_candidates. Slot 40 (top_percentile) is the simulator's entry line; live's
+# is the fixed entry_threshold_override with its fallbacks (D26).
 _MAX_CANDIDATES_PATH = "candidate_selection.max_candidates"
 _MAX_CANDIDATES_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_MAX_CANDIDATES_PATH]  # 45
+_TOP_PERCENTILE_PATH = "candidate_selection.top_percentile"
+_TOP_PERCENTILE_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_TOP_PERCENTILE_PATH]  # 40
 _NON_PROMOTABLE_SLOTS = frozenset(
-    {_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT, _MAX_CANDIDATES_SLOT}
+    {_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT, _MAX_CANDIDATES_SLOT, _TOP_PERCENTILE_SLOT}
 )
+# Searched in the past, with the reason a move is refused now.
+_RETIRED_SLOTS = {
+    _MAX_CANDIDATES_PATH: "neither live nor the simulator reads it (D25); the pool size is "
+    "risk.max_sentiment_candidates",
+    _TOP_PERCENTILE_PATH: "live never reads it (D26); its entry line is "
+    "candidate_selection.entry_threshold_override",
+}
 
 
 def one_sided_frozen_paths() -> tuple[str, ...]:
@@ -533,17 +543,16 @@ def one_sided_frozen_paths() -> tuple[str, ...]:
     return tuple(p for p, i in _CONFIG_PATH_TO_PARAM_IDX.items() if i in _NON_PROMOTABLE_SLOTS)
 
 
-def refuse_moved_max_candidates(vector, incumbent, label: str) -> None:
-    """Raise when a saved or supplied vector moves slot 45: it was chosen for a pool size
-    live never used, and today the move would change nothing."""
-    i = _MAX_CANDIDATES_SLOT
-    if min(len(vector), len(incumbent)) > i and vector[i] != incumbent[i]:
-        raise ValueError(
-            f"{label} moves {_MAX_CANDIDATES_PATH} ({incumbent[i]:g} to {vector[i]:g}). Neither "
-            "live nor the simulator reads it since D25; the pool size is "
-            "risk.max_sentiment_candidates. Search again, or set slot "
-            f"{i} to the incumbent's value."
-        )
+def refuse_retired_moves(vector, incumbent, label: str) -> None:
+    """Raise when a saved or supplied vector moves a slot that searches used to move but that
+    live does not read: the move would not reach live."""
+    for path, why in _RETIRED_SLOTS.items():
+        i = _CONFIG_PATH_TO_PARAM_IDX[path]
+        if min(len(vector), len(incumbent)) > i and vector[i] != incumbent[i]:
+            raise ValueError(
+                f"{label} moves {path} ({incumbent[i]:g} to {vector[i]:g}), but {why}. "
+                f"Search again, or set slot {i} to the incumbent's value."
+            )
 
 
 # General exit levels that a holding's type replaces (D18): while archetype_management is
@@ -744,16 +753,15 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
             [p for p in _TYPED_EXIT_LEVEL_PATHS if _CONFIG_PATH_TO_PARAM_IDX[p] in dead],
         )
         frozen |= dead
-    if any(
-        _CONFIG_PATH_TO_PARAM_IDX[path] not in frozen
-        for _name, path, _bounds in _PS_FIELDS
-        if path != _MAX_CANDIDATES_PATH
-    ):
-        logger.warning(
-            "FROZEN for this run: %s. Neither live nor the simulator reads it (D25); the pool "
-            "size is risk.max_sentiment_candidates, which no search moves.",
-            [_MAX_CANDIDATES_PATH],
-        )
+    siblings = {
+        _MAX_CANDIDATES_PATH: [path for _name, path, _bounds in _PS_FIELDS],
+        _TOP_PERCENTILE_PATH: [
+            f"candidate_selection.{field}" for _name, field, _bounds in _CS_FILTER_FIELDS
+        ],
+    }
+    for path, family in siblings.items():
+        if any(_CONFIG_PATH_TO_PARAM_IDX[p] not in frozen for p in family if p != path):
+            logger.warning("FROZEN for this run: %s: %s.", [path], _RETIRED_SLOTS[path])
     active = [i for i in range(len(PARAM_NAMES)) if i not in frozen]
     _warn_dead_active_dimensions(active)
     return active

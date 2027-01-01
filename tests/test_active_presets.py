@@ -71,11 +71,11 @@ def test_interaction_cluster_presets_slots(searchable):
     minus anything the operator froze in config (which is authoritative)."""
     from tuning.constants import _REL_VOLUME_SLOT
     expected = {
-        "active_buy_gate":         {0, 1, 2, 3, 5, 40, 41, 42},
+        "active_buy_gate":         {0, 1, 2, 3, 5, 41, 42},
         # peer-2: momentum engine carries the appended rel_volume slot too.
         "active_momentum_engine":  {3, 10, 11, 12, 13, 14, 15, 46, _REL_VOLUME_SLOT},
         "active_exit_ladder":      {6, 7, 8, 50, 51, 52, 53, 54, 55, 56},
-        "active_breadth_turnover": {8, 40, 41, 42, 43, 44, 57, 58, 59},
+        "active_breadth_turnover": {8, 41, 42, 43, 44, 57, 58, 59},
         "active_quality_stack":    {1, 41, 48, 52},
     }
     op_frozen = _config_frozen_slots()

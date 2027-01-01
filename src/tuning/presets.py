@@ -16,7 +16,7 @@ Core scoring/exits (base slots 0-15):
   active_scoring_blends    — low-vol quality blend (slot 48, subject to config freeze)
 
 Selection / sizing / cadence (extended slots):
-  active_candidate_filters — top_percentile, min_quality, min_momentum (40-42)
+  active_candidate_filters — min_quality, min_momentum (41-42; 40 is frozen, D26)
   active_position_sizing   — max_single_position_pct, max_buys (43-44; 45 is frozen, D25)
   active_rebalance_cooldown— rebalance_frequency_days + post-sell/stopout cooldowns (57-59)
 
@@ -140,10 +140,9 @@ _PRESETS: dict[str, dict] = {
     # ── Selection / sizing / cadence ──────────────────────────────────────────
     "active_candidate_filters": {
         "summary": "Minimum scores and candidate cutoffs",
-        "description": "Candidate selection thresholds (top_percentile, min_quality_score, "
+        "description": "Candidate selection thresholds (min_quality_score, "
         "min_momentum_score). Score weights + momentum sub-weights stay frozen.",
         "unfreeze": [
-            "candidate_selection.top_percentile",
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
         ],
@@ -325,12 +324,11 @@ _PRESETS: dict[str, dict] = {
     "active_buy_gate": {
         "summary": "Entry scores and eligibility filters",
         "description": "Buy-gate cluster — what enters the book: all 4 score weights + "
-        "metric_threshold + candidate filters (top_percentile / min_quality / "
+        "metric_threshold + candidate filters (min_quality / "
         "min_momentum). Weights change the score distribution the bar/filters gate.",
         "unfreeze": [
             *_CORE_WEIGHTS,
             "metric_threshold",
-            "candidate_selection.top_percentile",
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
         ],
@@ -372,7 +370,6 @@ _PRESETS: dict[str, dict] = {
         "unfreeze": [
             "risk.max_single_position_pct",
             "risk.max_buys_per_rebalance",
-            "candidate_selection.top_percentile",
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
             "backtest.rebalance_frequency_days",

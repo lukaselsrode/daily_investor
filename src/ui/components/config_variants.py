@@ -262,7 +262,7 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
             index=0 if cs.get("mode", "percentile") == "percentile" else 1,
             key=f"{key_prefix}_cs_mode",
         )
-        _f(c2, cs, "top_percentile", "Top percentile", 0.05, 0.50, 0.15, "cs_tp")
+        _f(c2, cs, "top_percentile", "Top percentile (simulator only)", 0.05, 0.50, 0.15, "cs_tp")
         c3.caption(
             "The pool size is `risk.max_sentiment_candidates` of the loaded config, the same for "
             "every variant. `max_candidates` has no effect."

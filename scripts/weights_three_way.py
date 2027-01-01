@@ -63,7 +63,7 @@ def _fmt(w) -> str:
 def main() -> None:
     from backtesting.data_loader import load_and_precompute
     from strategy.scoring.composite import SCORING_MODEL_VERSION
-    from tuning.constants import _current_params
+    from tuning.constants import _current_params, refuse_retired_moves
     from tuning.profiles import expand_run_matrix
     from tuning.staged_tune import validate_full_windowed
 
@@ -82,6 +82,7 @@ def main() -> None:
         if weights is None:
             try:
                 params = np.load("data/gauntlet_peer3_proposed.npy").astype(float)
+                refuse_retired_moves(params, base, label)
             except Exception as exc:
                 print(f"  (skipping {label}: {exc})")
                 continue

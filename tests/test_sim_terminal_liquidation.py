@@ -224,8 +224,10 @@ def test_a_forced_sale_starts_the_ordinary_rebuy_cooldown(monkeypatch, scope):
         assert [int(t.date) for t in _dead_trades(result, "sell")] == [LIQ_DAY]
         return first in {int(t.date) for t in _dead_trades(result, "buy")}
 
-    assert bought_back(first - LIQ_DAY)
-    assert not bought_back(first - LIQ_DAY + 1)
+    days = sim._calendar_days(_panel(halt=K + 1))
+    wait = int(days[first] - days[LIQ_DAY])
+    assert bought_back(wait)
+    assert not bought_back(wait + 1)
 
 
 # ── 3. no lookahead ─────────────────────────────────────────────────────────────
