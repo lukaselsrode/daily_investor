@@ -7,9 +7,10 @@ winner through the SAME six research checks used for active stocks
 (train/val · incumbent-relative · turnover · paired random-window · multi-horizon ·
 stress gauntlet). These are not the production promotion ladder.
 
-Candidates are full param vectors with the ETF slots set (enabled=1 for tuned, 0 for
-the incumbent). Because run_simulation reads the ETF slots when scope=="etf_allocation",
-every existing gate runs an ETF candidate unchanged — no gate plumbing is duplicated.
+Candidates are full param vectors with the ETF slots set (enabled=1); the incumbent
+is the configured allocation. Because run_simulation reads the ETF slots when
+scope=="etf_allocation", every existing gate runs an ETF candidate unchanged — no gate
+plumbing is duplicated.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from .constants import (
     _ETF_REGIMES,
     _ETF_WEIGHT_SLOT_OFFSET,
     _current_params,
+    etf_seed_mismatch,
 )
 from .gauntlet import stress_gauntlet
 from .tuner import (
@@ -240,11 +242,18 @@ def run_etf_allocation_tune(
     """
     from backtesting.data_loader import load_and_precompute
 
+    incumbent = _current_params()  # the configured allocation (equal weight when disabled)
+    mismatch = etf_seed_mismatch(incumbent)
+    if mismatch:
+        raise ValueError(
+            "the ETF slots cannot express the configured allocation, so the tournament would "
+            f"compare candidates with a mix production does not trade ({mismatch})"
+        )
+
     bcfg = BACKTEST_PARAMS
     precomp = load_and_precompute(n_days, mode=mode, require_vix=True)
     train_sl, val_sl = split_price_window(precomp.prices.shape[0], bcfg.get("train_pct", 0.70))
 
-    incumbent = _current_params()  # enabled=0 → equal-weight (current behavior)
     inc_report = run_backtest_report(precomp, incumbent, train_sl, val_sl, scope=_SCOPE)
 
     # Candidate pool (configured_only): baselines + constrained random search.

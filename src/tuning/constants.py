@@ -469,8 +469,8 @@ def contribution_timing_cfg_from_params(params) -> dict:
 # never perturb an active-stock tune. Layout: 1 enabled flag + (3 regimes × 7 buckets)
 # raw bucket weights, normalized within each regime at decision time. The simulator
 # reads these (via etf_alloc_params_from_params) when scope == "etf_allocation".
-# Defaults are a VALID core-heavy allocation (core 0.40, satellites 0.10 each) so a
-# seed perturbation starts inside the constraint set (min_core_market 0.40, caps).
+# The slots are seeded from the config's own ETF mix (_etf_seed_weights); the code
+# default below (a VALID core-heavy mix) only stands in where the config has none.
 _ETF_REGIMES: tuple[str, ...] = ("bullish", "neutral", "defensive")
 _ETF_BUCKETS: tuple[str, ...] = (
     "core_market",
@@ -551,6 +551,46 @@ def etf_alloc_params_from_params(params) -> dict | None:
         "mode": "regime_weights",
         "regime_weights": regime_weights,
     }
+
+
+def _etf_seed_weights() -> dict[str, dict[str, float]]:
+    """{regime: {bucket: weight}}: the mix production trades, as far as the slots can say it.
+
+    static_weights: the per-ETF default_weights summed by bucket. regime_weights: the
+    configured mix, an absent bucket being 0 as it is live. No mix on file: code default.
+    """
+    p = ETF_ALLOCATION_PARAMS
+    mixes = {r: (p.get("regime_weights") or {}).get(r) or {} for r in _ETF_REGIMES}
+    if p.get("mode") == "static_weights":
+        static = p.get("default_weights") or {}
+        members = p.get("buckets") or {}
+        mix = {b: sum(static.get(e) or 0.0 for e in members.get(b, ())) for b in _ETF_BUCKETS}
+        mixes = {r: mix if any(mix.values()) else {} for r in _ETF_REGIMES}
+    return {
+        r: {b: float(mix.get(b, 0.0)) for b in _ETF_BUCKETS} if mix else dict(_ETF_BUCKET_DEFAULT)
+        for r, mix in mixes.items()
+    }
+
+
+def etf_seed_mismatch(params) -> str | None:
+    """Why the ETF slots of `params` do not trade the configured allocation, or None.
+
+    The slots hold seven bucket weights, split equally inside a bucket. A config with
+    unequal weights inside one, or with an ETF outside them, cannot be written that way.
+    """
+    from portfolio.etf_allocation import etf_target_weights
+
+    universe = list(ETF_ALLOCATION_PARAMS["configured_universe"])
+    slots = etf_alloc_params_from_params(params)
+    for r in _ETF_REGIMES:
+        want = etf_target_weights(r, universe)
+        got = etf_target_weights(r, universe, params=slots)
+        off = [e for e in universe if abs(want.get(e, 0.0) - got.get(e, 0.0)) > 1e-9]
+        if off:
+            return f"{r}: " + ", ".join(
+                f"{e} {got.get(e, 0.0):.4f} instead of {want.get(e, 0.0):.4f}" for e in off
+            )
+    return None
 
 
 def _etf_weight_slot_indices() -> set[int]:
@@ -744,7 +784,12 @@ def _float_or_zero(read) -> float:
         return 0.0
 
 
-def _current_params() -> np.ndarray:
+def _current_params(etf_seed_from_config: bool = True) -> np.ndarray:
+    """The live config as a full parameter vector.
+
+    etf_seed_from_config=False is the "before" arm of D17: ETF weight slots from
+    etf_allocation.regime_weights and the code default, whatever mode production runs.
+    """
     sw = SCORE_WEIGHTS
     mi_w = SCORING_PARAMS["momentum_inputs"]["weights"]
     mom_sub = [
@@ -829,14 +874,14 @@ def _current_params() -> np.ndarray:
         _or_mid((_ct_wts if ".weights." in _path else _ct_mult).get(_path.split(".")[-1]), _bnd)
         for _name, _path, _bnd in _CT_FIELDS
     ]
-    # ETF-allocation slots — incumbent is the historical equal-weight behavior, so the
-    # enabled flag is 0.0 (the weight slots carry a VALID core-heavy default so that a
-    # candidate seeded from the incumbent and flipped to enabled=1 starts in-bounds).
+    # ETF-allocation slots: the flag and the mix production trades, so that the
+    # etf_allocation scope scores a real incumbent.
+    etf_seed = _etf_seed_weights()
+    if not etf_seed_from_config:
+        _cfg_rw = ETF_ALLOCATION_PARAMS.get("regime_weights", {}) or {}
+        etf_seed = {r: {**_ETF_BUCKET_DEFAULT, **(_cfg_rw.get(r) or {})} for r in _ETF_REGIMES}
     etf_tail: list[float] = [float(ETF_ALLOCATION_PARAMS.get("enabled", False))]
-    for _r in _ETF_REGIMES:
-        _cfg_rw = (ETF_ALLOCATION_PARAMS.get("regime_weights", {}) or {}).get(_r, {}) or {}
-        for _b in _ETF_BUCKETS:
-            etf_tail.append(float(_cfg_rw.get(_b, _ETF_BUCKET_DEFAULT[_b])))
+    etf_tail += [float(etf_seed[_r][_b]) for _r in _ETF_REGIMES for _b in _ETF_BUCKETS]
     # peer-2 scoring add-on slots — seeded from live config (0.0 = off).
     addon_tail: list[float] = [
         float(mi_w.get("rel_volume", 0.0)),
