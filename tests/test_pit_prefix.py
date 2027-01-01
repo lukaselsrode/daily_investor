@@ -228,13 +228,14 @@ def test_loader_uses_historical_liquidity_not_snapshot(local_history, filings, m
 def test_share_adv_drop_blocks_adds_not_held_scores_or_exits(local_history, monkeypatch):
     _, series, frame = local_history
     monkeypatch.setitem(simulator.RISK_LIMITS, "min_dollar_volume", 1_000_000)
-    series["B"]["volume"] = 500_000
+    # A share or two of daily variation: an exact (close, volume) repeat is vendor padding (D11).
+    series["B"]["volume"] = 500_000 + np.arange(len(frame))
 
     def load(floor):
         return data_loader.load_and_precompute(len(frame), survivorship_free=True, min_volume=floor)
 
     before = load(500_000)
-    series["B"].loc[frame.index[15:], "volume"] = 100_000  # Still clears the dollar floor.
+    series["B"].loc[frame.index[15:], "volume"] = 100_000 + np.arange(9)  # Still clears the dollar floor.
     after = load(500_000)
     control = load(0)
     params = simulator.get_default_params()[:16].copy()

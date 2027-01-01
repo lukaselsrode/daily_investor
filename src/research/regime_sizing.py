@@ -228,7 +228,16 @@ def run_single_window(
     commission_per_trade: float = 0.0,
     rebalance_frequency_days: int = 5,
     scope: BacktestScope = "overall_strategy",
+    regime_max_buys: bool = False,
 ) -> WindowResult:
+    """One window on the real simulator.
+
+    regime_max_buys=False (default here, unlike run_simulation): slot 44 of `params` IS
+    the buy limit under test. Windows sit inside one regime, so the simulator's own rule
+    (replace slot 44 with `regime.<label>.max_buys_override`) would give every variant
+    the same limit. The defensive buy gate still applies: in defensive windows no stock
+    is bought, so only index_pct can separate variants there.
+    """
     end = int(start) + int(window_days)
     s = slice(int(start), end)
     win_precomp = slice_window_precomp(precomp, s)
@@ -241,6 +250,7 @@ def run_single_window(
         weekly_contribution=weekly_contribution,
         rebalance_frequency_days=rebalance_frequency_days,
         scope=scope,
+        regime_max_buys=regime_max_buys,
     )
     bench_arr = precomp.benchmark_prices[s]
     if len(bench_arr) >= 2 and np.isfinite(bench_arr).all() and bench_arr[0] > 0:
@@ -331,6 +341,8 @@ def run_regime_sizing_grid_on_starts(
     starts_arr = np.asarray(starts, dtype=int)
     for variant in variants:
         params = build_sizing_params(base_params, variant)
+        # A variant that sets no limit (or a vector without slot 44) keeps the regime's own.
+        sets_limit = variant.max_buys is not None and len(params) > 44
         window_results: list[WindowResult] = []
         for window_id, start in enumerate(starts_arr):
             wr = run_single_window(
@@ -344,6 +356,7 @@ def run_regime_sizing_grid_on_starts(
                 commission_per_trade=commission_per_trade,
                 rebalance_frequency_days=rebalance_frequency_days,
                 scope=scope,
+                regime_max_buys=not sets_limit,
             )
             wr.window_id = window_id
             window_results.append(wr)

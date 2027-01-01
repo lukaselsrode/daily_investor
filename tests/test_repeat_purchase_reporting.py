@@ -118,10 +118,15 @@ def test_pre_reporting_baseline(market, monkeypatch):
     assert make_objective(pc, **_COSTS)(params) == pytest.approx(9.000555282478079, rel=1e-12)
 
 
-def test_fills_include_capped_adds_costs_and_weighted_basis(market):
+@pytest.mark.parametrize("routing", [None, "hold_in_sleeve"])
+def test_fills_include_capped_adds_costs_and_weighted_basis(market, routing):
+    # routing=None is the overall_strategy default since D02 (carried cash re-split like
+    # live); "hold_in_sleeve" is the accounting this test was written against.
     pc, _ = market
     trace = []
-    result = sim.run_simulation(*market, **_COSTS, accounting_trace=trace)
+    result = sim.run_simulation(
+        *market, **_COSTS, accounting_trace=trace, carried_cash_routing=routing
+    )
     buys = [t for t in result.trade_log if t.side == "buy"]
     assert len(buys) == 8
     assert all(isinstance(t, TradeRecord) for t in buys)
@@ -154,6 +159,9 @@ def test_fills_include_capped_adds_costs_and_weighted_basis(market):
         assert t.avg_cost_after == pytest.approx(basis[symbol] / shares[symbol])
     for day in (0, 2, 4, 6):
         budget = 750 if day == 0 else trace[day - 1]["cash"] + 225
+        if routing is None and day:
+            # D02: the ETF leg is the routed amount, no longer 25% of the contribution.
+            budget = trace[day - 1]["cash"] + 300 - trace[day]["etf_bought"]
         debit = sum(t.amount + t.commission for t in buys if int(t.date) == day)
         assert trace[day]["cash"] == pytest.approx(budget - debit)
         # Both names hit the position cap. Check each allocation against the pre-buy mark.

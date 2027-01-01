@@ -12,9 +12,11 @@ Design choices (v1, documented):
 - Point-in-time membership = price availability. A name is selectable on date D iff it has an
   adjusted price on D; dead names' series naturally end at delisting.
 - Delisting handling = trailing forward-fill to the final price. A held position marks at its last
-  traded value (bankruptcy → ~0 captured; acquisition → deal price). A per-day `tradeable` mask
-  (True only on a NATIVE price print) is returned alongside, so the simulator can refuse to
-  BUY a name after its delist date even though its ffilled price stays finite.
+  traded value; deal consideration and bankruptcy recovery are not modelled. A per-day
+  `tradeable` mask (True only on a NATIVE price print) is returned alongside, so the simulator can refuse to
+  BUY a name after its delist date even though its ffilled price stays finite. The simulator
+  closes a held position after a grace without a real print, at its last real close
+  (run_simulation, terminal_liquidation); the forward-fill only marks it until then.
 - Dead-name fundamentals = cross-sectional MEDIAN of the alive universe (computed at assemble
   time) for quality/income/pe/pb. We don't have point-in-time fundamentals for delisted names;
   zero looked "neutral" but sat below the live min_quality_score buy gate (0.38), so every dead

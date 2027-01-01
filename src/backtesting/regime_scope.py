@@ -158,6 +158,7 @@ def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:
         vix_prices=_opt(precomp.vix_prices),
         tradeable_mask_daily=_opt(precomp.tradeable_mask_daily),
         share_adv_mask_daily=_opt(precomp.share_adv_mask_daily),
+        real_print_mask_daily=_opt(precomp.real_print_mask_daily),
         # Point-in-time factor panels: _pit_or_static indexes these by the WINDOW-relative
         # day, so leaving them unsliced made every window at offset > 0 score on the
         # fundamentals of the full load's first days (tests/test_slice_precomp_complete.py

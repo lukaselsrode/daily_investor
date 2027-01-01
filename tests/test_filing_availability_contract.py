@@ -397,7 +397,9 @@ def test_mixed_credible_and_floored_vintages_inside_one_window(cache):
     assert set(rows["_avail_basis"]) == {
         fa.BASIS_FILED, fa.BASIS_FLOOR_INTERIM, fa.BASIS_FLOOR_LONG, fa.BASIS_ORDER_CAP,
     }
-    # A capped row is never the newest period of a cell: its evidence arrives with it.
+    # In THIS fixture a capped row is never the newest period of a cell (its evidence is
+    # the next fiscal period and arrives with it). That is not general: see
+    # tests/test_served_state_contract.py for a capped row that is.
     tl = FundamentalsCache(fa.AVAILABILITY_RESEARCH).timeline("ALT")
     assert set(tl["_income_basis"].dropna().astype(int)) == {
         fa.BASIS_FILED, fa.BASIS_FLOOR_INTERIM, fa.BASIS_FLOOR_LONG,
@@ -552,6 +554,7 @@ def test_vector_counts_each_served_cell_once_per_contract(cache, caplog):
         fa.BASIS_NAMES[fa.BASIS_ACCEPTED_LATER]: 0,
         fa.BASIS_NAMES[fa.BASIS_FLOOR_INTERIM]: 0,
         fa.BASIS_NAMES[fa.BASIS_FLOOR_LONG]: 1,
+        fa.BASIS_NAMES[fa.BASIS_ORDER_CAP]: 0,
     }
     caps = panels["market_caps_daily"][:, 1]
     assert np.isnan(caps[0]) and caps[1] == PRICE * 1003.0

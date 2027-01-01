@@ -81,6 +81,8 @@ class WindowResult:
     # Active-sleeve turnover (trade notional / avg sleeve value); None when the
     # simulator does not expose it.
     active_turnover: float | None = None
+    # SimResult.terminal_liquidation of this window (D11 counters).
+    terminal_liquidation: dict | None = None
 
 
 @dataclass
@@ -523,6 +525,7 @@ def random_window_backtest(
                         else None
                     ),
                     active_turnover=getattr(sim, "active_turnover_estimate", None),
+                    terminal_liquidation=getattr(sim, "terminal_liquidation", None),
                 )
             )
             if _scan is not None:

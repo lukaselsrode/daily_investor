@@ -114,6 +114,11 @@ class PrecomputedData(NamedTuple):
     # (n_days, n_stocks) bool — PIT buy eligibility on trailing share ADV through d-1.
     # None when the floor is disabled or applied at universe load. Never masks held scores.
     share_adv_mask_daily: np.ndarray | None = None
+    # (n_days, n_stocks) bool — a REAL trade: native print, positive volume, not an exact
+    # repeat of the row before (simulator.real_print_panel). Narrower than
+    # tradeable_mask_daily, which also accepts vendor-padded rows and stays the peer pool for
+    # scoring. Gates buys and dates the terminal liquidation. None → run_simulation derives it.
+    real_print_mask_daily: np.ndarray | None = None
 
 
 @dataclass(kw_only=True)
@@ -226,6 +231,9 @@ class SimResult:
     repeat_buy_amount: float = 0.0
     # Exact time-weighted path used for performance metrics, not the cash balance.
     ca_equity_curve: np.ndarray = field(default_factory=lambda: np.array([]))
+    # Ended price series (D11): forced liquidations, frozen position-value-days, padded rows.
+    # Keys documented where run_simulation builds the dict.
+    terminal_liquidation: dict | None = None
 
     @property
     def buy_count(self) -> int:

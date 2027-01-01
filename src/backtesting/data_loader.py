@@ -23,7 +23,7 @@ from util import (
     read_data_as_pd,
 )
 
-from .simulator import _col_arr, _momentum_score_warmup_vec
+from .simulator import _col_arr, _momentum_score_warmup_vec, real_print_panel
 from .types import PrecomputedData
 
 # Convenience aliases for backward-compat with old code that read flat dict keys
@@ -738,6 +738,9 @@ def load_and_precompute(
         vix_prices=vix_prices,
         tradeable_mask_daily=tradeable_mask_daily,
         share_adv_mask_daily=share_adv_mask_daily,
+        real_print_mask_daily=real_print_panel(
+            stock_prices, dollar_volume_daily, tradeable_mask_daily
+        ),
         dates=tuple(str(pd.Timestamp(d).date()) for d in closes.index),
     )
     # Attach point-in-time regime labels computed on the FULL load, where the 200-day MA

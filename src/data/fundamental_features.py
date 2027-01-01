@@ -163,9 +163,16 @@ def _periods_per_year(df: pd.DataFrame) -> int:
 # quarters, or two consecutive halves for a half-year filer. "Consecutive" is read off
 # the period ends, not the labels (the vendor files halves as Q2/Q4, so a skipped label
 # proves nothing): every step between neighbouring period ends inside the window must
-# be one cadence step. The bands hold 52/53-week calendars (12-, 13-, 14- and 16-week
-# quarters: 84-112 days) and reject a missing period (a quarter step of ~182 days), a
-# stub period after a change of fiscal year end, and two rows on one period end.
+# be one cadence step. The quarter band holds 12-, 13-, 14- and 16-week quarters
+# (84-112 days) and rejects a missing period (a quarter step of ~182 days), a stub
+# period after a change of fiscal year end, and two rows on one period end.
+# KNOWN LIMIT: it does NOT hold every 52/53-week calendar. A filer whose long quarter
+# is 16 weeks reports a 17-week quarter (119 days) in a 53-week year; 119 > 115, so
+# that year's windows are refused and the previous consecutive year is HELD (correct
+# but old; nothing wrong is summed). Measured on the training panel: 6 steps in three
+# names (PEP, AZO, HCCI), 65 priced cells. Widening the band to 119 would also admit
+# 18 other 116-119-day steps, some of them real four-month transition periods; it
+# changes panel cells and is a separate, deliberate decision.
 # There is no annual fallback: the cache has no full-year rows (4 names with yearly
 # spacing carry Q4 labels and cannot be told from a filer missing three quarters).
 _STEP_BAND_DAYS = {4: (70, 115), 2: (150, 215)}
@@ -639,6 +646,38 @@ def _timeline_row_asof(
     if (a_ts - pd.Timestamp(row.get("_income_fd", row["_fd"]))).days > max_age_days:
         return None
     return row
+
+
+def timeline_rows_asof(
+    tl: pd.DataFrame | None, grid: np.ndarray, max_age_days: int = _MAX_FILING_AGE_DAYS
+) -> tuple[np.ndarray, np.ndarray]:
+    """`_timeline_row_asof` for a whole date grid: (served mask, row position per date).
+
+    One rule for every vector consumer: the row is the latest event STRICTLY before the
+    date, it must be `_covered`, and its age is measured from `_income_fd` (the
+    availability of the newest income period of the SERVED state), never from the
+    event's own `_fd`. Under the research policy a state held by the contiguity rule is
+    re-stamped at every later event; aging the event instead would keep a held year
+    alive for as long as the filer keeps filing. Positions are clipped to a valid row
+    and are meaningful only where the mask is True.
+    """
+    grid = np.asarray(grid, dtype="datetime64[ns]")
+    if tl is None or tl.empty:
+        return np.zeros(len(grid), dtype=bool), np.zeros(len(grid), dtype=np.intp)
+    fd = pd.to_datetime(tl["_fd"]).to_numpy().astype("datetime64[ns]")
+    pos = np.searchsorted(fd, grid, side="left") - 1
+    safe = np.clip(pos, 0, len(fd) - 1)
+    clock = (
+        pd.to_datetime(tl["_income_fd"]).to_numpy().astype("datetime64[ns]")
+        if "_income_fd" in tl
+        else fd
+    )
+    # whole elapsed days, floored: the scalar lookup's `Timedelta.days`
+    age = np.floor((grid - clock[safe]) / np.timedelta64(1, "D"))
+    served = (pos >= 0) & (age <= max_age_days)
+    if "_covered" in tl:
+        served &= tl["_covered"].to_numpy().astype(bool)[safe]
+    return served, safe
 
 
 def compute_fundamental_features_asof(

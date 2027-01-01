@@ -20,6 +20,11 @@ full-universe mapping starved the eligible pool 225 -> 36 when peer-3 stopped
 burying illiquid ADRs inside quality. EXIT floors judge held (liquid) positions;
 archetype floors judge candidates post-gate — same rule.
 
+SCORING RULE: the thresholds gate LIVE scores, so the statement cache is the LIVE
+filing-availability policy (raw vendor stamps, four newest rows), not the research one.
+Point SNAPSHOT / ASOF at the CURRENT snapshot before running: on a past date the live
+policy can admit a placeholder-stamped filing before it was public.
+
 Safety checks printed at the end:
   1. entry-gate pass count old vs new within ±10%
   2. top-12 candidate Jaccard overlap
@@ -51,7 +56,8 @@ def _ecdf_map(old: pd.Series, new: pd.Series, threshold: float) -> tuple[float, 
 
 
 def main() -> None:
-    from data.fundamental_features import add_fundamental_features
+    from data.filing_availability import AVAILABILITY_LIVE
+    from data.fundamental_features import FundamentalsCache, add_fundamental_features
     from strategy.scoring.composite import compute_metric
     from util import SCORE_WEIGHTS, SCORING_PARAMS
 
@@ -61,7 +67,10 @@ def main() -> None:
         "momentum_score", "value_metric", "dividend_yield",
     ]].copy()
 
-    add_fundamental_features(df, ASOF)
+    # LIVE policy on purpose (the one exception to the D04 research contract): these
+    # thresholds gate live scores, so percentiles must be matched on the scores live
+    # produces. ASOF must be the current snapshot's date (see SCORING RULE).
+    add_fundamental_features(df, ASOF, FundamentalsCache(AVAILABILITY_LIVE))
     neutral = df.copy()
     compute_metric(neutral, SCORE_WEIGHTS, SCORING_PARAMS)              # regime-neutral
 

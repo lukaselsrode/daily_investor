@@ -70,9 +70,9 @@ def build_feature_matrix(symbols: list[str], grid: np.ndarray) -> dict[str, np.n
     read per symbol (vectorized searchsorted over the date grid)."""
     from data.fundamental_features import (
         _DIV_STREAK_MAX_GAP_DAYS,
-        _MAX_FILING_AGE_DAYS,
         FundamentalsCache,
         dividend_streak_at_ex,
+        timeline_rows_asof,
     )
 
     feats = ("roe_ttm", "gross_margin_ttm", "gm_trend_yoy", "debt_to_assets",
@@ -87,17 +87,14 @@ def build_feature_matrix(symbols: list[str], grid: np.ndarray) -> dict[str, np.n
     from data.filing_availability import AVAILABILITY_RESEARCH
 
     cache = FundamentalsCache(AVAILABILITY_RESEARCH)
-    max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
     gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
     t0 = time.time()
     for j, sym in enumerate(symbols):
         tl = cache.timeline(sym)
         if tl is not None and len(tl):
-            fd = pd.to_datetime(tl["_fd"]).to_numpy()
-            pos = np.searchsorted(fd, grid, side="left") - 1
-            valid = pos >= 0
-            safe = np.clip(pos, 0, len(fd) - 1)
-            fresh = valid & ((grid - fd[safe]) <= max_age)
+            # Served-cell rule shared with the panel builder and the scalar lookup:
+            # `_covered`, and age from `_income_fd` (the served state), not the event.
+            fresh, safe = timeline_rows_asof(tl, grid)
             for c in feats:
                 if c in tl.columns:
                     out[c][fresh, j] = tl[c].to_numpy()[safe[fresh]]

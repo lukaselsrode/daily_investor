@@ -166,3 +166,70 @@ def test_run_regime_sizing_grid_on_starts_uses_identical_starts_for_variants(mon
     ]
     assert results[0].summary.n_windows == 2
     assert results[1].summary.n_windows == 2
+
+
+# ── the variant's buy limit must reach the real simulator (D10 correction C1) ──
+
+
+def _real_neutral_market(monkeypatch, label="neutral"):
+    """Ten equal names on a flat tape, every session labelled `label`; one pass can fill
+    more names than any variant's limit. Returns (precomp, 60-slot vector, sim results)."""
+    import backtesting.simulator as sim
+    import util
+    from research import regime_sizing
+    from tests.test_backtest_fixes import _make_precomp, _permissive_cs
+    from tests.test_regime_derisk_overlay import _no_exit_params
+    from tuning.constants import _current_params
+
+    n_days, n = 12, 10
+    monkeypatch.setattr(sim, "CANDIDATE_SELECTION_PARAMS", _permissive_cs())
+    monkeypatch.setattr(sim, "RISK_LIMITS", {
+        **sim.RISK_LIMITS, "min_order_amount": 10, "max_single_position_pct": 0.02,
+        "max_sector_pct": 1.0, "min_candidate_allocation_pct": 0.0})
+    monkeypatch.setattr(
+        util, "CONCENTRATION_LIMIT_PARAMS", {**util.CONCENTRATION_LIMIT_PARAMS, "enabled": False})
+    pc = _make_precomp(
+        n_days, n, sector_labels=[f"S{i}" for i in range(n)],
+        etf_symbols=["ETF"], etf_prices=np.full((n_days, 1), 50.0))
+    pc = pc._replace(regime_labels_daily=np.array([label] * n_days, dtype=object))
+
+    params = _current_params().copy()
+    head = _no_exit_params(index_pct=0.5)
+    params[: len(head)] = head
+    params[40:44] = [1.0, -999.0, -999.0, 0.02]  # percentile, quality and momentum floors, position cap
+    params[45] = n
+
+    sims = []
+    real = regime_sizing.run_simulation
+
+    def spy(*args, **kwargs):
+        sims.append(real(*args, **kwargs))
+        return sims[-1]
+
+    monkeypatch.setattr(regime_sizing, "run_simulation", spy)
+    return pc, params, sims
+
+
+def _day0_fills(result):
+    return sum(t.side == "buy" and int(t.date) == 0 for t in result.trade_log)
+
+
+def test_buy_limit_variants_fill_their_own_limit_on_the_real_simulator(monkeypatch):
+    """The regime override of the shipped config must not replace the limit under test."""
+    from research.regime_sizing import SizingVariant, run_regime_sizing_grid_on_starts
+
+    pc, params, sims = _real_neutral_market(monkeypatch)
+    limits = [4, 6, 8]
+    run_regime_sizing_grid_on_starts(
+        pc, params, [SizingVariant(f"b{k}", 0.5, k) for k in limits], np.array([0]), 12)
+    assert [_day0_fills(r) for r in sims] == limits
+
+
+def test_variant_without_a_buy_limit_keeps_the_live_regime_cap(monkeypatch):
+    from portfolio.manager import PortfolioManager
+    from research.regime_sizing import SizingVariant, run_regime_sizing_grid_on_starts
+
+    pc, params, sims = _real_neutral_market(monkeypatch)
+    run_regime_sizing_grid_on_starts(
+        pc, params, [SizingVariant("index_only", 0.5)], np.array([0]), 12)
+    assert _day0_fills(sims[0]) == PortfolioManager._resolve_regime_params("neutral")[1]

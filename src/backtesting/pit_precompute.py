@@ -238,7 +238,7 @@ def _build_panels(
     tradeable_mask_daily,
     ordered_map,
 ):
-    from data.filing_availability import BASIS_FILED, BASIS_NAMES, BASIS_ORDER_CAP
+    from data.filing_availability import BASIS_FILED, BASIS_NAMES
     from data.fundamental_features import (
         _DIV_STREAK_MAX_GAP_DAYS,
         _MAX_FILING_AGE_DAYS,
@@ -520,8 +520,9 @@ def _build_panels(
     )
     logger.info(
         "PIT filing availability (served rebalance cells by basis of the newest income period): %s",
-        # A capped row is never the newest period: its evidence arrives with it.
-        {n: int(basis_cells[c]) for c, n in BASIS_NAMES.items() if c != BASIS_ORDER_CAP},
+        # Every basis is logged, so the counts sum to the served cells. A capped row
+        # CAN be the newest income period of a served cell (its evidence shares its date).
+        {n: int(basis_cells[c]) for c, n in BASIS_NAMES.items()},
     )
     logger.info(
         "PIT TTM windows (rebalance cells whose newest income period cannot close a consecutive "

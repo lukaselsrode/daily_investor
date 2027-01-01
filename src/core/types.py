@@ -39,6 +39,7 @@ class TradeRecord:
         "harvest_exit",
         "trim_exit",
         "opportunity_cost",
+        "delisted_or_acquired",  # simulator only: the price series ended (D11)
         "regime",
         "",
     ] = ""

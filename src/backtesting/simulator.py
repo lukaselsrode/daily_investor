@@ -21,6 +21,7 @@ from util import (
     HARVEST_PARAMS,
     INDEX_PCT,
     METRIC_THRESHOLD,
+    REBALANCE_PARAMS,
     REGIME_PARAMS,
     RISK_LIMITS,
     SCORE_WEIGHTS,
@@ -337,9 +338,12 @@ def _momentum_score_multifactor_vec(
     # pool (a 2022 delisting parked at the bottom of every later day's momentum ranks
     # inflates alive names' rank scores against the ABSOLUTE min_momentum floor).
     # Exclude non-alive names from every rank input (NaN → out of the pool), then
-    # hard-floor their own momentum to -1.0 so held zombies still trip the
-    # score-based exit legs instead of going NaN-silent. tradeable_mask_daily is
-    # None on static loads/tests → behavior byte-identical to the ungated path.
+    # hard-floor their own momentum to -1.0 so a held dead name has a DEFINED score
+    # instead of a NaN one. That floor does NOT sell it: under the production weights the
+    # dead-name composite (-0.10) sits between sell_weak_value_below and
+    # hard_exit_score_below, so the exit tree answers REVIEW/WATCH. What closes the
+    # position is the terminal liquidation in run_simulation (D11). tradeable_mask_daily
+    # is None on static loads/tests → behavior byte-identical to the ungated path.
     _alive_daily = getattr(precomp, "tradeable_mask_daily", None)
     alive = _alive_daily[day].astype(bool) if _alive_daily is not None else None
 
@@ -415,7 +419,7 @@ def _momentum_score_multifactor_vec(
 
     score = np.clip(score, cfg["clamp_low"], cfg["clamp_high"])
     if alive is not None:
-        # Held zombies keep a defined, floor-tripping momentum (never NaN-silent).
+        # Held dead names keep a defined momentum (never NaN-silent); see above.
         score = np.where(alive, score, -1.0)
     return score
 
@@ -658,6 +662,40 @@ def trailing_dollar_volume_panel(dollar_volume_daily: np.ndarray) -> np.ndarray:
     )
 
 
+# Consecutive sessions without a real print a HELD name may go through before the simulator
+# treats its series as ended (D11). Ten trading days is the longest trading suspension the
+# SEC can order in one step (Exchange Act 12(k)), so a shorter silence is not evidence of
+# an ending. On the frozen cache up to 2025-06-04, 121 of the 134 gaps of liquid names that
+# later resumed were ten sessions or shorter.
+TERMINAL_GRACE_SESSIONS = 10
+
+
+def real_print_panel(
+    prices: np.ndarray,
+    dollar_volume_daily: np.ndarray | None,
+    tradeable_mask_daily: np.ndarray | None,
+) -> np.ndarray:
+    """(n_days, n_stocks) bool: did the name really trade on day d?
+
+    True on a native positive close with positive volume that is not an exact (close,
+    volume) repeat of the PREVIOUS ROW: vendors pad a series after the last trade with
+    zero-volume or repeated rows. Row d reads rows d-1 and d only, so the panel is causal.
+    Built on the FULL load (a sliced window has no row before its first). Without volume
+    data only the native close can be judged.
+    """
+    px = np.asarray(prices, dtype=np.float64)
+    real = np.isfinite(px) & (px > 0)
+    if tradeable_mask_daily is not None:
+        real &= np.asarray(tradeable_mask_daily, dtype=bool)
+    if dollar_volume_daily is not None:
+        dv = np.asarray(dollar_volume_daily, dtype=np.float64)
+        with np.errstate(invalid="ignore"):
+            real &= np.isfinite(dv) & (dv > 0)
+        # Same close and same close x volume ⇔ same (close, volume).
+        real[1:] &= ~((px[1:] == px[:-1]) & (dv[1:] == dv[:-1]))
+    return real
+
+
 def _liquidity_gate(precomp: PrecomputedData, day: int, n: int) -> np.ndarray:
     """Mirror of the live `risk.min_dollar_volume` buy gate (portfolio/manager pre-filter
     + portfolio/risk): True where trailing 21d dollar volume through day-1 clears the floor.
@@ -885,9 +923,12 @@ def select_candidates(
     *,
     mom_scores: np.ndarray | None = None,
     include_diagnostics: bool = True,
+    real_print_row: np.ndarray | None = None,
 ) -> tuple[np.ndarray, CandidatePoolDiagnostics | None]:
     """
     Choose the buy-eligible candidate mask.
+    real_print_row (row `day` of real_print_panel) keeps vendor-padded rows out of the
+    entry universe; None applies no such filter.
     Returns (candidate_mask, diagnostics). Rebalances can opt out of the
     day-zero report and receive None in the second slot.
     """
@@ -924,6 +965,8 @@ def select_candidates(
     entry_universe = _alive_daily[day] if _alive_daily is not None else np.ones(n, dtype=bool)
     if precomp.share_adv_mask_daily is not None:
         entry_universe = entry_universe & precomp.share_adv_mask_daily[day]
+    if real_print_row is not None:
+        entry_universe = entry_universe & real_print_row
 
     valid = np.isfinite(composite_scores) & entry_universe
     if mode == "percentile":
@@ -1350,9 +1393,42 @@ def run_simulation(
     scope: str = "overall_strategy",
     accounting_trace: list | None = None,
     oc_enabled_override: bool | None = None,
+    carried_cash_routing: str | None = None,
+    defensive_buy_gate: bool = True,
+    regime_max_buys: bool = True,
+    terminal_liquidation: bool = True,
+    terminal_grace_sessions: int = TERMINAL_GRACE_SESSIONS,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
+
+    terminal_liquidation=True (default): a held name with no real print (real_print_panel)
+    for more than `terminal_grace_sessions` consecutive sessions is sold on that session at
+    its last real close, exit_type "delisted_or_acquired", and names are never bought on a
+    vendor-padded row. The decision reads prints up to that session only. The proceeds are
+    ordinary carried cash of the scope, not same-run exit proceeds (live did not sell; the
+    broker's payout is simply in the next run's pool). NOT MODELLED: deal consideration,
+    acquirer shares, bankruptcy recovery and payout delay. False reproduces the pre-D11
+    simulator, which carried such a holding at its last cached close to the end of the run.
+    `SimResult.terminal_liquidation` counts both sides in either arm.
+
+    regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
+    by `regime.<label>.max_buys_override` on a session with that label, as live
+    `_resolve_regime_params` does (neutral: 4 instead of 8 in the shipped config). False
+    reproduces the pre-D10 simulator (one cap in every regime).
+
+    defensive_buy_gate=True (default, live-faithful): no stock buy on a session whose
+    regime label is "defensive" — live `buy_cycle` returns before any candidate work in
+    that regime, unconditionally (no config key). ETF buys of the contribution, exits
+    and marks still run; the unspent stock budget follows the scope's cash routing.
+    Pass False to reproduce the pre-D08 simulator as a "before" arm.
+
+    carried_cash_routing=None (default) takes the scope's policy from
+    backtesting.cash_routing: `overall_strategy` re-splits carried cash like the live
+    run ("live_resplit"); `active_sleeve_compounding` and `etf_allocation` keep unspent
+    cash in the sleeve ("hold_in_sleeve"). Pass "hold_in_sleeve" with `overall_strategy`
+    to reproduce the pre-D02 accounting as a "before" arm. Asking an isolated-book scope
+    for the re-split raises: cash figures are not comparable across scopes.
 
     archetype_aware=None (default) follows the live config
     (archetype_management.enabled) so every caller — robust scan, tuner objective,
@@ -1519,6 +1595,20 @@ def run_simulation(
     if scope == "active_sleeve_compounding":
         _trim_to_etfs_pct = 0.0
         _harvest_to_etfs_pct = 0.0
+    # ── Carried-cash routing (D02) ────────────────────────────────────────────
+    # overall_strategy: cash left unspent by a rebalance is new money at the next one
+    # (deficit-aware ETF/stock split), same-run exit proceeds are recycled whole into
+    # the stock budget, and an end-of-run sweep fills the ETF shortfall — the live
+    # run's rules (portfolio/manager.py). The isolated-book scopes keep their cash.
+    from .cash_routing import ROUTING_RESPLIT, resolve_cash_routing, split_new_cash, sweep_amount
+
+    _cash_routing = resolve_cash_routing(scope, carried_cash_routing)
+    _resplit = _cash_routing == ROUTING_RESPLIT and n_etfs > 0 and index_pct > 0
+    _deficit_routing = bool(REBALANCE_PARAMS.get("proportional_deficit_routing", True))
+    _drift_tol = float(REBALANCE_PARAMS.get("drift_tolerance_pct", 0.03))
+    _recycled_pending = 0.0  # full-exit proceeds not yet offered to a buy pass
+    _route: dict | None = None  # today's routing record (audit trace)
+    _gated_today = False  # stock buys withheld by the defensive-regime gate (D08)
 
     # ── Barroso–Santa-Clara vol-scaling overlay (frozen by default)
     # Scope-independent: scales the stock book's exposure by clip(tv/realized_vol).
@@ -1568,11 +1658,58 @@ def run_simulation(
             dollar_vol_21d_daily=trailing_dollar_volume_panel(precomp.dollar_volume_daily)
         )
 
+    # Real-print panel (D11): built by the loader on the full load; derived once here for a
+    # hand-built precomp. Needed in both arms (the counters measure the "before" arm too).
+    _real_print = precomp.real_print_mask_daily
+    if _real_print is None:
+        _real_print = real_print_panel(
+            precomp.prices, precomp.dollar_volume_daily, precomp.tradeable_mask_daily
+        )
+    _term_grace = int(terminal_grace_sessions)
+    _term_stats: dict = {
+        "enabled": bool(terminal_liquidation),
+        "grace_sessions": _term_grace,
+        "forced_liquidations": 0,
+        "forced_liquidation_notional": 0.0,
+        # held at the close of a session without a real print
+        "no_print_position_days": 0,
+        "no_print_position_value_days": 0.0,
+        # ... of which beyond the grace: the frozen holdings the "before" arm carries
+        "frozen_position_days": 0,
+        "frozen_position_value_days": 0.0,
+        "max_frozen_share_of_active_equity": 0.0,
+        "position_days": 0,
+        "position_value_days": 0.0,
+        # name-dates on buy sessions removed from the entry universe / bought anyway
+        "padded_row_universe_blocks": 0,
+        "padded_row_buys": 0,
+    }
+
+    def _entry_print_row(day: int) -> np.ndarray | None:
+        """Real-print row for the entry gate (None = gate off), counting what it blocks."""
+        if not terminal_liquidation:
+            return None
+        listed = np.isfinite(precomp.prices[day]) & (precomp.prices[day] > 0)
+        for mask in (precomp.tradeable_mask_daily, precomp.share_adv_mask_daily):
+            if mask is not None:
+                listed = listed & mask[day]
+        _term_stats["padded_row_universe_blocks"] += int((listed & ~_real_print[day]).sum())
+        return _real_print[day]
+
     # Position-sizing override: the active_position_sizing preset appends sizing
     # slots 43-45; when present they take precedence over live RISK_LIMITS.
     if len(params) > 45:
         max_single_pct = float(params[43])
         max_buys = round(float(params[44]))
+    # Regime cap on buys per rebalance (D10). Live REPLACES max_buys with
+    # regime.<label>.max_buys_override in a neutral / defensive regime
+    # (portfolio/manager.py _resolve_regime_params), whatever the base cap is.
+    _regime_max_buys: dict[str, int] = {}
+    if regime_max_buys:
+        for _label in ("neutral", "defensive"):
+            _ovr = (REGIME_PARAMS.get(_label, {}) or {}).get("max_buys_override")
+            if _ovr is not None:
+                _regime_max_buys[_label] = int(_ovr)
 
     # Per-stock archetype thresholds + controls (used when archetype_aware=True)
     # Build a config override from the params tail (slots 16-39) so the tuner's
@@ -1700,7 +1837,13 @@ def run_simulation(
     # Any residual blend stays local to the composite.
     current_scores = score_stocks_at_day(precomp, params, 0, momentum_score=current_mom)
     candidate_mask, _init_diag = select_candidates(
-        0, current_scores, precomp, params, _cs_params, mom_scores=current_mom
+        0,
+        current_scores,
+        precomp,
+        params,
+        _cs_params,
+        mom_scores=current_mom,
+        real_print_row=_entry_print_row(0),
     )
     _rank01 = None
 
@@ -1712,6 +1855,10 @@ def run_simulation(
     # and to fill forced exits — marking/filling at cost basis erased losses and let
     # zero-liquidity names exit at cost. NaN until a symbol has ever printed.
     stock_last_price = np.full(n_stocks, np.nan)
+    # Last REAL print per symbol (D11): what a terminal liquidation is dated and priced on.
+    # A buy needs a real print, so for a holding both are set from its first session on.
+    stock_last_real_day = np.full(n_stocks, -1, dtype=np.int32)
+    stock_last_real_price = np.full(n_stocks, np.nan)
     stock_day_bought = np.full(n_stocks, -1, dtype=np.int32)
     stock_day_sold = np.full(n_stocks, -99, dtype=np.int32)
     stock_stopout = np.zeros(n_stocks, dtype=bool)
@@ -1739,6 +1886,75 @@ def run_simulation(
             stock_peak[flat] = 0.0
             stock_day_bought[flat] = -1
             stock_last_progress_day[flat] = -1
+
+    def _book_full_exit(
+        i: int,
+        day: int,
+        price: float,
+        proceeds: float,
+        cost_basis: float,
+        exit_type: str,
+        source: str,
+        hold_days: int,
+    ) -> None:
+        """Trade record, archetype/cluster rollups and entry-tracking reset of a full exit."""
+        sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
+        _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
+        _al_entry = _arch_buy_archetype.get(int(i), _al)
+        _cls_entry = _cluster_buy_cluster.get(int(i), "")
+        _pnl_i = proceeds - cost_basis
+        trade_log.append(
+            TradeRecord(
+                date=str(day),
+                symbol=sym,
+                side="sell",
+                quantity=float(stock_shares[i]),
+                price=price,
+                amount=proceeds,
+                exit_type=exit_type,  # type: ignore[arg-type]
+                pnl=_pnl_i,
+                hold_days=hold_days,
+                archetype=_al,
+                archetype_at_entry=_al_entry,
+                archetype_at_exit=_al,
+                decision_source=source,
+                cluster_id=_cls_entry,
+            )
+        )
+        if _al:
+            _arch_pnl[_al] = _arch_pnl.get(_al, 0.0) + _pnl_i
+            _arch_trade_counts[_al] = _arch_trade_counts.get(_al, 0) + 1
+            _arch_exit_breakdown.setdefault(_al, {})
+            _arch_exit_breakdown[_al][exit_type] = _arch_exit_breakdown[_al].get(exit_type, 0) + 1
+            _arch_completed_sells[_al] = _arch_completed_sells.get(_al, 0) + 1
+            _arch_hold_days_sum[_al] = _arch_hold_days_sum.get(_al, 0.0) + float(hold_days)
+            if _pnl_i > 0:
+                _arch_win_count[_al] = _arch_win_count.get(_al, 0) + 1
+            _arch_decision_source_counts.setdefault(_al, {})
+            _arch_decision_source_counts[_al][source] = (
+                _arch_decision_source_counts[_al].get(source, 0) + 1
+            )
+        if _cls_entry:
+            _cluster_pnl[_cls_entry] = _cluster_pnl.get(_cls_entry, 0.0) + _pnl_i
+            _cluster_trade_counts[_cls_entry] = _cluster_trade_counts.get(_cls_entry, 0) + 1
+            _cluster_hold_days_sum[_cls_entry] = _cluster_hold_days_sum.get(
+                _cls_entry, 0.0
+            ) + float(hold_days)
+            if _pnl_i > 0:
+                _cluster_win_count[_cls_entry] = _cluster_win_count.get(_cls_entry, 0) + 1
+        # Per-archetype, per-confidence-bucket attribution
+        _bucket = _arch_buy_bucket.pop(int(i), "")
+        if _al and _bucket:
+            _key = f"{_al}|{_bucket}"
+            _arch_pnl_by_confidence[_key] = _arch_pnl_by_confidence.get(_key, 0.0) + _pnl_i
+            _arch_trade_counts_by_confidence[_key] = (
+                _arch_trade_counts_by_confidence.get(_key, 0) + 1
+            )
+        # Clear per-position entry tracking
+        if int(i) in _arch_buy_archetype:
+            del _arch_buy_archetype[int(i)]
+        if int(i) in _arch_buy_cost_basis:
+            del _arch_buy_cost_basis[int(i)]
 
     # ── Regime de-risk overlay (frozen off by default) ────────────────────────
     # On entry into a defensive regime (SPY > 5% below its 200DMA, optionally
@@ -1875,6 +2091,8 @@ def run_simulation(
             eligible = eligible & precomp.tradeable_mask_daily[day]
         if precomp.share_adv_mask_daily is not None:
             eligible &= precomp.share_adv_mask_daily[day]
+        if terminal_liquidation:
+            eligible &= _real_print[day]
 
         # Apply per-archetype enabled-flag and min_score_to_buy filter
         if _arch_enabled_arr is not None and _arch_labels:
@@ -1956,8 +2174,13 @@ def run_simulation(
         sleeve_consumed: dict[str, float] = {}
 
         n_cands_total = len(candidate_indices)
+        _max_buys_today = (
+            _regime_max_buys.get(_detect_regime(precomp, day), max_buys)
+            if _regime_max_buys
+            else max_buys
+        )
         for rank_pos, i in enumerate(candidate_indices):
-            if buys_this_pass >= max_buys or trades_this_week >= max_trades_week:
+            if buys_this_pass >= _max_buys_today or trades_this_week >= max_trades_week:
                 skipped_buys += 1
                 continue
 
@@ -2163,6 +2386,7 @@ def run_simulation(
                 if _cls_for_buy is not None:
                     _cluster_buy_cluster[i] = _cls_for_buy
             stock_shares[i] += shares
+            _term_stats["padded_row_buys"] += int(not _real_print[day][i])
             # Log every fill, but only opens above start a lifetime or consume a weekly trade.
             buy_amount += alloc
             trade_log.append(
@@ -2267,7 +2491,12 @@ def run_simulation(
     if n_etfs > 0 and index_pct > 0:
         cash -= _etf_buy_weighted(0, cash * index_pct, precomp.etf_prices[0])
 
-    _do_buy(0, cash)
+    # Defensive-regime buy gate (D08): live makes no stock buy in a defensive regime
+    # (portfolio/manager.py buy_cycle, hard-coded). Same label as the stop tightening.
+    if defensive_buy_gate and _detect_regime(precomp, 0) == "defensive":
+        _gated_today = True
+    else:
+        _do_buy(0, cash)
 
     for d in range(n_days):
         _cur_day = d
@@ -2294,6 +2523,43 @@ def run_simulation(
         valid_price = np.isfinite(prices) & (prices > 0)
         # Record today's print as the last valid traded price (in-place so closures see it).
         np.copyto(stock_last_price, prices, where=valid_price)
+
+        # ── Terminal liquidation (D11) ───────────────────────────────────────────
+        # Not an exit rule: it runs every session, ahead of the exit ladder and outside
+        # its cash window, so the proceeds are carried cash rather than `_exit_proceeds`.
+        np.copyto(stock_last_real_day, d, where=_real_print[d])
+        np.copyto(stock_last_real_price, prices, where=_real_print[d])
+        if terminal_liquidation:
+            for i in np.flatnonzero(held & (d - stock_last_real_day > _term_grace)):
+                qty, last_real = float(stock_shares[i]), float(stock_last_real_price[i])
+                slip = _effective_slippage(i)
+                gross = qty * last_real
+                proceeds_i = gross * (1.0 - slip)
+                total_friction += gross * slip + commission_per_trade
+                cash += proceeds_i - commission_per_trade
+                _book_full_exit(
+                    int(i),
+                    d,
+                    last_real,
+                    proceeds_i,
+                    float(stock_avg_cost[i]) * qty,
+                    "delisted_or_acquired",
+                    "global_rule",
+                    d - int(stock_day_bought[i]),
+                )
+                total_traded_notional += gross
+                sells_made += 1
+                stock_day_sold[i] = d
+                stock_stopout[i] = False
+                stock_shares[i] = 0.0
+                stock_avg_cost[i] = 0.0
+                stock_peak[i] = 0.0
+                stock_day_bought[i] = -1
+                stock_last_progress_day[i] = -1
+                held[i] = False
+                _term_stats["forced_liquidations"] += 1
+                _term_stats["forced_liquidation_notional"] += gross
+
         stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
         # Observe progress DAILY using today's peak and the pre-rebalance momentum.
@@ -2446,6 +2712,8 @@ def run_simulation(
             # A rebalance without an exit check had an all-false weak mask.
             stock_weak_streak.fill(0)
 
+        _cash_before_sells = cash
+        _full_exit_today = bool(_exits_today and sell_mask.any())
         if _exits_today and sell_mask.any():
             sell_prices = _mark_prices(prices, valid_price)
             sell_notional = float(np.sum(stock_shares[sell_mask] * sell_prices[sell_mask]))
@@ -2497,65 +2765,9 @@ def run_simulation(
                 else:
                     _exit = "weak_value"
                     _src = "global_rule"
-                sym = precomp.symbols[i] if i < len(precomp.symbols) else str(i)
-                _al = _arch_labels[i] if _arch_labels and i < len(_arch_labels) else ""
-                _al_entry = _arch_buy_archetype.get(int(i), _al)
-                _cls_entry = _cluster_buy_cluster.get(int(i), "")
-                _pnl_i = proceeds_i - cost_basis
-                trade_log.append(
-                    TradeRecord(
-                        date=str(d),
-                        symbol=sym,
-                        side="sell",
-                        quantity=float(stock_shares[i]),
-                        price=float(sell_prices[i]),
-                        amount=proceeds_i,
-                        exit_type=_exit,  # type: ignore[arg-type]
-                        pnl=_pnl_i,
-                        hold_days=int(days_held[i]),
-                        archetype=_al,
-                        archetype_at_entry=_al_entry,
-                        archetype_at_exit=_al,
-                        decision_source=_src,
-                        cluster_id=_cls_entry,
-                    )
+                _book_full_exit(
+                    int(i), d, float(sell_prices[i]), proceeds_i, cost_basis, _exit, _src, int(days_held[i])
                 )
-                if _al:
-                    _arch_pnl[_al] = _arch_pnl.get(_al, 0.0) + _pnl_i
-                    _arch_trade_counts[_al] = _arch_trade_counts.get(_al, 0) + 1
-                    _arch_exit_breakdown.setdefault(_al, {})
-                    _arch_exit_breakdown[_al][_exit] = _arch_exit_breakdown[_al].get(_exit, 0) + 1
-                    _arch_completed_sells[_al] = _arch_completed_sells.get(_al, 0) + 1
-                    _arch_hold_days_sum[_al] = _arch_hold_days_sum.get(_al, 0.0) + float(
-                        days_held[i]
-                    )
-                    if _pnl_i > 0:
-                        _arch_win_count[_al] = _arch_win_count.get(_al, 0) + 1
-                    _arch_decision_source_counts.setdefault(_al, {})
-                    _arch_decision_source_counts[_al][_src] = (
-                        _arch_decision_source_counts[_al].get(_src, 0) + 1
-                    )
-                if _cls_entry:
-                    _cluster_pnl[_cls_entry] = _cluster_pnl.get(_cls_entry, 0.0) + _pnl_i
-                    _cluster_trade_counts[_cls_entry] = _cluster_trade_counts.get(_cls_entry, 0) + 1
-                    _cluster_hold_days_sum[_cls_entry] = _cluster_hold_days_sum.get(
-                        _cls_entry, 0.0
-                    ) + float(days_held[i])
-                    if _pnl_i > 0:
-                        _cluster_win_count[_cls_entry] = _cluster_win_count.get(_cls_entry, 0) + 1
-                # Per-archetype, per-confidence-bucket attribution
-                _bucket = _arch_buy_bucket.pop(int(i), "")
-                if _al and _bucket:
-                    _key = f"{_al}|{_bucket}"
-                    _arch_pnl_by_confidence[_key] = _arch_pnl_by_confidence.get(_key, 0.0) + _pnl_i
-                    _arch_trade_counts_by_confidence[_key] = (
-                        _arch_trade_counts_by_confidence.get(_key, 0) + 1
-                    )
-                # Clear per-position entry tracking
-                if int(i) in _arch_buy_archetype:
-                    del _arch_buy_archetype[int(i)]
-                if int(i) in _arch_buy_cost_basis:
-                    del _arch_buy_cost_basis[int(i)]
             total_traded_notional += sell_notional
             sells_made += int(sell_mask.sum())
             stock_shares[sell_mask] = 0.0
@@ -2747,6 +2959,12 @@ def run_simulation(
                 if n_etfs > 0 and etf_portion > 0:
                     cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
 
+        if _resplit and _full_exit_today:
+            # Live `_exit_proceeds`: the cash the sell phase added, net of harvest
+            # routing, and only when a position was fully exited. It stays stock
+            # budget at the next buy pass instead of being re-split to ETFs.
+            _recycled_pending += max(0.0, cash - _cash_before_sells)
+
         # ── Regime de-risk overlay: rotate book <-> benchmark on regime edges ──
         # Frozen off unless regime.defensive.backtest_derisk_frac > 0. The overlay
         # bucket (_overlay_units of the benchmark instrument) is part of the ACTIVE
@@ -2834,14 +3052,43 @@ def run_simulation(
                 _cs_params,
                 mom_scores=current_mom,
                 include_diagnostics=False,
+                real_print_row=_entry_print_row(d),
             )
             _rank01 = None
             cash += contrib_today
             total_contributions += contrib_today
+            _stock_budget = None  # None = every dollar of cash (hold_in_sleeve)
+            _route = None
 
             if index_pct > 0 and n_etfs > 0:
                 p_etf = precomp.etf_prices[d]
-                _etf_deployed = _etf_buy_weighted(d, contrib_today * index_pct, p_etf)
+                if _resplit:
+                    _recycled = min(max(0.0, _recycled_pending), cash)
+                    _recycled_pending = 0.0
+                    _route_pv = _current_portfolio_value(d) + (
+                        _overlay_units * _bench_px_d
+                        if (_ro_enabled and np.isfinite(_bench_px_d) and _bench_px_d > 0)
+                        else 0.0
+                    )
+                    _etf_budget, _stock_budget = split_new_cash(
+                        cash - _recycled,
+                        _route_pv,
+                        _etf_value(p_etf),
+                        index_pct,
+                        deficit_routing=_deficit_routing,
+                        drift_tolerance=_drift_tol,
+                    )
+                    _stock_budget += _recycled
+                    _route = {
+                        "new_cash": cash - _recycled,
+                        "recycled": _recycled,
+                        "etf_budget": _etf_budget,
+                        "stock_budget": _stock_budget,
+                        "swept": 0.0,
+                    }
+                else:
+                    _etf_budget = contrib_today * index_pct
+                _etf_deployed = _etf_buy_weighted(d, _etf_budget, p_etf)
                 cash -= _etf_deployed
                 if _ca_active_daily is not None:
                     # Only the dollars that actually reached the ETF sleeve leave the
@@ -2930,10 +3177,32 @@ def run_simulation(
                     cash -= _sweep
                     _ro_switch_cost += _sweep * _ro_switch
 
-            if cash >= min_order:
+            if defensive_buy_gate and _detect_regime(precomp, d) == "defensive":
+                # No stock buys in a defensive regime. The budget is not spent: in
+                # overall_strategy the sweep below fills the ETF shortfall and the rest
+                # is re-split next rebalance; an isolated-book scope keeps it as cash.
+                _gated_today = True
+            elif cash >= min_order:
                 _buy_budget = cash if _svo_budget_cap is None else min(cash, _svo_budget_cap)
+                if _stock_budget is not None:
+                    _buy_budget = min(_buy_budget, _stock_budget)
                 if _buy_budget >= min_order:
                     _do_buy(d, _buy_budget)
+
+            if _route is not None:
+                # End-of-run sweep (live `_compute_etf_sweep_amount`): whatever the stock
+                # pass left is swept to ETFs up to the shortfall against index_pct of
+                # portfolio value; the rest is carried and re-split next rebalance.
+                _sweep_pv = _current_portfolio_value(d) + (
+                    _overlay_units * _bench_px_d
+                    if (_ro_enabled and np.isfinite(_bench_px_d) and _bench_px_d > 0)
+                    else 0.0
+                )
+                _sweep_amt = sweep_amount(cash, _sweep_pv, _etf_value(p_etf), index_pct)
+                if _sweep_amt >= min_order:
+                    _swept = _etf_buy_weighted(d, _sweep_amt, p_etf)
+                    cash -= _swept
+                    _route["swept"] = _swept
 
         _overlay_value = (
             _overlay_units * _bench_px_d
@@ -2945,8 +3214,26 @@ def run_simulation(
         if _overlay_value > _ro_max_value:
             _ro_max_value = _overlay_value
         etf_value = _etf_value(precomp.etf_prices[d]) if n_etfs > 0 else 0.0
-        stock_value = float(np.sum(stock_shares * _mark_prices(prices, valid_price)))
+        _stock_marks = stock_shares * _mark_prices(prices, valid_price)
+        stock_value = float(np.sum(_stock_marks))
         port_val = cash + stock_value + etf_value + _overlay_value
+        _open = stock_shares > 0
+        _silent = d - stock_last_real_day  # sessions since the last real print
+        _frozen = _open & (_silent > _term_grace)
+        _frozen_value = float(_stock_marks[_frozen].sum())
+        _term_stats["position_days"] += int(_open.sum())
+        _term_stats["position_value_days"] += stock_value
+        _term_stats["no_print_position_days"] += int((_open & (_silent > 0)).sum())
+        _term_stats["no_print_position_value_days"] += float(
+            _stock_marks[_open & (_silent > 0)].sum()
+        )
+        _term_stats["frozen_position_days"] += int(_frozen.sum())
+        _term_stats["frozen_position_value_days"] += _frozen_value
+        if port_val > etf_value:
+            _term_stats["max_frozen_share_of_active_equity"] = max(
+                _term_stats["max_frozen_share_of_active_equity"],
+                _frozen_value / (port_val - etf_value),
+            )
         daily_values[d] = port_val
         _etf_daily[d] = etf_value
         if port_val > 0:
@@ -2968,8 +3255,18 @@ def run_simulation(
                     "overlay_value": _overlay_value,
                     "port_val": port_val,
                     "active_equity": port_val - etf_value,
+                    # D02 audit columns: enough to check the cash and equity identities
+                    # day by day without reading simulator state.
+                    "contribution": contrib_today,
+                    "etf_bought": float(_etf_inflow[d]),
+                    "friction_total": total_friction,
+                    "cash_routing": _cash_routing,
+                    "route": dict(_route) if (is_contrib_day and _route is not None) else None,
+                    "stock_buys_gated": _gated_today,  # D08: defensive-regime buy gate
+                    "frozen_value": _frozen_value,  # D11: held past the no-print grace
                 }
             )
+        _gated_today = False
 
         if d == 0:
             ca_daily_values[0] = port_val
@@ -3331,6 +3628,7 @@ def run_simulation(
         etf_turnover=_etf_turnover,
         etf_allocation_avg=_etf_allocation_avg,
         etf_final_weights=_etf_final_weights,
+        terminal_liquidation=_term_stats,
     )
 
 
@@ -3358,6 +3656,9 @@ def run_backtest_report(
     cluster_tracking: bool = False,
     scope: str = "overall_strategy",
     oc_enabled_override: bool | None = None,
+    carried_cash_routing: str | None = None,
+    defensive_buy_gate: bool = True,
+    regime_max_buys: bool = True,
 ) -> BacktestReport:
     """
     Run strategy on train window, optionally evaluate on validation window.
@@ -3395,6 +3696,9 @@ def run_backtest_report(
         cluster_tracking=cluster_tracking,
         scope=scope,
         oc_enabled_override=oc_enabled_override,
+        carried_cash_routing=carried_cash_routing,
+        defensive_buy_gate=defensive_buy_gate,
+        regime_max_buys=regime_max_buys,
     )
     counts = simulation_counts.get()
     if counts is not None:
