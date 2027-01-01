@@ -20,8 +20,6 @@ import json
 import logging
 import os
 
-import pandas as pd
-
 from util import HARVEST_PARAMS, SELL_RULES, safe_float
 
 logger = logging.getLogger(__name__)
@@ -50,26 +48,26 @@ def _kept_as_cheap(score) -> bool:
     return kept_as_cheap(score)
 
 
-def _deciding_inputs(holdings: dict, regime: str | None) -> tuple[dict, dict, dict]:
-    """(levels, peaks, scores) per stock, read as the live sell cycle reads them.
+def _deciding_inputs(holdings: dict, regime: str | None) -> tuple[dict, dict, dict, dict]:
+    """(levels, peaks, scores, notes on an unclear split) per stock, read as the live sell cycle reads them.
 
     ETFs get no entry: the stock sell rules do not apply to them.
     """
+    from portfolio import peak_store
     from portfolio.exit_levels import exit_levels, holding_policy, live_peak
     from portfolio.manager import PortfolioManager, _read_data_or_none, _symbol_row
     from util import ETFS
 
     agg = _read_data_or_none("agg_data")
     try:
-        peaks_df = pd.read_csv(PortfolioManager._PEAK_PRICES_CSV)
-        peaks = dict(zip(peaks_df["symbol"], peaks_df["peak_price"].astype(float), strict=True))
+        peaks, notes = peak_store.for_display(PortfolioManager._PEAK_PRICES_CSV, holdings)
     except (OSError, KeyError, ValueError):
-        peaks = {}
+        peaks, notes = {}, {}
     rows = {s: _symbol_row(agg, s) for s in holdings if s not in ETFS}
     peaks = {s: live_peak(holdings[s], peaks.get(s)) for s in rows}
     levels = {s: exit_levels(holding_policy(s, row), regime) for s, row in rows.items()}
     scores = {s: row.get("value_metric") for s, row in rows.items() if row is not None}
-    return levels, peaks, scores
+    return levels, peaks, scores, {s: n for s, n in notes.items() if s in rows}
 
 
 def build_watch_events(
@@ -82,6 +80,7 @@ def build_watch_events(
     levels: dict | None = None,
     peaks: dict[str, float] | None = None,
     scores: dict[str, float] | None = None,
+    notes: dict[str, str] | None = None,
 ) -> list[dict]:
     """Pure event builder — returns a list of {type, symbol, detail, value}.
 
@@ -113,6 +112,9 @@ def build_watch_events(
         )
 
     for sym, h in (holdings or {}).items():
+        if note := (notes or {}).get(sym):
+            detail = f"{sym} {note}"
+            events.append({"type": "split_unclear", "symbol": sym, "detail": detail, "value": ""})
         pnl = _pnl(h)
         if pnl is None:
             continue
@@ -234,9 +236,9 @@ def run_position_watch(holdings: dict) -> list[dict]:
         except Exception as exc:
             logger.debug("position-watch regime unavailable: %s", exc)
 
-        levels, peaks, scores = {}, {}, {}
+        levels, peaks, scores, notes = {}, {}, {}, {}
         try:
-            levels, peaks, scores = _deciding_inputs(holdings or {}, regime_today)
+            levels, peaks, scores, notes = _deciding_inputs(holdings or {}, regime_today)
         except Exception as exc:
             logger.warning("position-watch: per-type levels unavailable, using general: %s", exc)
 
@@ -247,6 +249,7 @@ def run_position_watch(holdings: dict) -> list[dict]:
             levels=levels,
             peaks=peaks,
             scores=scores,
+            notes=notes,
         )
         for e in events:
             logger.warning("⚠ WATCH %s: %s", e["type"], e["detail"])

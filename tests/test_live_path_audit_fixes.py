@@ -105,24 +105,35 @@ class TestThesisConfirmationAdvancesOncePerRun:
         assert load_weak_streak() == {"AAA": 2}
 
 
+def _write_peaks(peaks: dict[str, float]) -> None:
+    """A file from before D28: symbol and peak only."""
+    pd.DataFrame(peaks.items(), columns=["symbol", "peak_price"]).to_csv(
+        PortfolioManager._PEAK_PRICES_CSV, index=False)
+
+
+def _stored_peaks() -> dict[str, float]:
+    stored = pd.read_csv(PortfolioManager._PEAK_PRICES_CSV)
+    return dict(zip(stored["symbol"], stored["peak_price"], strict=True))
+
+
 class TestPeakStore:
     def test_peaks_of_names_no_longer_held_are_purged(self, quiet_manager, monkeypatch):
         monkeypatch.setattr(mgr, "evaluate_sell_candidate", _no_sell(0))
         pm, _ = quiet_manager({"HELD": _holding(40.0, 30.0)})
-        pm._save_peak_prices({"HELD": 50.0, "GONE": 386.71})
+        _write_peaks({"HELD": 50.0, "GONE": 386.71})
 
         pm.sell_cycle()
 
-        assert pm._load_peak_prices() == {"HELD": 50.0}
+        assert _stored_peaks() == {"HELD": 50.0}
 
     def test_empty_holdings_fetch_does_not_wipe_the_store(self, quiet_manager, monkeypatch):
         monkeypatch.setattr(mgr, "evaluate_sell_candidate", _no_sell(0))
         pm, _ = quiet_manager({})
-        pm._save_peak_prices({"HELD": 50.0})
+        _write_peaks({"HELD": 50.0})
 
         pm.sell_cycle()
 
-        assert pm._load_peak_prices() == {"HELD": 50.0}
+        assert _stored_peaks() == {"HELD": 50.0}
 
     def test_accepted_but_unfilled_sell_keeps_its_peak(self, quiet_manager, monkeypatch):
         def _hard(symbol, data, metrics_row, **kw):
@@ -133,13 +144,13 @@ class TestPeakStore:
 
         monkeypatch.setattr(mgr, "evaluate_sell_candidate", _hard)
         pm, broker = quiet_manager({"IONQ": _holding(31.5, 34.5)})
-        pm._save_peak_prices({"IONQ": 44.84})
+        _write_peaks({"IONQ": 44.84})
 
         sold, _ = pm.sell_cycle()
 
         assert sold == ["IONQ"] and broker.sold == ["IONQ"]
         # The order never filled: IONQ is still held on the next scan, peak intact.
-        assert pm._load_peak_prices() == {"IONQ": 44.84}
+        assert _stored_peaks() == {"IONQ": 44.84}
 
 
 class TestLocalOpenDate:

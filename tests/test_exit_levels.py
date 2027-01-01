@@ -326,7 +326,8 @@ class _Desk:
         pm, broker = make_manager({s: dict(h) for s, h in self.holdings.items()})
         pm._harvest = SimpleNamespace(route_proceeds=lambda *a, **k: None)
         monkeypatch.setattr(mg, "get_current_regime", lambda: regime)
-        pm._save_peak_prices(self.peaks)
+        pd.DataFrame(self.peaks.items(), columns=["symbol", "peak_price"]).to_csv(
+            pm_cls._PEAK_PRICES_CSV, index=False)
         tracker.save_weak_streak(streaks)
         self.pages = {"broker date": self._page(saved=False), "saved file": self._page(saved=True)}
         pm.sell_cycle()
@@ -519,5 +520,5 @@ def test_the_watch_uses_the_peak_the_sell_cycle_will_use(typed, monkeypatch):
     is armed from the first day."""
     monkeypatch.setattr(se, "_TRAIL_ARM_GAIN", 0.0)
     monkeypatch.setattr(mg, "_read_data_or_none", lambda name: None)
-    _, peaks, _ = pw._deciding_inputs({"X": _holding(-0.25)}, None)
+    _, peaks, *_ = pw._deciding_inputs({"X": _holding(-0.25)}, None)
     assert peaks["X"] == pytest.approx(100 / 0.75)

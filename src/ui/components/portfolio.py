@@ -99,15 +99,17 @@ def _load_score_history(symbol: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def _load_peak_prices() -> dict[str, float]:
+def _load_peak_prices(holdings: pd.DataFrame) -> tuple[dict[str, float], dict[str, str]]:
+    """(peaks, notes on an unclear split), by symbol."""
+    from portfolio.peak_store import for_display
+
     path = DATA_DIR / "peak_prices.csv"
     if not path.exists():
-        return {}
+        return {}, {}
     try:
-        df = pd.read_csv(path)
-        return df.set_index("symbol")["peak_price"].to_dict()
+        return for_display(path, {str(r["symbol"]): r for r in holdings.to_dict("records")})
     except Exception:
-        return {}
+        return {}, {}
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +146,7 @@ def _enrich_holdings(
     buy_ctx_df: pd.DataFrame,
     peak_prices: dict[str, float],
     etfs: list[str],
+    split_notes: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """
     Merge holdings with agg_data, buy_context, and position rationale.
@@ -206,6 +209,7 @@ def _enrich_holdings(
     _regime = detect_regime_for_attribution()
 
     # Build rationale for each row — one list per new column, appended row by row
+    split_notes = split_notes or {}
     new_cols: dict[str, list] = {c: [] for c in _ENRICHED_COLS}
 
     def _add(**vals) -> None:
@@ -285,7 +289,8 @@ def _enrich_holdings(
                 rationale=pr.rationale,
                 top_positive=pr.top_positive_factor,
                 top_negative=pr.top_negative_factor,
-                risk_flags=pr.risk_flags,
+                risk_flags=pr.risk_flags
+                + ([f"⚠️ {split_notes[sym]}"] if sym in split_notes else []),
                 next_action=pr.next_action,
                 score_at_buy=pr.score_at_buy,
                 score_delta=pr.score_delta,
@@ -1329,10 +1334,10 @@ def render() -> None:
 
     agg = _load_agg()
     buy_ctx = _load_buy_context()
-    peak_prices = _load_peak_prices()
+    peak_prices, split_notes = _load_peak_prices(holdings)
 
     with st.spinner("Building portfolio intelligence…"):
-        df = _enrich_holdings(holdings, agg, buy_ctx, peak_prices, etfs)
+        df = _enrich_holdings(holdings, agg, buy_ctx, peak_prices, etfs, split_notes)
 
     tabs = st.tabs(
         [

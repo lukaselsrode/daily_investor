@@ -26,7 +26,7 @@ from core.progress import metric as _progress_metric
 from core.progress import observe
 from core.progress import read_input as _progress_read_input
 from core.progress import stage as _progress_stage
-from portfolio import buy_shadow
+from portfolio import buy_shadow, peak_store
 from portfolio.position_archetypes import classify_archetype
 from portfolio.sell_engine import evaluate_sell_candidate
 from portfolio.sleeve_tracker import (
@@ -264,22 +264,18 @@ class PortfolioManager:
     # History tracking
     # ------------------------------------------------------------------
 
-    def _load_peak_prices(self) -> dict[str, float]:
+    def _load_peak_rows(self) -> dict[str, peak_store.PeakRow]:
         try:
-            df = pd.read_csv(self._PEAK_PRICES_CSV)
-            if "symbol" in df.columns and "peak_price" in df.columns:
-                return dict(zip(df["symbol"], df["peak_price"].astype(float)))
+            return peak_store.load(self._PEAK_PRICES_CSV)
         except FileNotFoundError:
             pass
         except Exception as e:
             logger.warning(f"Could not load peak prices: {e}")
         return {}
 
-    def _save_peak_prices(self, peaks: dict[str, float]) -> None:
+    def _save_peak_rows(self, rows: dict[str, peak_store.PeakRow]) -> None:
         try:
-            pd.DataFrame(
-                [{"symbol": sym, "peak_price": price} for sym, price in peaks.items()]
-            ).to_csv(self._PEAK_PRICES_CSV, index=False)
+            peak_store.save(self._PEAK_PRICES_CSV, rows)
         except Exception as e:
             logger.warning(f"Could not save peak prices: {e}")
 
@@ -871,24 +867,24 @@ class PortfolioManager:
 
         agg_df = _read_data_or_none("agg_data")
 
-        peaks = self._load_peak_prices()
+        peak_rows = self._load_peak_rows()
+        # What the trailing stop is judged on; None where an unclear split pauses it.
+        peaks: dict[str, float | None] = {s: row.peak for s, row in peak_rows.items()}
         for symbol, data in holdings.items():
             if symbol in ETFS or float(data.get("quantity", 0)) <= 0:
                 continue
             current_p = safe_float(data.get("price"))
             if current_p and current_p > 0:
-                if symbol not in peaks or peaks[symbol] <= 0:
-                    avg_buy = safe_float(data.get("average_buy_price"), 0.0) or 0.0
-                    peaks[symbol] = max(avg_buy, current_p)
-                else:
-                    peaks[symbol] = max(peaks[symbol], current_p)
+                peak_rows[symbol], peaks[symbol] = peak_store.settle(
+                    symbol, peak_rows.get(symbol), data, current_p, datetime.date.today()
+                )
         # Drop peaks for names no longer held. A stale peak survives the exit and,
         # on re-entry far below it, arms the trail and fires a hard sell at once.
         # Only purge on a non-empty fetch so a broker outage cannot wipe the store.
         if holdings:
             _held_now = {s for s, d in holdings.items() if float(d.get("quantity", 0) or 0) > 0}
-            peaks = {s: p for s, p in peaks.items() if s in _held_now}
-        self._save_peak_prices(peaks)
+            peak_rows = {s: row for s, row in peak_rows.items() if s in _held_now}
+        self._save_peak_rows(peak_rows)
 
         # Opportunity-cost stall tracking: maintain the per-symbol "last progress"
         # store so SellDecisionEngine can cull dead money (max hold WITHOUT progress).
