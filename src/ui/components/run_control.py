@@ -12,7 +12,7 @@ import sys
 
 import streamlit as st
 
-from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, stream_subprocess
+from ui.utils import BACKTEST_MODES, LOOKAHEAD_LABELS, MODES, stream_subprocess, ui_config
 
 
 def _build_command(
@@ -65,7 +65,8 @@ def render() -> None:
         "Build and execute CLI commands. The equivalent shell command is shown before every run."
     )
 
-    live = st.session_state.get("live_enabled", False)
+    ui_cfg = ui_config()
+    live = bool(ui_cfg.get("allow_live_execution") and st.session_state.get("live_enabled", False))
 
     # ---- Run type ---------------------------------------------------------
     st.subheader("A. Run type")
@@ -113,7 +114,7 @@ def render() -> None:
         with c2:
             if not live:
                 st.warning(
-                    "🔒 Live execution is OFF. Run will execute in dry-run / read-only observation mode unless enabled in sidebar."
+                    "🔒 Live execution is OFF, so this cannot start. There is no dry run."
                 )
     else:
         skip_data = False
@@ -175,7 +176,19 @@ def render() -> None:
         st.button("▶ Run", disabled=True, help="Enable live execution in the sidebar first.")
         st.info("Live execution is OFF. Enable it in the sidebar to place real orders.")
     else:
-        if st.button(f"▶ Run: {_cmd_str(cmd)}", type="primary"):
+        confirmed = True
+        if run_type == "Full Strategy Run":
+            st.warning(
+                "⚠️ This is a real run. It can place orders and request a bank deposit. With "
+                "auto-approve on (Automated, or Default if the config says so) it does not ask. "
+                "The other modes ask questions that this page cannot answer."
+            )
+            if ui_cfg.get("require_confirmation_phrase"):
+                phrase = ui_cfg.get("confirmation_phrase") or "EXECUTE"
+                typed = st.text_input(f'Type "{phrase}" to confirm:', key="run_control_confirm")
+                confirmed = typed.strip() == phrase
+        clicked = st.button(f"▶ Run: {_cmd_str(cmd)}", type="primary", disabled=not confirmed)
+        if clicked and confirmed:
             st.session_state["last_cmd"] = _cmd_str(cmd)
             out = st.empty()
             with st.spinner(f"Running: {_cmd_str(cmd)}"):

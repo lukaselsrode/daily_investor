@@ -1,17 +1,14 @@
 """
-ui/components/intents.py — Order Intent Preview.
-Shows what the bot would do without executing. Reads from order_intents CSV
-if available, or shows instructions for generating one.
+ui/components/intents.py — Order intents already on file (data/order_intents_*.csv).
+Read-only: this page starts nothing.
 """
 
 from __future__ import annotations
 
-import sys
-
 import pandas as pd
 import streamlit as st
 
-from ui.utils import DATA_DIR, MODES, stream_subprocess
+from ui.utils import DATA_DIR
 
 _INTENT_COLS = [
     "symbol",
@@ -29,70 +26,28 @@ _INTENT_COLS = [
 
 
 def render() -> None:
-    st.title("🎯 Order Intent Preview")
-    st.caption("Preview what the bot plans to do. No orders are placed here.")
+    st.title("🎯 Order Intents")
+    st.caption("Shows saved order_intents files. This page starts nothing and places no orders.")
+    st.warning(
+        "There is no dry run of the live strategy. `daily-investor run` is a real run in every "
+        "mode, `safe` included: it logs in and can place orders and request a bank deposit. "
+        "`safe` only asks before each step."
+    )
 
-    # Try loading from CSV first
-    intent_files = sorted(DATA_DIR.glob("order_intents_*.csv"))
     intents_df: pd.DataFrame | None = None
+    intent_files = sorted(DATA_DIR.glob("order_intents_*.csv"))
     if intent_files:
         try:
             intents_df = pd.read_csv(intent_files[-1])
-        except Exception:
-            pass
+        except Exception as exc:
+            st.error(f"Could not read {intent_files[-1].name}: {exc}")
+            return
 
-    # ---- Generate dry-run intents -----------------------------------------
-    st.subheader("Generate intents (dry run)")
-    mode_label = st.selectbox("Operating mode", list(MODES.keys()))
-    op_mode = MODES[mode_label]
-    skip = st.checkbox("Skip data refresh")
-
-    cmd_parts = ["daily-investor", "run"]
-    if op_mode:
-        cmd_parts += ["--op-mode", op_mode]
-    if skip:
-        cmd_parts.append("--skip-data")
-    st.code(" ".join(cmd_parts) + "  # (dry-run preview)", language="bash")
-
-    if st.button("▶ Generate intent preview (dry run)"):
-        cmd = [sys.executable, "-m", "cli", "run"]
-        if op_mode:
-            cmd += ["--op-mode", op_mode]
-        if skip:
-            cmd.append("--skip-data")
-        # For safety: dry-run mode means we call the real pipeline but
-        # the UI's live_enabled=False prevents actual order placement via
-        # the confirmation gate in main.py (auto_approve=False)
-        out = st.empty()
-        with st.spinner("Running dry-run…"):
-            try:
-                rc = stream_subprocess(cmd, out, tail=60, empty_msg="")
-                if rc == 0:
-                    st.success("✅ Dry run complete.")
-                    # Try to reload intents CSV
-                    intent_files2 = sorted(DATA_DIR.glob("order_intents_*.csv"))
-                    if intent_files2:
-                        intents_df = pd.read_csv(intent_files2[-1])
-                else:
-                    st.warning(f"Exited with code {rc}.")
-            except Exception as exc:
-                st.error(f"Dry run failed: {exc}")
-
-    st.divider()
-
-    # ---- Show intents table -----------------------------------------------
     if intents_df is None:
-        st.info("No order_intents CSV found in data/. Run a dry-run above to generate one.")
-        st.markdown("""
-        To generate intent data, run the bot in safe mode which will log intents
-        without placing orders (when `auto_approve: false`):
-        ```bash
-        daily-investor run --op-mode safe
-        ```
-        Or look for `order_intents_*.csv` files in the `data/` directory.
-        """)
+        st.info("No order_intents file in data/. The current version does not write any.")
         return
 
+    st.caption(f"File: {intent_files[-1].name}")
     st.subheader(f"Order intents ({len(intents_df)} rows)")
     disp_cols = [c for c in _INTENT_COLS if c in intents_df.columns]
 
