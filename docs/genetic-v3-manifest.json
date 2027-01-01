@@ -1,0 +1,93 @@
+{
+  "protocol": "v3-audit-1",
+  "source": "ccc0a58d4c2a9114fff409fe7754008fdbf0a8bc",
+  "run_id": "sweep-ladder-v2",
+  "digest": "e24d2c6e166505df988df6c79486944a5bfaab8de9d712da6ed8cef12b2333aa",
+  "train_digest": "57f240219836a7de4e6e7f297297d469e963fea860d44ea82bc1c3c3aa6c2fe5",
+  "zip_sha256": "0dc5ae2c6d8a0bd0045d7d6de7bc7025ad39597e0f37cffc0b48c49b37e2d8ad",
+  "train": [
+    "2021-10-20",
+    "2025-06-04",
+    909
+  ],
+  "existing_records_only": [
+    "2025-06-05",
+    "2026-12-23"
+  ],
+  "chronology": {
+    "executable_blocks": [],
+    "reason": "V2 locked split permits only 273 of required 374 evaluation sessions; no verified older pin. No selection or evaluation on real blocks.",
+    "minimum_design_if_older_data_verified": {
+      "discovery": [
+        "335 additional contiguous verified preceding sessions required",
+        "2022-05-03",
+        470
+      ],
+      "ranking": [
+        [
+          "2022-05-04",
+          "2023-02-17",
+          200
+        ],
+        [
+          "2023-02-21",
+          "2023-12-05",
+          200
+        ]
+      ],
+      "evaluation": [
+        "2023-12-06",
+        "2025-06-04",
+        374
+      ]
+    },
+    "prior_context": 200,
+    "train_frac": 0.7,
+    "policy": "No V2 pool reuse; freeze vintage-correct inputs at each cutoff, delayed publications only. Require warmed features. Cold portfolio reset per ranking segment and continuous ranking; follow unchanged judges at evaluation. Comparator is fixed retrospective, not known at past cutoffs."
+  },
+  "primary": "stability minus alignment dual-pass indicators per locked matched pool; paired raw portfolio bp and active Sharpe/Calmar secondary",
+  "pools": {
+    "methods": [
+      "genetic",
+      "legacy",
+      "random"
+    ],
+    "seed_order": [
+      42,
+      7,
+      21,
+      99
+    ],
+    "budget": 60,
+    "population": 12,
+    "fields": [
+      "candidate_selection.use_absolute_score_floor",
+      "candidate_selection.absolute_score_floor",
+      "candidate_selection.min_quality_score",
+      "candidate_selection.min_momentum_score",
+      "exit_decision.positive_pnl_exit_downgrade",
+      "candidate_selection.max_candidates"
+    ],
+    "eligibility": "V2 feasible challengers only, exact typed active keys, no incumbent. Require 20 opens for adequate ranking periods, both subperiods. No post hoc replacements. No qualifying pool, invalid results, sparse control or incomplete matching -> abstain.",
+    "scenario": "live_sweep(top_up=False); identical deposit schedules, SPY, costs. No surrogate feedback."
+  },
+  "selectors": {
+    "count": 1,
+    "id": "tuning.genetic.run.key(sparse effective candidate)",
+    "v2": "shortlist(_points(discovery_rows), 1); original offer order, V2 ranks and crowding",
+    "random": "random.Random(20261231) on sorted eligible IDs reset per pool",
+    "alignment": "max continuous ranking whole portfolio net TWR minus incumbent, ascending ID",
+    "stability": "max median of paired subperiod portfolio net TWR differences, then max worst, then ascending ID"
+  },
+  "judges": "Unmodified 18 cells standard/mixed +10000 seeds AND validate_tuned_params; both for each locked nominee, independent relative screening only with exact parity proof. Unknown if skipped.",
+  "resources": {
+    "max_calls": 14289,
+    "workers": 2,
+    "audit_max": 48,
+    "diagnostics": "1 incumbent + 39 finalists once on training; up to 7 longer incumbent slices. Charge failed attempts. No nonfinalist reruns. Do not reconstruct suppressed precision.",
+    "forward_reserve_per_pool": 1456,
+    "forward_discovery_and_ranking_per_pool_max": 244,
+    "policy": "First time a single discovery pool; freeze before judging. Reserve all matched nominee checks. Complete triads in seed order. With 48 audit calls reserved, two triads max plus ten extra distinct checks in first pool (364 worst-case each). Draw up to 10 sorted nonnominees with Random(20261232) without replacement before seeing outcomes unless exhaustive coverage fits; no extra calls now. Report standalone counterfactual and shared actual separately. Stop on bad provenance, mismatched prices/cash, leaks, incomplete blocks, inadequate history or cap; no matched cost claim on unequal work."
+  },
+  "disposition": "No certification or promotion. For a new forward period require a fresh dated lock before outcomes."
+}

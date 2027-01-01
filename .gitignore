@@ -9,7 +9,7 @@ build/
 .eggs/
 
 # Virtual environment
-.venv/
+.venv
 .venv.broken_*/
 # Streamlit generates this symlink into the local Python environment.
 /.agents/skills/developing-with-streamlit

@@ -30,6 +30,7 @@ from util import (
     SLEEVE_VOL_OVERLAY,
 )
 
+from .decision_overrides import decisions
 from .search_workspace import memoize_rank, momentum_pool, simulation_counts
 from .types import (
     BacktestReport,
@@ -1465,7 +1466,7 @@ def run_simulation(
     sell_weak_below = float(params[7])
     trailing_stop = float(params[8])
 
-    _trim_cfg = EXIT_DECISION_PARAMS
+    _trim_cfg = decisions("exit_decision", EXIT_DECISION_PARAMS)
     _trim_enabled = bool(_trim_cfg.get("trim_enabled", True))
     _trim_fraction = float(_trim_cfg.get("trim_fraction", 0.33))
     _trim_min_gain = float(_trim_cfg.get("trim_min_gain_pct", 0.08))
@@ -1842,7 +1843,9 @@ def run_simulation(
             logger.warning("Cluster precomputation failed — tracking disabled: %s", exc)
             cluster_tracking = False
 
-    _cs_params = cs_params if cs_params is not None else CANDIDATE_SELECTION_PARAMS
+    _cs_params = cs_params if cs_params is not None else decisions(
+        "candidate_selection", CANDIDATE_SELECTION_PARAMS
+    )
     # One raw momentum panel feeds composite, candidate gates and soft exits.
     # Any residual blend stays local to the composite.
     current_scores = score_stocks_at_day(precomp, params, 0, momentum_score=current_mom)
