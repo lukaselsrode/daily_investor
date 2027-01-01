@@ -292,6 +292,11 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
 
     with st.expander("📉 Sell Rules"):
         sr = out.setdefault("sell_rules", {})
+        if (out.get("archetype_management") or {}).get("enabled", False):
+            st.caption(
+                "Take profit and Trailing stop are fallbacks here: with archetype_management on, "
+                "each type uses its own levels and a backtest ignores these two."
+            )
         c1, c2, c3, c4 = st.columns(4)
         _f(c1, sr, "take_profit_pct", "Take profit", 0.10, 2.00, 0.60, "sr_tp")
         _f(c2, sr, "trailing_stop_pct", "Trailing stop", -0.45, -0.02, -0.39, "sr_ts")

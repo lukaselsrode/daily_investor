@@ -128,7 +128,8 @@ def _compute_universe_ranks(agg: pd.DataFrame) -> dict[str, float]:
         sym = row.get("symbol")
         v = pd.to_numeric(row.get("value_metric"), errors="coerce")
         if sym and not pd.isna(v):
-            ranks[str(sym)] = float((vm < v).sum() / universe_size)
+            # Rounded as the sell cycle rounds it: both feed the same review.
+            ranks[str(sym)] = round(float((vm < v).sum() / universe_size), 4)
     return ranks
 
 
@@ -148,6 +149,7 @@ def _enrich_holdings(
     Merge holdings with agg_data, buy_context, and position rationale.
     Returns enriched DataFrame with state, rationale, factor scores, etc.
     """
+    from portfolio.exit_levels import days_held
     from portfolio.position_rationale import build_position_rationale, etf_role
     from portfolio.progress_tracker import load_last_progress, stall_days_for
 
@@ -189,31 +191,12 @@ def _enrich_holdings(
             if s:
                 ctx_by_sym[s] = r.to_dict()
 
-    # Holding days from buy_context
-    def _holding_days(sym: str) -> int | None:
-        ctx = ctx_by_sym.get(sym, {})
-        bd_str = str(ctx.get("buy_date", "")).strip()
-        try:
-            bd = datetime.date.fromisoformat(bd_str)
-            return (datetime.date.today() - bd).days
-        except Exception:
-            return None
-
     # Archetype classification per active position
+    from data.market_structure import MARKET_STRUCTURE_DF_COLS
+    from portfolio.manager import _archetype_signals
     from portfolio.position_archetypes import classify_archetype
 
     _arch_cfg = load_config_raw().get("archetype_management", {})
-
-    # Pre-load market structure signals (maintenance_ratio, etc.) for active positions
-    _mkt_structure: dict[str, dict] = {}
-    try:
-        from data.market_structure import load_market_structure
-
-        _active_syms = list(df[df["sleeve"] != "ETF/core"]["symbol"].dropna().astype(str).unique())
-        if _active_syms:
-            _mkt_structure = load_market_structure(_active_syms, auto_refresh=False)
-    except Exception:
-        pass
 
     # Resolve the regime ONCE per render — factor attribution must use the same
     # effective (regime-tilted) weights the composite used, and detection may
@@ -254,7 +237,7 @@ def _enrich_holdings(
                 score_delta=None,
                 rank_pct_now=None,
                 rank_pct_at_buy=None,
-                holding_days=_holding_days(sym),
+                holding_days=days_held(sym, holding),
                 etf_role=etf_role(sym),
                 thesis_intact=True,
                 exit_analysis=None,
@@ -280,34 +263,8 @@ def _enrich_holdings(
             )
             # Archetype classification for active positions
             try:
-                _arch_signals: dict = {}
-                for _k in (
-                    "quality_score",
-                    "momentum_score",
-                    "value_score",
-                    "income_score",
-                    "value_metric",
-                    "yield_trap_flag",
-                    "sector",
-                    "industry",
-                    "buy_to_sell_ratio",
-                ):
-                    if _k in row.index:
-                        _arch_signals[_k] = row.get(_k)
-                # Enrich with market structure signals
-                _ms = _mkt_structure.get(sym, {})
-                for _mk in (
-                    "maintenance_ratio",
-                    "day_trade_ratio",
-                    "instrument_type",
-                    "country",
-                    "market_cap",
-                    "description",
-                    "num_employees",
-                ):
-                    _mv = _ms.get(_mk)
-                    if _mv is not None:
-                        _arch_signals[_mk] = _mv
+                # The bot's own signals, so the type shown is the type whose levels decide.
+                _arch_signals = _archetype_signals(sym, metrics, MARKET_STRUCTURE_DF_COLS)
                 _arch_res = classify_archetype(_arch_signals, _arch_cfg)
                 _arch = (
                     _arch_res.archetype,
@@ -334,7 +291,7 @@ def _enrich_holdings(
                 score_delta=pr.score_delta,
                 rank_pct_now=pr.rank_pct_now,
                 rank_pct_at_buy=pr.rank_pct_at_buy,
-                holding_days=_holding_days(sym),
+                holding_days=days_held(sym, holding),
                 etf_role="",
                 thesis_intact=pr.thesis_intact,
                 exit_analysis=pr.exit_analysis,
@@ -490,6 +447,10 @@ def _tab_overview(df: pd.DataFrame) -> None:
 
 def _tab_holdings_intel(df: pd.DataFrame) -> None:
     st.caption("Position intelligence — state, thesis health, factor drivers, and next action.")
+    st.caption(
+        "EXIT means the bot's own sell rule sells at these prices and scores. If you sold and "
+        "re-bought a stock outside the bot without recording it, EXIT can appear too early."
+    )
 
     # Filters
     fc1, fc2, fc3, fc4 = st.columns(4)

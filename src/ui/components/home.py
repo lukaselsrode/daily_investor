@@ -106,7 +106,12 @@ def render() -> None:
     with c3:
         sr = cfg.get("sell_rules", {})
         st.metric("stop_loss_pct", sr.get("stop_loss_pct", "—"))
-        st.metric("trailing_stop_pct", sr.get("trailing_stop_pct", "—"))
+        # Per-type trails decide while archetype_management is on; this one is the fallback.
+        _typed = cfg.get("archetype_management", {}).get("enabled", False)
+        st.metric(
+            "trailing_stop_pct" + (" (fallback; types have their own)" if _typed else ""),
+            sr.get("trailing_stop_pct", "—"),
+        )
         st.metric("trailing_stop_arm_gain", sr.get("trailing_stop_arm_gain", "—"))
     with c4:
         st.metric("weekly_investment", f"${cfg.get('weekly_investment', '—')}")

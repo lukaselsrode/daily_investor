@@ -277,7 +277,8 @@ def render() -> None:
     st.dataframe(df, width="stretch")
 
     st.warning(
-        "Backtest simulates a full exit at `take_profit_pct`. "
+        "Backtest simulates a full exit at `take_profit_pct`, or at the type's own "
+        "`harvest_profit_threshold` while `archetype_management` is on. "
         "Live bot trims at `trim_profit_threshold` and harvests at `harvest_profit_threshold`. "
         "Large gaps between these values make backtest vs live comparisons unreliable."
     )

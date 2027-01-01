@@ -4,8 +4,8 @@ reporting/position_watch.py — daily intra-week watchtower for held positions.
 Live buy/sell execution runs ONCE WEEKLY (mid-day Wednesday), but data is
 fetched daily. Between executions the human is the only circuit breaker —
 this module makes that workable: every fetch, it surfaces LOUD warnings for
-state the bot cannot act on until Wednesday (stop breaches, near-stops,
-take-profit/harvest levels reached, regime transitions) and appends them to a
+state the bot cannot act on until Wednesday (stop breaches, near-stops, trailing
+stops hit, take-profit/harvest levels reached, regime transitions) and appends them to a
 small ledger so the pattern of intra-week events is trackable over time.
 
 Read-only with respect to the portfolio: never places orders, never mutates
@@ -20,7 +20,9 @@ import json
 import logging
 import os
 
-from util import HARVEST_PARAMS, SELL_RULES
+import pandas as pd
+
+from util import HARVEST_PARAMS, SELL_RULES, safe_float
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,34 @@ def _pnl(holding: dict) -> float | None:
         return None
 
 
+def _kept_as_cheap(score) -> bool:
+    from portfolio.exit_levels import kept_as_cheap
+
+    return kept_as_cheap(score)
+
+
+def _deciding_inputs(holdings: dict, regime: str | None) -> tuple[dict, dict, dict]:
+    """(levels, peaks, scores) per stock, read as the live sell cycle reads them.
+
+    ETFs get no entry: the stock sell rules do not apply to them.
+    """
+    from portfolio.exit_levels import exit_levels, holding_policy, live_peak
+    from portfolio.manager import PortfolioManager, _read_data_or_none, _symbol_row
+    from util import ETFS
+
+    agg = _read_data_or_none("agg_data")
+    try:
+        peaks_df = pd.read_csv(PortfolioManager._PEAK_PRICES_CSV)
+        peaks = dict(zip(peaks_df["symbol"], peaks_df["peak_price"].astype(float), strict=True))
+    except (OSError, KeyError, ValueError):
+        peaks = {}
+    rows = {s: _symbol_row(agg, s) for s in holdings if s not in ETFS}
+    peaks = {s: live_peak(holdings[s], peaks.get(s)) for s in rows}
+    levels = {s: exit_levels(holding_policy(s, row), regime) for s, row in rows.items()}
+    scores = {s: row.get("value_metric") for s, row in rows.items() if row is not None}
+    return levels, peaks, scores
+
+
 def build_watch_events(
     holdings: dict,
     regime_today: str | None,
@@ -49,15 +79,21 @@ def build_watch_events(
     sell_rules: dict | None = None,
     harvest_threshold: float | None = None,
     near_band: float = _NEAR_BAND,
+    levels: dict | None = None,
+    peaks: dict[str, float] | None = None,
+    scores: dict[str, float] | None = None,
 ) -> list[dict]:
     """Pure event builder — returns a list of {type, symbol, detail, value}.
 
-    Thresholds default to the LIVE config (sell_rules/harvest), so warnings
-    always describe what the bot itself would do on the next Wednesday run.
+    `levels` maps a symbol to the price levels that decide for its type
+    (portfolio.exit_levels.ExitLevels); `peaks` and `scores` are what the bot would read.
+    A symbol without an entry is described with the general config levels.
     """
+    from portfolio.exit_levels import never_sold_because
+
     sr = sell_rules if sell_rules is not None else SELL_RULES
-    stop = float(sr.get("stop_loss_pct", -0.30))
-    tp = float(sr.get("take_profit_pct", 0.80))
+    general_stop = float(sr.get("stop_loss_pct", -0.30))
+    general_tp = float(sr.get("take_profit_pct", 0.80))
     harvest = (
         float(harvest_threshold)
         if harvest_threshold is not None
@@ -80,13 +116,17 @@ def build_watch_events(
         pnl = _pnl(h)
         if pnl is None:
             continue
+        own = (levels or {}).get(sym)
+        stop, tp = (own.stop_loss, own.take_profit) if own else (general_stop, general_tp)
+        kind = f"{own.label} " if own else ""
+        never = never_sold_because(sym)
         if pnl <= stop:
             events.append(
                 {
                     "type": "stop_breach",
                     "symbol": sym,
-                    "detail": f"{sym} {pnl:+.1%} is through the {stop:.0%} stop — the bot "
-                    f"cannot act until Wednesday; manual review warranted",
+                    "detail": f"{sym} {pnl:+.1%} is through the {stop:.0%} {kind}stop — "
+                    + (never or "the bot cannot act until Wednesday; manual review warranted"),
                     "value": f"{pnl:.4f}",
                 }
             )
@@ -95,16 +135,42 @@ def build_watch_events(
                 {
                     "type": "stop_near",
                     "symbol": sym,
-                    "detail": f"{sym} {pnl:+.1%} is within {near_band:.0%} of the {stop:.0%} stop",
+                    "detail": f"{sym} {pnl:+.1%} is within {near_band:.0%} of the {stop:.0%} {kind}stop"
+                    + (f" — {never}" if never else ""),
                     "value": f"{pnl:.4f}",
                 }
             )
+        fall = (
+            own.trail_hit(
+                safe_float(h.get("price")) or safe_float(h.get("current_price")),
+                (peaks or {}).get(sym),
+                safe_float(h.get("average_buy_price")),
+                pnl,
+            )
+            if own and pnl > stop
+            else None
+        )
+        if fall is not None:
+            events.append(
+                {
+                    "type": "trailing_stop_breach",
+                    "symbol": sym,
+                    "detail": f"{sym} {fall:+.1%} from its peak is through the "
+                    f"{own.trailing_stop:.0%} {kind}trailing stop — "
+                    + (never or "the bot would sell at the next weekly run if this still holds"),
+                    "value": f"{fall:.4f}",
+                }
+            )
         if pnl >= tp:
+            note = never
+            if not never and own and _kept_as_cheap((scores or {}).get(sym)):
+                note = "the take-profit rule does not sell while its score stays high"
             events.append(
                 {
                     "type": "take_profit_reached",
                     "symbol": sym,
-                    "detail": f"{sym} {pnl:+.1%} is past the +{tp:.0%} full-exit level",
+                    "detail": f"{sym} {pnl:+.1%} is past the +{tp:.0%} {kind}full-exit level"
+                    + (f" — {note}" if note else ""),
                     "value": f"{pnl:.4f}",
                 }
             )
@@ -113,7 +179,8 @@ def build_watch_events(
                 {
                     "type": "harvest_reached",
                     "symbol": sym,
-                    "detail": f"{sym} {pnl:+.1%} is past the +{harvest:.0%} harvest level",
+                    "detail": f"{sym} {pnl:+.1%} is past the +{harvest:.0%} harvest level"
+                    + (f" — {never}" if never else ""),
                     "value": f"{pnl:.4f}",
                 }
             )
@@ -167,7 +234,20 @@ def run_position_watch(holdings: dict) -> list[dict]:
         except Exception as exc:
             logger.debug("position-watch regime unavailable: %s", exc)
 
-        events = build_watch_events(holdings, regime_today, state.get("regime"))
+        levels, peaks, scores = {}, {}, {}
+        try:
+            levels, peaks, scores = _deciding_inputs(holdings or {}, regime_today)
+        except Exception as exc:
+            logger.warning("position-watch: per-type levels unavailable, using general: %s", exc)
+
+        events = build_watch_events(
+            holdings,
+            regime_today,
+            state.get("regime"),
+            levels=levels,
+            peaks=peaks,
+            scores=scores,
+        )
         for e in events:
             logger.warning("⚠ WATCH %s: %s", e["type"], e["detail"])
         if not events:
