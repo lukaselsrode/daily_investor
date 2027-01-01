@@ -97,11 +97,14 @@ def _no_gap(research):
 
 
 def _same_values(research, live):
-    split = ("_split_ttm_eps", "_split_shares", "_split_why")
+    split = ("_split_ttm_eps", "_split_shares", "_split_why", "_split_filed_share_growth")
     extra = [c for c in ("_income_basis", "_ttm_gap", "_cf_gap", *split) if c in research]
     if "_split_shares" in research:  # D15: no split on file, so the same two figures
         np.testing.assert_array_equal(research["_split_ttm_eps"], live["ttm_eps"])
         np.testing.assert_array_equal(research["_split_shares"], live["shares"])
+        # D19b: the filed comparison is kept beside the (here identical) split-basis one.
+        np.testing.assert_array_equal(
+            research["_split_filed_share_growth"], research["share_count_shrink_yoy"])
     pd.testing.assert_frame_equal(research.drop(columns=extra), live)
 
 

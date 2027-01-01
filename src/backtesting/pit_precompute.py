@@ -194,6 +194,7 @@ def build_pit_factor_panels(
     tradeable_mask_daily: np.ndarray | None = None,
     statement_basis: bool = True,
     split_basis: bool = True,
+    share_growth_basis: bool = True,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily, market_caps_daily, yield_trap_mask_daily}, each (n_days, n_symbols),
@@ -203,7 +204,8 @@ def build_pit_factor_panels(
     statement_basis=False is the "before" arm of D13: PE, PB and market cap on the level
     close alone, without putting it on the statements' share basis (spin-offs).
     split_basis=False is the "before" arm of D15: share counts, EPS and dividends as the
-    vendor serves them, without putting them on the price's split basis."""
+    vendor serves them, without putting them on the price's split basis.
+    share_growth_basis=False is the "before" arm of D19b: share growth on the filed counts."""
     build = partial(
         _build_panels,
         symbols,
@@ -217,6 +219,7 @@ def build_pit_factor_panels(
         tradeable_mask_daily,
         statement_basis=statement_basis,
         split_basis=split_basis,
+        share_growth_basis=share_growth_basis,
     )
     workers = _pit_workers(len(symbols))
     if workers > 1:
@@ -248,6 +251,7 @@ def _build_panels(
     ordered_map,
     statement_basis=True,
     split_basis=True,
+    share_growth_basis=True,
 ):
     from data.filing_availability import BASIS_FILED, BASIS_NAMES
     from data.fundamental_features import (
@@ -380,8 +384,11 @@ def _build_panels(
                 # A timeline without the column is unknown, never assumed USD.
                 panel[fresh, j] = reasons_or_unknown(tl.get(col), len(fd))[safe_pos[fresh]]
             for col in _TL_FEATURES:
-                if col in tl:
-                    feat_panels[col][fresh, j] = tl[col][safe_pos[fresh]]
+                source = col
+                if col == "share_count_shrink_yoy" and not (split_basis and share_growth_basis):
+                    source = "_split_filed_share_growth"
+                if source in tl:
+                    feat_panels[col][fresh, j] = tl[source][safe_pos[fresh]]
 
         if records is not None:
             ddates, damts = records

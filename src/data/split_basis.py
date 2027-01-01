@@ -103,6 +103,19 @@ SPLIT_REASONS = {
 }
 
 
+def growth_on_split_basis(shares, prev, k, k_prev):
+    """-(change in the share count over a year), both counts on the price's split basis (D19b).
+
+    Across an unsettled quarter (K = NaN) a change larger than JUMP may be a split and gives
+    no figure. A smaller one cannot be one: both counts are on the same basis, whichever.
+    """
+    prev = prev.where(prev > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        plain = (np.log(shares / prev).abs() <= JUMP) & (k.isna() | k_prev.isna())
+    now, then = (shares * k).where(~plain, shares), (prev * k_prev).where(~plain, prev)
+    return -(now - then) / then
+
+
 class RecordedSplits(NamedTuple):
     """Plain split steps of F: the event lies after `last_ex` and on or before `next_ex`."""
 

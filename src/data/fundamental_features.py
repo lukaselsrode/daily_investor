@@ -58,6 +58,7 @@ from .split_basis import (
     SPLIT_OK,
     SPLIT_REASONS,
     dividend_corrections,
+    growth_on_split_basis,
     quarter_multipliers,
     recorded_splits,
 )
@@ -294,7 +295,14 @@ def _history(
                     sums["gm_trend_yoy"] = gm - gm.shift(ppy)
                     shares = values["weightedAverageShsOutDil"]
                     prev = shares.shift(ppy)
-                    sums["share_count_shrink_yoy"] = -(shares - prev) / prev.where(prev > 0)
+                    growth = -(shares - prev) / prev.where(prev > 0)
+                    sums["share_count_shrink_yoy"] = growth
+                    if "_split_k" in values:
+                        # Research: both counts on the price's split basis (D19b).
+                        sums["_split_filed_share_growth"] = growth
+                        sums["share_count_shrink_yoy"] = growth_on_split_basis(
+                            shares, prev, values["_split_k"], values["_split_k"].shift(ppy)
+                        )
                     # Every currency inside the TTM window, not just the newest row's.
                     sums["_ccy_lo"] = values["_ccy"].rolling(ppy).min()
                     sums["_ccy_hi"] = values["_ccy"].rolling(ppy).max()
@@ -302,7 +310,8 @@ def _history(
                         # The comparison row must sit exactly one year back, and for the
                         # margin trend its own window must be consecutive too.
                         sums.loc[run < 2 * ppy - 1, "gm_trend_yoy"] = np.nan
-                        sums.loc[run < ppy, "share_count_shrink_yoy"] = np.nan
+                        unusable = ["share_count_shrink_yoy", "_split_filed_share_growth"]
+                        sums.loc[run < ppy, sums.columns.intersection(unusable)] = np.nan
                 elif contiguous:
                     sums["_cf_gap"] = gap_reason[ppy]
                 out = pd.concat([out, sums.add_suffix(f"_{ppy}")], axis=1)
@@ -436,6 +445,8 @@ def _feature_timeline(symbol: str, availability: str = AVAILABILITY_LIVE) -> pd.
     out["gross_margin_ttm"] = annual("grossProfit") / out["ttm_rev"].where(out["ttm_rev"] > 0)
     out["gm_trend_yoy"] = annual("gm_trend_yoy")
     out["share_count_shrink_yoy"] = annual("share_count_shrink_yoy")
+    if contiguous:
+        out["_split_filed_share_growth"] = annual("_split_filed_share_growth")
     out["ttm_cfo"] = annual("operatingCashFlow")
     out["ttm_fcf"] = annual("freeCashFlow")
     out["ttm_divpaid"] = -annual("commonDividendsPaid")

@@ -313,7 +313,10 @@ def test_credible_filer_timeline_is_bit_identical_to_live(cache):
         np.testing.assert_array_equal(research["_split_ttm_eps"], live["ttm_eps"])
         np.testing.assert_array_equal(research["_split_shares"], live["shares"])
         assert (research["_split_why"] == 0).all()
-        extra = ["_income_basis", "_ttm_gap", "_cf_gap", "_split_ttm_eps", "_split_shares", "_split_why"]
+        np.testing.assert_array_equal(
+            research["_split_filed_share_growth"], live["share_count_shrink_yoy"])
+        extra = ["_income_basis", "_ttm_gap", "_cf_gap", "_split_ttm_eps", "_split_shares", "_split_why",
+                 "_split_filed_share_growth"]
         pd.testing.assert_frame_equal(research.drop(columns=extra), live)
 
 
