@@ -157,7 +157,8 @@ def test_preview_command_replays_exact_manifest_with_forecast_first(
     manifest = isolated / "campaigns" / plan["id"] / "manifest.json"
     assert json.loads(manifest.read_text())["signature"] == plan["signature"]
     assert launches == [(plan["id"], False, False)]
-    assert invoke("attach", "--id", plan["id"])["status"] == "starting"
+    # A stubbed launcher never creates the writer lock or a worker PID.
+    assert invoke("attach", "--id", plan["id"])["status"] == "prepared"
     assert invoke("compare", "--id", plan["id"])["summary"] == []
     assert invoke("clone", "--id", plan["id"])["options"]["id"] == ""
     assert len(launches) == 1
