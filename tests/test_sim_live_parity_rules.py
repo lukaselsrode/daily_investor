@@ -291,6 +291,18 @@ def test_the_trade_log_keeps_sessions():
     assert (int(sale.date), sale.hold_days) == (25, 25)
 
 
+def test_the_opportunity_cost_exit_uses_the_same_clock(monkeypatch):
+    """Day 10 is two weeks after the buy: 13 whole days at the hour of the run, but 10 sessions."""
+    monkeypatch.setattr(sim, "_MIN_HOLD_DAYS", 13)
+    monkeypatch.setitem(sim.EXIT_DECISION_PARAMS, "opportunity_cost", {
+        "enabled": True, "stall_max_days": 4, "reclaim_band": 0.03, "progress_momentum_floor": 9.0})
+    pre = _pre(np.full((21, 1), 0.5))
+    pre.prices[1:] = 90.0  # no new high after the buy
+    args = dict(oc_enabled_override=True)
+    assert _sells(_run(pre, **args))[0] == (10, "opportunity_cost")
+    assert _sells(_run(pre, calendar_hold_days=False, **args))[0] == (15, "opportunity_cost")
+
+
 # ── the first weak check ──────────────────────────────────────────────────────────────────
 
 

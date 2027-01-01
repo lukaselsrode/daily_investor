@@ -22,6 +22,7 @@ from util import (
     EXIT_DECISION_PARAMS,
     HARVEST_PARAMS,
     INDEX_PCT,
+    MAX_ITERATIONS,
     METRIC_THRESHOLD,
     REBALANCE_PARAMS,
     REGIME_PARAMS,
@@ -83,6 +84,8 @@ _MIN_DAYS_HELD_BEFORE_VALUE_EXIT = SELL_RULES.get("min_days_held_before_value_ex
 _MIN_HOLD_DAYS = RISK_LIMITS.get("minimum_hold_days", 0)
 # portfolio.manager._check_wash_sale_risk: a literal there, no config key.
 _WASH_SALE_DAYS = 30
+# portfolio.manager._CONCENTRATE_MIN_BENCH, a literal there too.
+_CONCENTRATE_MIN_BENCH = 3
 # NOTE: sell_rules.minimum_days_before_take_profit is intentionally NOT enforced in
 # the exit masks — the live SellDecisionEngine applies NO day gate to take-profit
 # (the key is consumed by config/UI tooling only), so the simulator mirrors live.
@@ -1522,6 +1525,7 @@ def run_simulation(
     wash_sale_block: bool = True,
     calendar_hold_days: bool = True,
     any_weak_score_counts: bool = True,
+    live_buy_passes: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1562,6 +1566,14 @@ def run_simulation(
     Otherwise in sessions. `hold_days` in the trade log stays in sessions.
     any_weak_score_counts: the second weak check counts every weak score past the minimum hold.
     Otherwise only those the decision-adjustment floors would already sell.
+
+    live_buy_passes=True (default, live-faithful, D24): a rebalance buys in up to
+    `max_iterations` passes, as live `rebalance()` does. A budget too small to spread is
+    offered to the top max(3, 2 x affordable orders) names only; a name that was bought,
+    blocked or capped is out for the run; each later pass offers ALL cash left to the names
+    not reached yet; the run ends at the first pass that neither bought nor followed a sale.
+    Names cool down before the ranking, which ignores the type's score multiplier. False
+    reproduces the single pass down all ranks.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -2252,13 +2264,29 @@ def run_simulation(
                 total += float(stock_shares[k]) * _mark_price_i(k, prices_d, valid)
         return total
 
-    def _do_buy(day: int, budget: float) -> float:
+    def _buy_passes(day: int, budget: float, sold: bool, limit: float = np.inf) -> None:
+        """Live `rebalance()`: buy passes until one neither buys nor follows a sale.
+
+        The first pass spends `budget`, later ones whatever cash is left. `limit` caps the
+        whole run (volatility overlay)."""
+        done = np.zeros(n_stocks, dtype=bool)
+        for number in range(MAX_ITERATIONS):
+            if cash < min_order:
+                break
+            spent = _do_buy(day, budget if number == 0 else min(cash, limit), done)
+            limit -= spent
+            if spent <= 0 and not (number == 0 and sold):
+                break
+
+    def _do_buy(day: int, budget: float, done: np.ndarray | None = None) -> float:
+        """One buy pass; returns dollars spent. `done` marks the names live would not look at
+        again in this run, and is updated. None: the single pass from before D24."""
         nonlocal cash, trades_made, skipped_buys, cap_reductions, cooldown_skips
         nonlocal total_friction, total_traded_notional, trades_this_week
         nonlocal repeat_buy_count, buy_amount, repeat_buy_amount
         nonlocal _cluster_violations_count
 
-        if budget < min_order:
+        if budget <= 0 or (done is None and budget < min_order):
             return 0.0
         prices_d = precomp.prices[day]
         eligible = candidate_mask & np.isfinite(prices_d) & (prices_d > 0)
@@ -2271,6 +2299,13 @@ def run_simulation(
             eligible &= precomp.share_adv_mask_daily[day]
         if terminal_liquidation:
             eligible &= _real_print[day]
+        if done is not None:
+            # Live drops recently sold names before it ranks: they take no seat and no share.
+            cooling = day - stock_day_sold < np.where(stock_stopout, cooldown_stop, cooldown_sell)
+            eligible &= ~done
+            cooldown_skips += int((eligible & cooling).sum())
+            done |= cooling
+            eligible &= ~cooling
 
         # Apply per-archetype enabled-flag and min_score_to_buy filter
         if _arch_enabled_arr is not None and _arch_labels:
@@ -2284,6 +2319,9 @@ def run_simulation(
                 eligible = eligible & min_gate
 
         if not eligible.any():
+            return 0.0
+        if done is not None and budget < min_order:
+            done |= eligible  # live gives up these names, then may offer all cash to others
             return 0.0
 
         # Effective score (used for both ranking AND budget allocation)
@@ -2325,7 +2363,9 @@ def run_simulation(
         commission_paid = 0.0
         buys_this_pass = 0
 
-        candidate_indices = sorted(np.where(eligible)[0], key=lambda i: -eff_scores[i])
+        # Live ranks before it applies the type's score multiplier, which only sizes the order.
+        _rank_scores = eff_scores if done is None else entry_scores
+        candidate_indices = sorted(np.where(eligible)[0], key=lambda i: -_rank_scores[i])
 
         # Live-parity allocation floor (manager.buy_cycle sizing-parity fix): every
         # allocation is floored at min_candidate_allocation_pct × the STOCK BUDGET,
@@ -2336,8 +2376,8 @@ def run_simulation(
         # spreading the budget proportionally (after the min-alloc floor) drops even
         # the top candidate's slice below min_order BUT the budget can clear one
         # order, fund the top-ranked candidates at >= min_order each, down the ranks
-        # as a ladder, instead of buying nothing. (No sentiment in backtests, so the
-        # live bench-trim is unnecessary here — only the allocation ladder is mirrored.)
+        # as a ladder, instead of buying nothing. Only the bench takes part: live cuts the
+        # list for its news check, but the cut also holds when every name on it is blocked.
         _concentrate = False
         if candidate_indices:
             if _size_by_dv and _total_dv > 0:
@@ -2346,6 +2386,14 @@ def run_simulation(
                 _best_w = max(eff_scores[i] for i in candidate_indices) / total_score
             _best_alloc = min(max(_best_w * budget, min_alloc_floor), budget)
             _concentrate = _best_alloc < min_order <= budget
+        if _concentrate and done is not None:
+            _bench = max(_CONCENTRATE_MIN_BENCH, 2 * int(budget // min_order))
+            candidate_indices = candidate_indices[:_bench]
+            total_score = eff_scores[candidate_indices].sum()
+            if _size_by_dv:
+                _total_dv = _dv[candidate_indices].sum()
+        # Live reads cluster weights from the holdings the pass started with.
+        _pass_shares = stock_shares if done is None else stock_shares.copy()
 
         # Track archetype sleeve consumption within this rebalance pass so we cap
         # against running totals, not the stale day-start value.
@@ -2360,7 +2408,13 @@ def run_simulation(
         for rank_pos, i in enumerate(candidate_indices):
             if buys_this_pass >= _max_buys_today or trades_this_week >= max_trades_week:
                 skipped_buys += 1
+                if done is not None:
+                    done[i] = True
                 continue
+            if done is not None:
+                if budget - spent < min_order:
+                    break  # the names from here on stay available to the next pass
+                done[i] = True
 
             days_since_sell = day - int(stock_day_sold[i])
             required_cd = cooldown_stop if stock_stopout[i] else cooldown_sell
@@ -2475,7 +2529,7 @@ def run_simulation(
                     _cls = str(_cluster_labels_by_day[_rebal_idx][i])
                     _cls_for_buy = _cls
                     _cur_cw = 0.0
-                    for _k in np.where(stock_shares > 0)[0]:
+                    for _k in np.where(_pass_shares > 0)[0]:
                         if _k >= _cluster_labels_by_day.shape[1]:
                             continue
                         if str(_cluster_labels_by_day[_rebal_idx][_k]) == _cls:
@@ -2488,7 +2542,7 @@ def run_simulation(
                                     else stock_avg_cost[_k]
                                 )
                             )
-                            _cur_cw += float(stock_shares[_k] * _p_k)
+                            _cur_cw += float(_pass_shares[_k] * _p_k)
                     # Active-sleeve denominator (not total PV) — see _active_sleeve_val.
                     _cur_cw = _cur_cw / _active_sleeve_val
                     _new_w = _cur_cw + (alloc / _active_sleeve_val)
@@ -2695,13 +2749,19 @@ def run_simulation(
         return spent_
 
     # Day 0: ETF buy + initial stock deployment
+    _day0_budget = cash
     if n_etfs > 0 and index_pct > 0:
+        if live_buy_passes and _resplit:
+            _day0_budget = cash * (1.0 - index_pct)
         cash -= _etf_buy_weighted(0, cash * index_pct, precomp.etf_prices[0])
+        _day0_budget = min(_day0_budget, cash)
 
     # Defensive-regime buy gate (D08): live makes no stock buy in a defensive regime
     # (portfolio/manager.py buy_cycle, hard-coded). Same label as the stop tightening.
     if defensive_buy_gate and _detect_regime(precomp, 0) == "defensive":
         _gated_today = True
+    elif live_buy_passes:
+        _buy_passes(0, _day0_budget, sold=False)
     else:
         _do_buy(0, cash)
 
@@ -2767,6 +2827,7 @@ def run_simulation(
                 _term_stats["forced_liquidations"] += 1
                 _term_stats["forced_liquidation_notional"] += gross
 
+        _sells_before = sells_made  # a delisting above is no sale live made in this run
         stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
         # ── Rebalance data refresh ───────────────────────────────────────────────
@@ -3416,7 +3477,14 @@ def run_simulation(
                 _buy_budget = cash if _svo_budget_cap is None else min(cash, _svo_budget_cap)
                 if _stock_budget is not None:
                     _buy_budget = min(_buy_budget, _stock_budget)
-                if _buy_budget >= min_order:
+                if live_buy_passes:
+                    _buy_passes(
+                        d,
+                        _buy_budget,
+                        sold=sells_made > _sells_before,
+                        limit=np.inf if _svo_budget_cap is None else _svo_budget_cap,
+                    )
+                elif _buy_budget >= min_order:
                     _do_buy(d, _buy_budget)
 
             if _route is not None:

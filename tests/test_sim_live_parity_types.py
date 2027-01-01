@@ -269,3 +269,21 @@ def test_the_three_switches_are_independent(monkeypatch):
         assert len(seen) == n_types, name
         assert all((s["value_score"] is not None) is with_value for s in seen), name
         assert _sells(result)[0][0] == sale, name
+
+
+def test_reuse_in_a_search_tells_two_value_scores_apart(monkeypatch):
+    """Two vectors that differ only in the PE weight: same quality, income and momentum, another type."""
+    pre = _pre(np.full((DAYS, 1), 0.4), caps=5e9)
+    pre.pe_comp_daily[:] = 1.0  # cheap on earnings, not on book value
+    on_earnings, on_book = _params(), _params()
+    on_earnings[9], on_book[9] = 1.0, 0.0
+    alone = [{t for _, t in _buys(_run(pre, p))} for p in (on_earnings, on_book)]
+    assert alone[0] == {"value_recovery"} and alone[1] and alone[0] != alone[1]
+    with reuse_ranks():
+        assert [{t for _, t in _buys(_run(pre, p))} for p in (on_earnings, on_book)] == alone
+
+
+def test_each_rebalance_reads_that_day_s_value_score(monkeypatch):
+    daily = np.linspace(0.1, 0.9, DAYS)[:, None]
+    seen, _ = _types_read(monkeypatch, _pre(np.full((DAYS, 1), 0.4), value=daily))
+    assert [s["value_score"] for s in seen] == pytest.approx(daily[[0, 5, 10, 15, 20], 0])

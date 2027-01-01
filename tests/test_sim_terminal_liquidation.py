@@ -216,16 +216,16 @@ def test_a_forced_sale_starts_the_ordinary_rebuy_cooldown(monkeypatch, scope):
     rebalance iff the AFTER-SELL cooldown (not the stop-out one) has run out by then."""
     first = next(d for d in range(LIQ_DAY + 1, N_DAYS) if d % FREQ == 0)
 
-    def rebuy_day(after_sell):
+    def bought_back(after_sell):
         monkeypatch.setattr(sim, "BACKTEST_PARAMS", {
             **sim.BACKTEST_PARAMS, "cooldown_days_after_sell": after_sell,
             "cooldown_days_after_stopout": N_DAYS})
         result, _ = _run(_panel(halt=K + 1), scope)
         assert [int(t.date) for t in _dead_trades(result, "sell")] == [LIQ_DAY]
-        return min(int(t.date) for t in _dead_trades(result, "buy") if int(t.date) > LIQ_DAY)
+        return first in {int(t.date) for t in _dead_trades(result, "buy")}
 
-    assert rebuy_day(first - LIQ_DAY) == first
-    assert rebuy_day(first - LIQ_DAY + 1) > first
+    assert bought_back(first - LIQ_DAY)
+    assert not bought_back(first - LIQ_DAY + 1)
 
 
 # ── 3. no lookahead ─────────────────────────────────────────────────────────────

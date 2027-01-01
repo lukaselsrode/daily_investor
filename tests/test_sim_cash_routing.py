@@ -170,8 +170,9 @@ def test_trace_names_the_policy_so_runs_cannot_be_mixed_silently():
 @pytest.mark.parametrize("scope", WHOLE_PORTFOLIO)
 def test_carried_cash_is_new_money_at_the_next_rebalance(scope):
     """Day 5: $200 carried in, nothing sold, ETFs far below target. Live splits
-    carried + new cash; the old simulator sent ETFs index_pct × contribution only."""
-    _, trace, _ = _run(scope)
+    carried + new cash; the old simulator sent ETFs index_pct × contribution only.
+    (The single buy pass leaves cash on day 0; live's later passes would spend it.)"""
+    _, trace, _ = _run(scope, live_buy_passes=False)
     carried = trace[FREQ - 1]["cash"]
     assert carried > MIN_ORDER
     assert _etf_bought(trace, FREQ) > INDEX * CONTRIBUTION + CENT
