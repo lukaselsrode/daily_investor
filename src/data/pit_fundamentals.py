@@ -61,12 +61,14 @@ def panel_history(
     tuple[np.ndarray, np.ndarray] | None,
     LevelSeries,
     BasisSeries,
+    np.ndarray | None,
 ]:
     """One independent, cache-only PIT panel input, suitable for a spawned worker.
 
     The third element is the price-level step series (data.price_levels) that turns
     the cached split+dividend-adjusted close into the level close for ratios. The fourth
-    (data.statement_basis) puts that level close on the statements' share basis.
+    (data.statement_basis) puts that level close on the statements' share basis. The fifth
+    is the factor per dividend record onto the price's split basis (data.split_basis).
 
     Keep the canonical timeline (including filer cadence and restatements). Pass
     arrays rather than pandas objects back to the caller and release the cache
@@ -81,7 +83,13 @@ def panel_history(
     if tl is not None and len(tl):
         columns = {col: tl[col].to_numpy() for col in tl.columns}
         columns["_fd"] = pd.to_datetime(tl["_fd"]).to_numpy()
-    return columns, cache.dividends(symbol), cache.level(symbol), cache.statement_basis(symbol)
+    return (
+        columns,
+        cache.dividends(symbol),
+        cache.level(symbol),
+        cache.statement_basis(symbol),
+        cache.dividend_correction(symbol),
+    )
 
 
 def price_level(symbol: str) -> LevelSeries:
@@ -124,13 +132,21 @@ def fundamentals_asof(
     was as traded; `pe`/`pb`/`market_cap` are formed on the level close and are NaN
     when the level is ungrounded. `price_level_basis` names how it was obtained, and
     `statement_basis` how the price was put on the statements' share basis (spin-offs).
+    `split_basis` says whether EPS and share count had to be put on the price's split basis
+    (data.split_basis); unsettled ones give no PE/PB/market cap.
 
     TTM figures come from consecutive fiscal periods only. `ttm_window` is
     "consecutive", or the reason the newest income period could not close a trailing
     year, in which case every value is the last consecutive state (None once stale).
     """
     from data.filing_availability import AVAILABILITY_RESEARCH, BASIS_FILED, BASIS_NAMES
-    from data.fundamental_features import TTM_REASONS, FundamentalsCache, _timeline_row_asof
+    from data.fundamental_features import (
+        TTM_REASONS,
+        FundamentalsCache,
+        _timeline_row_asof,
+        split_basis_inputs,
+    )
+    from data.split_basis import SPLIT_REASONS
     from data.valuation_units import UNIT_OK, UNIT_REASONS, reasons_or_unknown
 
     cache = FundamentalsCache(AVAILABILITY_RESEARCH)
@@ -143,8 +159,8 @@ def fundamentals_asof(
     price = level * to_statement
     basis = row.get("_income_basis")
     gap = row.get("_ttm_gap")
-    ttm_eps = row["ttm_eps"]
-    mcap = price * row["shares"] if row["shares"] > 0 else np.nan
+    ttm_eps, shares, split = split_basis_inputs(row, price_basis == PRICE_CACHED_CLOSE)
+    mcap = price * shares if shares > 0 else np.nan
     pe_unit = int(reasons_or_unknown(row.get("_pe_unit"), 1)[0])
     pb_unit = int(reasons_or_unknown(row.get("_pb_unit"), 1)[0])
     return {
@@ -155,6 +171,7 @@ def fundamentals_asof(
         "availability_basis": BASIS_NAMES[int(basis) if pd.notna(basis) else BASIS_FILED],
         "price_level_basis": level_basis,
         "statement_basis": statement_basis,
+        "split_basis": SPLIT_REASONS[split],
         "ttm_window": TTM_REASONS[int(gap) if pd.notna(gap) else 0],
         "market_cap": mcap,
         "roe": row["roe_ttm"],
@@ -175,24 +192,24 @@ def dividend_yield_asof(
 
     `price` is the cached (split+dividend-adjusted) close unless `price_basis` says it
     was as traded; the yield is formed on the level close (data.price_levels) and is 0.0
-    when a payer's level is ungrounded.
+    when a payer's level is ungrounded or its dividends' split basis (data.split_basis) is
+    unsettled. Amounts are the vendor's split-adjusted ones, as in the panels.
     """
     if price is None or not np.isfinite(price) or price <= 0:
         return 0.0
+    from data.filing_availability import AVAILABILITY_RESEARCH
     from data.fundamental_features import FundamentalsCache
 
     # adjDividend and the price carry the same share factor: no statement basis here.
-    price = _level_price(FundamentalsCache(), symbol, asof, price, price_basis)[0]
-    if not np.isfinite(price) or price <= 0:
+    cache = FundamentalsCache(AVAILABILITY_RESEARCH)
+    price = _level_price(cache, symbol, asof, price, price_basis)[0]
+    records = cache.dividends(symbol)
+    if records is None or not np.isfinite(price) or price <= 0:
         return 0.0
-    dv = fmp.statement(symbol, "dividends", allow_fetch=False)
-    if dv is None or "date" not in dv or "dividend" not in dv:
-        return 0.0
-    dv = dv.copy()
-    dv["_d"] = pd.to_datetime(dv["date"], errors="coerce")
-    a = pd.Timestamp(asof)
-    win = dv[dv["_d"].notna() & (dv["_d"] < a) & (dv["_d"] >= a - pd.Timedelta(days=365))]
-    if win.empty:
-        return 0.0
-    ttm_div = float(pd.to_numeric(win["dividend"], errors="coerce").fillna(0.0).sum())
+    ex, amounts = records
+    fix = cache.dividend_correction(symbol) if price_basis == PRICE_CACHED_CLOSE else None
+    if fix is not None:
+        amounts = amounts * fix
+    a = np.datetime64(pd.Timestamp(asof))
+    ttm_div = float(amounts[(ex >= a - np.timedelta64(365, "D")) & (ex < a)].sum())
     return ttm_div / price if ttm_div > 0 else 0.0

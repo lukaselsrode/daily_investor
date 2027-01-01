@@ -193,6 +193,7 @@ def build_pit_factor_panels(
     dollar_volume_daily: np.ndarray | None = None,
     tradeable_mask_daily: np.ndarray | None = None,
     statement_basis: bool = True,
+    split_basis: bool = True,
 ) -> dict[str, np.ndarray]:
     """Return {pe_comp_daily, pb_comp_daily, value_penalty_daily, quality_scores_daily,
     income_scores_daily, market_caps_daily, yield_trap_mask_daily}, each (n_days, n_symbols),
@@ -200,7 +201,9 @@ def build_pit_factor_panels(
     symbol has usable PIT data (so the loader can hard-raise rather than silently degrade).
 
     statement_basis=False is the "before" arm of D13: PE, PB and market cap on the level
-    close alone, without putting it on the statements' share basis (spin-offs)."""
+    close alone, without putting it on the statements' share basis (spin-offs).
+    split_basis=False is the "before" arm of D15: share counts, EPS and dividends as the
+    vendor serves them, without putting them on the price's split basis."""
     build = partial(
         _build_panels,
         symbols,
@@ -213,6 +216,7 @@ def build_pit_factor_panels(
         scoring_cfg,
         tradeable_mask_daily,
         statement_basis=statement_basis,
+        split_basis=split_basis,
     )
     workers = _pit_workers(len(symbols))
     if workers > 1:
@@ -243,6 +247,7 @@ def _build_panels(
     tradeable_mask_daily,
     ordered_map,
     statement_basis=True,
+    split_basis=True,
 ):
     from data.filing_availability import BASIS_FILED, BASIS_NAMES
     from data.fundamental_features import (
@@ -260,6 +265,7 @@ def _build_panels(
         level_asof,
         level_counts,
     )
+    from data.split_basis import SPLIT_OK, split_counts
     from data.statement_basis import CONSISTENT, basis_asof, basis_counts
     from data.valuation_units import (
         NEGATIVE_EPS_PE,
@@ -295,6 +301,8 @@ def _build_panels(
     # Share-basis contract (data.statement_basis): level close → the statements' shares.
     share_panel = np.ones((n_rebal, n_sym))
     share_reason_panel = np.zeros((n_rebal, n_sym), dtype=np.int8)
+    # Split basis of the share count and EPS behind each cell (data.split_basis).
+    split_reason_panel = np.full((n_rebal, n_sym), SPLIT_OK, dtype=np.int8)
     max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
     streak_gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
 
@@ -356,13 +364,18 @@ def _build_panels(
                     else np.nan_to_num(basis[safe_pos[fresh]], nan=BASIS_FILED).astype(int)
                 )
                 basis_cells += len(indices) * np.bincount(served, minlength=len(BASIS_NAMES))
+            on_split = split_basis and "_split_shares" in tl
             for col, panel in (
-                ("ttm_eps", ttm_eps_panel),
-                ("shares", shares_panel),
+                ("_split_ttm_eps" if on_split else "ttm_eps", ttm_eps_panel),
+                ("_split_shares" if on_split else "shares", shares_panel),
                 ("book", book_panel),
             ):
                 if col in tl:
                     panel[fresh, j] = tl[col][safe_pos[fresh]]
+            if on_split:
+                split_reason_panel[fresh, j] = np.nan_to_num(
+                    tl["_split_why"][safe_pos[fresh]], nan=SPLIT_OK
+                ).astype(np.int8)
             for col, panel in (("_pe_unit", pe_unit_panel), ("_pb_unit", pb_unit_panel)):
                 # A timeline without the column is unknown, never assumed USD.
                 panel[fresh, j] = reasons_or_unknown(tl.get(col), len(fd))[safe_pos[fresh]]
@@ -372,12 +385,15 @@ def _build_panels(
 
         if records is not None:
             ddates, damts = records
-            cum = np.concatenate([[0.0], np.cumsum(damts)])
+            if split_basis and len(level) > 2 and level[2] is not None:
+                damts = damts * level[2]
+            unsettled = np.concatenate([[0], np.cumsum(np.isnan(damts))])
+            cum = np.concatenate([[0.0], np.cumsum(np.nan_to_num(damts))])
             hi = np.searchsorted(ddates, rebal_ts, side="left")  # ex-date strictly < asof
             lo1 = np.searchsorted(ddates, rebal_ts - np.timedelta64(365, "D"), side="left")
             lo2 = np.searchsorted(ddates, rebal_ts - np.timedelta64(730, "D"), side="left")
-            t1 = cum[hi] - cum[lo1]
-            t0 = cum[lo1] - cum[lo2]
+            t1 = np.where(unsettled[hi] > unsettled[lo1], np.nan, cum[hi] - cum[lo1])
+            t0 = np.where(unsettled[lo1] > unsettled[lo2], np.nan, cum[lo1] - cum[lo2])
             div_panel[:, j] = t1
             with np.errstate(divide="ignore", invalid="ignore"):
                 div_growth_panel[:, j] = np.where((t0 > 0) & (t1 > 0), t1 / t0 - 1.0, np.nan)
@@ -406,6 +422,7 @@ def _build_panels(
                 level_basis_panel,
                 share_panel,
                 share_reason_panel,
+                split_reason_panel,
             ):
                 panel[:, duplicate] = panel[:, j]
 
@@ -566,6 +583,12 @@ def _build_panels(
         "PIT statement share basis (priced rebalance cells): %s; cells left without PE/PB/market cap: %d",
         basis_counts(share_reason_panel, priced),
         int((priced & ~np.isfinite(share_panel)).sum()),
+    )
+    logger.info(
+        "PIT split basis of share counts and EPS (priced rebalance cells): %s; "
+        "cells with dividends left without a yield: %d",
+        split_counts(split_reason_panel, priced),
+        int((priced & np.isnan(div_panel)).sum()),
     )
     return {
         "pe_comp_daily": _ffill_daily(pe_comp_r),

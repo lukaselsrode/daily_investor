@@ -54,6 +54,13 @@ from .price_levels import (
     level_asof,
     level_series,
 )
+from .split_basis import (
+    SPLIT_OK,
+    SPLIT_REASONS,
+    dividend_corrections,
+    quarter_multipliers,
+    recorded_splits,
+)
 from .statement_basis import (
     BASIS_CONSISTENT,
     CONSISTENT,
@@ -351,9 +358,26 @@ def _feature_timeline(symbol: str, availability: str = AVAILABILITY_LIVE) -> pd.
         return None
     # Research caches also require consecutive periods inside every trailing-year window.
     contiguous = availability == AVAILABILITY_RESEARCH
+    columns = [
+        "netIncome",
+        "revenue",
+        "grossProfit",
+        "epsDiluted",
+        "weightedAverageShsOutDil",
+        "_ccy",
+    ]
+    if contiguous:
+        # Share counts and EPS on the split basis of the cached price (data.split_basis).
+        ends, k, why = _quarter_split_basis(symbol)
+        by_end = pd.DataFrame({"k": k, "why": why}, index=pd.DatetimeIndex(ends))
+        by_end = by_end.reindex(pd.DatetimeIndex(inc["_end"]))
+        inc["_split_k"] = by_end["k"].where(by_end["why"].notna(), 1.0).to_numpy()
+        inc["_split_why"] = by_end["why"].fillna(SPLIT_OK).to_numpy()
+        inc["_split_eps"] = pd.to_numeric(inc["epsDiluted"], errors="coerce") / inc["_split_k"]
+        columns += ["_split_k", "_split_why", "_split_eps"]
     history = _history(
         inc,
-        ["netIncome", "revenue", "grossProfit", "epsDiluted", "weightedAverageShsOutDil", "_ccy"],
+        columns,
         income=True,
         contiguous=contiguous,
     )
@@ -402,6 +426,13 @@ def _feature_timeline(symbol: str, availability: str = AVAILABILITY_LIVE) -> pd.
     out["ttm_eps"] = annual("epsDiluted")
     out["ttm_rev"] = annual("revenue")
     out["shares"] = data["weightedAverageShsOutDil"]
+    if contiguous:
+        # The same two inputs on the split basis of the cached price; NaN when unsettled.
+        # A loss needs no basis: its sign is kept for the negative-EPS penalty.
+        eps = annual("_split_eps")
+        out["_split_ttm_eps"] = np.where(np.isnan(eps) & (out["ttm_eps"] < 0), out["ttm_eps"], eps)
+        out["_split_shares"] = out["shares"] * data["_split_k"]
+        out["_split_why"] = data["_split_why"]
     out["gross_margin_ttm"] = annual("grossProfit") / out["ttm_rev"].where(out["ttm_rev"] > 0)
     out["gm_trend_yoy"] = annual("gm_trend_yoy")
     out["share_count_shrink_yoy"] = annual("share_count_shrink_yoy")
@@ -429,6 +460,20 @@ def _feature_timeline(symbol: str, availability: str = AVAILABILITY_LIVE) -> pd.
     return out.reset_index()
 
 
+def split_basis_inputs(row, cached_price: bool) -> tuple[float, float, int]:
+    """(ttm_eps, shares, SPLIT_* reason) to divide a price by, from one timeline row.
+
+    A cached close is adjusted for every later split, so it needs the split-basis columns
+    (research timelines only). A price as traded goes with the figures as filed.
+    """
+    if cached_price and "_split_shares" in row:
+        eps, shares = row["_split_ttm_eps"], row["_split_shares"]
+        why = int(row["_split_why"]) if pd.notna(row["_split_why"]) else SPLIT_OK
+    else:
+        eps, shares, why = row["ttm_eps"], row["shares"], SPLIT_OK
+    return float(eps), float(shares), why
+
+
 class FundamentalsCache:
     """Lazy per-symbol loader of PIT feature timelines, dividend records, and closes.
 
@@ -447,6 +492,7 @@ class FundamentalsCache:
         self._closes: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
         self._levels: dict[str, LevelSeries] = {}
         self._bases: dict[str, BasisSeries] = {}
+        self._corrections: dict[str, np.ndarray | None] = {}
 
     def timeline(self, symbol: str) -> pd.DataFrame | None:
         if not symbol or not isinstance(symbol, str):
@@ -466,6 +512,18 @@ class FundamentalsCache:
         if symbol not in self._dividends:
             self._dividends[symbol] = self._load_dividends(symbol)
         return self._dividends[symbol]
+
+    def dividend_correction(self, symbol: str) -> np.ndarray | None:
+        """Factor per dividends() row onto the cached price's split basis; None = all 1.
+
+        Research only (data.split_basis). NaN = unsettled. Never applied inside dividends():
+        the price-level anchors need the vendor's own amounts.
+        """
+        if self.availability == AVAILABILITY_LIVE:
+            return None
+        if symbol not in self._corrections:
+            self._corrections[symbol] = _dividend_correction_for(symbol, self.dividends(symbol))
+        return self._corrections[symbol]
 
     @staticmethod
     def _load_dividends(symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -623,17 +681,14 @@ _MAX_QUARTER = pd.Timedelta(days=100)
 _QUARTER = pd.Timedelta(days=91)
 
 
-def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:
-    """Share-basis steps of one symbol from its dividend, income and cash-flow records.
-
-    Statements and closes are read only for a symbol with a material event on record.
-    """
+def _share_factors(symbol: str) -> tuple[pd.DataFrame, np.ndarray, np.ndarray] | None:
+    """(dividend rows ex/raw/adj/paid, ex-dates, raw / adjusted amount per ex-date) or None."""
     try:
         dv = statement(symbol, "dividends", allow_fetch=False)
     except Exception:
-        return CONSISTENT  # unreadable dividends: the level close is ungrounded already
+        return None  # unreadable dividends: the level close is ungrounded already
     if dv is None or not {"date", "dividend", "adjDividend"} <= set(dv.columns):
-        return CONSISTENT
+        return None
     d = pd.DataFrame({"ex": pd.to_datetime(dv["date"], errors="coerce")})
     d["raw"] = pd.to_numeric(dv["dividend"], errors="coerce")
     d["adj"] = pd.to_numeric(dv["adjDividend"], errors="coerce")
@@ -648,7 +703,105 @@ def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:
     d = d.drop_duplicates(subset=["ex", "adj", "freq"], keep="last").sort_values("ex")
     per_ex = d.groupby("ex", sort=True)[["raw", "adj"]].sum()
     ex = per_ex.index.to_numpy(dtype="datetime64[D]")
-    factor = (per_ex["raw"] / per_ex["adj"]).to_numpy()
+    return d, ex, (per_ex["raw"] / per_ex["adj"]).to_numpy()
+
+
+def _first_by_end(symbol: str, kind: str, column: str) -> pd.Series:
+    """The first filed value of one statement column per period end, ascending.
+
+    First, so that an amendment cannot change how earlier dates are read.
+    """
+    try:
+        frame = statement(symbol, kind, allow_fetch=False)
+    except Exception:
+        frame = None
+    if frame is None or not len(frame) or not {"date", column} <= set(frame.columns):
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    if "filingDate" in frame:
+        frame = frame.sort_values("filingDate", kind="stable")
+    values = pd.Series(
+        pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float),
+        index=pd.to_datetime(frame["date"], errors="coerce"),
+    )
+    return values[values.index.notna() & ~values.index.duplicated(keep="first")].sort_index()
+
+
+def _quarter_split_basis(symbol: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(period ends, share multiplier K, SPLIT_* reason) of one symbol (data.split_basis)."""
+    shares = _first_by_end(symbol, "income-statement", "weightedAverageShsOutDil")
+    basic = _first_by_end(symbol, "income-statement", "weightedAverageShsOut")
+    equity = _first_by_end(symbol, "balance-sheet-statement", "totalStockholdersEquity")
+    factors = _share_factors(symbol)
+    _, ex, factor = factors if factors is not None else (None, np.array([]), np.array([]))
+    closes = FundamentalsCache._load_closes(symbol)
+    dates, close = closes if closes is not None else (np.array([], dtype=str), np.array([]))
+    k, why = quarter_multipliers(
+        shares.index.to_numpy(dtype="datetime64[D]"),
+        shares.to_numpy(),
+        basic.reindex(shares.index).to_numpy(),
+        equity.reindex(shares.index).to_numpy(),
+        recorded_splits(ex, factor),
+        dates,
+        close,
+    )
+    return shares.index.to_numpy(), k, why
+
+
+def _dividend_correction_for(
+    symbol: str, records: tuple[np.ndarray, np.ndarray] | None
+) -> np.ndarray | None:
+    """Split-basis factor per dividend record, from cash paid per share (data.split_basis)."""
+    factors = _share_factors(symbol) if records is not None else None
+    if records is None or factors is None:
+        return None
+    d, ex, factor = factors
+    splits = recorded_splits(ex, factor)
+    if not len(splits.ratio):
+        return None
+    q, _ = _cash_dividends(symbol)
+    if q is None:
+        return None
+    basis_ends, k, _ = _quarter_split_basis(symbol)
+    on_price = q["shares"] * pd.Series(k, index=pd.DatetimeIndex(basis_ends)).reindex(q.index)
+    per_share = (-q["cash"] / on_price.where(on_price > 0)).to_numpy()
+    ends = q.index.to_numpy(dtype="datetime64[D]")
+    paid = d["paid"].to_numpy(dtype="datetime64[D]")
+    row = np.searchsorted(ex, d["ex"].to_numpy(dtype="datetime64[D]"))
+    amount = d["adj"].to_numpy()
+
+    def compare(spans) -> tuple[list[np.ndarray], np.ndarray]:
+        rows, ratios = [], []
+        for start, end, cash in spans:
+            inside = (paid > start) & (paid <= end)
+            declared = float(amount[inside].sum())
+            rows.append(np.unique(row[inside]))
+            ratios.append(cash / declared if declared > 1e-9 else np.nan)
+        return rows, np.array(ratios)
+
+    start = ends - np.timedelta64(_QUARTER.days, "D")
+    start[1:] = np.maximum(start[1:], ends[:-1])
+    quarters = compare(zip(start, ends, per_share, strict=True))
+    years = compare(_trailing_years(ends, per_share))
+    last = int(np.searchsorted(ex, splits.last_ex[-1]))
+    fix = dividend_corrections(factor, last, splits, *quarters, *years)
+    if (fix == 1.0).all():
+        return None
+    return (
+        pd.Series(fix, index=pd.DatetimeIndex(ex))
+        .reindex(pd.DatetimeIndex(records[0]), fill_value=1.0)
+        .to_numpy()
+    )
+
+
+def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:
+    """Share-basis steps of one symbol from its dividend, income and cash-flow records.
+
+    Statements and closes are read only for a symbol with a material event on record.
+    """
+    factors = _share_factors(symbol)
+    if factors is None:
+        return CONSISTENT
+    d, ex, factor = factors
     if not has_event(factor):
         return CONSISTENT
     closes = load_closes(symbol)
@@ -656,21 +809,20 @@ def _statement_basis_for(symbol: str, load_closes) -> BasisSeries:
     return basis_series(ex, factor, *_dividend_evidence(symbol, d), dates, close)
 
 
-def _dividend_evidence(symbol: str, d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, bool]:
-    """(quarter ends, paid-per-share ÷ adjusted dividends of the quarter, listing currency?)."""
-    nothing = np.array([], dtype="datetime64[D]"), np.array([]), True
+def _cash_dividends(symbol: str) -> tuple[pd.DataFrame | None, bool]:
+    """(basic shares and dividends paid in cash per period end, listing currency?)."""
     try:
         inc = statement(symbol, "income-statement", allow_fetch=False)
         cf = statement(symbol, "cash-flow-statement", allow_fetch=False)
     except Exception:
-        return nothing
+        return None, True
     if inc is None or cf is None or not len(inc) or not len(cf):
-        return nothing
+        return None, True
     codes = set(inc["reportedCurrency"].dropna()) if "reportedCurrency" in inc else set()
     if codes - {LISTING_CURRENCY}:
-        return nothing[0], nothing[1], False
+        return None, False
     if "weightedAverageShsOut" not in inc or "commonDividendsPaid" not in cf:
-        return nothing
+        return None, True
     parts = []
     for frame, col in ((inc, "weightedAverageShsOut"), (cf, "commonDividendsPaid")):
         part = frame.sort_values("filingDate", kind="stable") if "filingDate" in frame else frame
@@ -680,8 +832,27 @@ def _dividend_evidence(symbol: str, d: pd.DataFrame) -> tuple[np.ndarray, np.nda
         )
         parts.append(values[values.index.notna() & ~values.index.duplicated(keep="last")])
     q = pd.concat(parts, axis=1, join="inner", keys=["shares", "cash"]).sort_index()
-    if q.empty:
-        return nothing
+    return (None if q.empty else q), True
+
+
+def _trailing_years(ends: np.ndarray, per_share: np.ndarray):
+    """(start, end, cash paid per share) of each year of consecutive periods.
+
+    A year, not a quarter: some vendor rows split a half-year's cash evenly over two quarters.
+    """
+    steps = np.diff(ends) / np.timedelta64(1, "D")
+    for ppy, (lo, hi) in _STEP_BAND_DAYS.items():
+        for i in range(ppy, len(ends)):
+            year = steps[i - ppy : i]
+            if ((year >= lo) & (year <= hi)).all():
+                yield ends[i - ppy], ends[i], float(per_share[i - ppy + 1 : i + 1].sum())
+
+
+def _dividend_evidence(symbol: str, d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, bool]:
+    """(quarter ends, paid-per-share ÷ adjusted dividends of the quarter, listing currency?)."""
+    q, testable = _cash_dividends(symbol)
+    if q is None:
+        return np.array([], dtype="datetime64[D]"), np.array([]), testable
     end = q.index.to_series()
     start = end.shift(1)
     start = start.where(end - start <= _MAX_QUARTER, end - _QUARTER)
@@ -1016,7 +1187,9 @@ def add_valuation_ratios_asof(
     dividend basis is ungrounded gets no reconstructed cell at all; rows priced from the
     cache are counted by level basis into `unit_report["price_level"]`. PE, PB and market
     cap of a cache-priced row are formed on the statements' share basis
-    (data.statement_basis), counted into `unit_report["statement_basis"]`.
+    (data.statement_basis), counted into `unit_report["statement_basis"]`. Its share counts,
+    EPS and dividends are first put on the split basis of the cached price
+    (data.split_basis, research cache only), counted into `unit_report["split_basis"]`.
     Returns the post-fill pe_ratio coverage fraction.
 
     Unit contract (data.valuation_units): PE/PB are reconstructed only when the
@@ -1053,12 +1226,14 @@ def add_valuation_ratios_asof(
     }
     levels = dict.fromkeys(LEVEL_REASONS.values(), 0)
     bases = dict.fromkeys(STATEMENT_BASIS_REASONS.values(), 0)
+    splits = dict.fromkeys(SPLIT_REASONS.values(), 0)
     for i in df.index:
         sym = df.at[i, "symbol"]
         sym = "" if pd.isna(sym) else str(sym)
         if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0:
             price = float(px_frame.at[i])
             to_statement = 1.0
+            cached = False
         else:
             price, level_basis = cache.level_close_asof(sym, iso)
             if np.isfinite(cache.close_asof(sym, iso)):
@@ -1066,12 +1241,14 @@ def add_valuation_ratios_asof(
             to_statement, why = cache.statement_basis_asof(sym, iso, level_basis)
             if np.isfinite(price):
                 bases[STATEMENT_BASIS_REASONS[why]] += 1
+            cached = True
         pe = pb = mcap = dy = np.nan
         if np.isfinite(price) and price > 0:
             row = _timeline_row_asof(cache.timeline(sym), a_ts)
             if row is not None:
-                ttm_eps = float(row["ttm_eps"]) if pd.notna(row["ttm_eps"]) else np.nan
-                shares = float(row["shares"]) if pd.notna(row["shares"]) else np.nan
+                ttm_eps, shares, why = split_basis_inputs(row, cached)
+                if cached:
+                    splits[SPLIT_REASONS[why]] += 1
                 book = float(row["book"]) if pd.notna(row["book"]) else np.nan
                 pe_unit = int(reasons_or_unknown(row.get("_pe_unit"), 1)[0])
                 pb_unit = int(reasons_or_unknown(row.get("_pb_unit"), 1)[0])
@@ -1089,8 +1266,11 @@ def add_valuation_ratios_asof(
             if records is not None:
                 ex, amt = records
                 a64 = np.datetime64(a_ts)
+                fix = cache.dividend_correction(sym) if cached else None
+                if fix is not None:
+                    amt = amt * fix
                 ttm_div = float(amt[(ex >= a64 - np.timedelta64(365, "D")) & (ex < a64)].sum())
-                dy = ttm_div / price if ttm_div > 0 else 0.0
+                dy = 0.0 if ttm_div <= 0 else ttm_div / price  # unsettled split basis: NaN
             else:
                 dy = 0.0  # no dividend history in cache → non-payer
         new_vals["pe_ratio"].append(pe)
@@ -1110,10 +1290,11 @@ def add_valuation_ratios_asof(
         unit_report.update(units)
         unit_report["price_level"] = levels
         unit_report["statement_basis"] = bases
+        unit_report["split_basis"] = splits
     logger.info(
         "valuation_ratios: asof=%s pe coverage=%.1f%% (n=%d, fill_missing_only=%s) "
         "reconstructable units pe=%s pb=%s cache-priced rows by level basis=%s "
-        "by statement share basis=%s",
+        "by statement share basis=%s by split basis=%s",
         iso,
         coverage * 100,
         len(df),
@@ -1122,5 +1303,6 @@ def add_valuation_ratios_asof(
         units["pb_ratio"],
         levels,
         bases,
+        splits,
     )
     return coverage

@@ -309,9 +309,12 @@ def test_credible_filer_timeline_is_bit_identical_to_live(cache):
         assert (research["_income_basis"] == fa.BASIS_FILED).all()
         # D07 adds two research-only diagnostics; on consecutive quarters both are 0.
         assert (research[["_ttm_gap", "_cf_gap"]] == 0).all().all()
-        pd.testing.assert_frame_equal(
-            research.drop(columns=["_income_basis", "_ttm_gap", "_cf_gap"]), live
-        )
+        # D15 adds the two ratio inputs on the price's split basis; without a split, the same.
+        np.testing.assert_array_equal(research["_split_ttm_eps"], live["ttm_eps"])
+        np.testing.assert_array_equal(research["_split_shares"], live["shares"])
+        assert (research["_split_why"] == 0).all()
+        extra = ["_income_basis", "_ttm_gap", "_cf_gap", "_split_ttm_eps", "_split_shares", "_split_why"]
+        pd.testing.assert_frame_equal(research.drop(columns=extra), live)
 
 
 def test_credible_only_universe_panels_are_bit_identical_to_the_raw_stamp(cache, monkeypatch):
