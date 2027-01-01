@@ -85,6 +85,8 @@ class WindowResult:
     terminal_liquidation: dict | None = None
     # SimResult.archetype_classification_failures of this window (D18).
     archetype_classification_failures: int = 0
+    # SimResult.cached_basis_holdings of this window (D31).
+    cached_basis_holdings: int = 0
 
 
 @dataclass
@@ -127,6 +129,7 @@ class RandomWindowSummary:
     distinct_day_coverage: float = 1.0
     # Sum over the windows; a name failing in two windows counts twice.
     archetype_classification_failures: int = 0
+    cached_basis_holdings: int = 0
 
     def to_dataframe(self) -> pd.DataFrame:
         if not self.window_results:
@@ -169,6 +172,7 @@ class RandomWindowSummary:
             "requested_windows": self.requested_windows,
             "n_failed_windows": self.n_failed_windows,
             "archetype_classification_failures": self.archetype_classification_failures,
+            "cached_basis_holdings": self.cached_basis_holdings,
             "mean_window_overlap": f"{self.mean_window_overlap:.2f}",
             "distinct_day_coverage": f"{self.distinct_day_coverage:.2f}",
         }
@@ -534,6 +538,7 @@ def random_window_backtest(
                     archetype_classification_failures=getattr(
                         sim, "archetype_classification_failures", 0
                     ),
+                    cached_basis_holdings=getattr(sim, "cached_basis_holdings", 0),
                 )
             )
             if _scan is not None:
@@ -669,6 +674,7 @@ def random_window_backtest(
         archetype_classification_failures=sum(
             r.archetype_classification_failures for r in results
         ),
+        cached_basis_holdings=sum(r.cached_basis_holdings for r in results),
         mean_window_overlap=_mean_overlap,
         distinct_day_coverage=_distinct_cov,
         median_strategy_return=float(np.median(returns)),

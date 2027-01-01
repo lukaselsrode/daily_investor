@@ -3,7 +3,7 @@
 The price cache (data/fmp_cache_adj/prices) holds ONE close per day: the vendor's
 split-AND-dividend-adjusted close. There is no as-traded column.
 
-  RETURNS, momentum, fills, marks, stops     use the cached close as is. It is a
+  RETURNS, momentum, fills, marks            use the cached close as is. It is a
                                               total-return series, and the simulator
                                               has no dividend cash flow, so this is the
                                               only way dividends reach simulated P&L.

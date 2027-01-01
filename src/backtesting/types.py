@@ -119,6 +119,10 @@ class PrecomputedData(NamedTuple):
     # tradeable_mask_daily, which also accepts vendor-padded rows and stays the peer pool for
     # scoring. Gates buys and dates the terminal liquidation. None → run_simulation derives it.
     real_print_mask_daily: np.ndarray | None = None
+    # (n_days, n_stocks) as-traded / cached close (data.price_levels), NaN where not grounded.
+    # The simulator's exit rules read price x this, as live reads the quoted price (D31); fills,
+    # marks and returns never do. None → no holding has a grounded price level.
+    level_multiplier_daily: np.ndarray | None = None
 
 
 @dataclass(kw_only=True)
@@ -237,6 +241,9 @@ class SimResult:
     # Names whose archetype classification raised: they traded on the general exit levels
     # instead of their type's (D18). Anything but 0 is a broken input, not a result.
     archetype_classification_failures: int = 0
+    # Holdings whose exits were judged on the dividend-adjusted close, for want of a grounded
+    # price level on some run day (D31). A property of the input, not an effect on sales.
+    cached_basis_holdings: int = 0
 
     @property
     def buy_count(self) -> int:

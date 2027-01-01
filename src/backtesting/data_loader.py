@@ -194,7 +194,37 @@ def _window_stat(reducer, values):
             return reducer(values, axis=0)
 
 
-def _window_level(symbols: list[str], dates) -> np.ndarray:
+def _level_panel(symbols: list[str], dates) -> np.ndarray:
+    """(n_days, n_stocks) as-traded / cached close on each date, NaN where not grounded."""
+    from data.pit_fundamentals import price_level
+    from data.price_levels import level_asof
+
+    days = pd.DatetimeIndex(pd.to_datetime(list(dates))).to_numpy()
+    out = np.empty((len(days), len(symbols)))
+    for j, symbol in enumerate(symbols):
+        out[:, j] = level_asof(price_level(symbol), days)[0]
+    return out
+
+
+def _exit_level(level: np.ndarray, native: np.ndarray) -> np.ndarray:
+    """`level` for the exit rules (D31). A carried-forward price keeps the factor of its own
+    session: a dividend paid since is no part of it. Single precision: ratios to 1e-7."""
+    out = level.astype(np.float32)
+    rows = np.arange(len(level))
+    for j in np.flatnonzero(~native.all(axis=0)):
+        last = np.maximum.accumulate(np.where(native[:, j], rows, -1))
+        out[:, j] = np.where(last >= 0, level[last, j], level[:, j])
+    unknown = np.isnan(out)
+    logger.info(
+        "Exit price level: %d cells of %d names without a dividend basis; holdings there are "
+        "judged on the dividend-adjusted close",
+        int(unknown.sum()),
+        int(unknown.any(axis=0).sum()),
+    )
+    return out
+
+
+def _window_level(level: np.ndarray) -> np.ndarray:
     """(n_days, n_stocks) factor that undoes the dividends paid after each trailing window (D19).
 
     Row d gates on sessions [d-21, d-1]. The cached close of those sessions is lowered by
@@ -203,13 +233,8 @@ def _window_level(symbols: list[str], dates) -> np.ndarray:
     (data.price_levels) puts the whole window on that basis. Without a grounded level the
     factor is 1.0: the cached close, a lower bound, so the gate can only be too strict.
     """
-    from data.pit_fundamentals import price_level
-    from data.price_levels import level_asof
-
-    days = pd.DatetimeIndex(pd.to_datetime(list(dates))).to_numpy()
-    out = np.ones((len(days), len(symbols)))
-    for j, symbol in enumerate(symbols):
-        out[1:, j] = level_asof(price_level(symbol), days[:-1])[0]
+    out = np.ones_like(level)
+    out[1:] = level[:-1]
     unknown = np.isnan(out)
     out[unknown] = 1.0
     logger.info(
@@ -484,6 +509,7 @@ def load_and_precompute(
     dollar_volume_daily = None
     rel_volume_daily = None
     dollar_vol_21d_daily = None
+    _level = None
     if _sf_dollar_vol is not None:
         dollar_volume_daily = _sf_dollar_vol.reindex(
             index=closes.index, columns=stock_cols
@@ -502,8 +528,9 @@ def load_and_precompute(
         from .simulator import trailing_dollar_volume_panel
 
         dollar_vol_21d_daily = trailing_dollar_volume_panel(dollar_volume_daily)
+        _level = _level_panel(stock_cols, closes.index)
         if level_dollar_volume:
-            dollar_vol_21d_daily = dollar_vol_21d_daily * _window_level(stock_cols, closes.index)
+            dollar_vol_21d_daily = dollar_vol_21d_daily * _window_level(_level)
     # Per-day tradeability aligned to the final stock order (survivorship-free path only):
     # Native prints alone define the peer universe for PIT and momentum scoring.
     tradeable_mask_daily = None
@@ -521,6 +548,15 @@ def load_and_precompute(
                 shares = np.where(tradeable_mask_daily, dollar_volume_daily / stock_prices, np.nan)
             share_adv_mask_daily = trailing_dollar_volume_panel(shares) >= min_volume
             del shares
+    level_multiplier_daily = None
+    if _level is not None and tradeable_mask_daily is not None:
+        level_multiplier_daily = _exit_level(_level, tradeable_mask_daily)
+        del _level
+    else:
+        logger.warning(
+            "No dividend records in this load: every exit is judged on the dividend-adjusted "
+            "close, while live reads quoted prices."
+        )
     if strict_tuning:
         from .regime_scope import FEATURE_WARMUP_DAYS
 
@@ -790,6 +826,7 @@ def load_and_precompute(
         real_print_mask_daily=real_print_panel(
             stock_prices, dollar_volume_daily, tradeable_mask_daily
         ),
+        level_multiplier_daily=level_multiplier_daily,
         dates=tuple(str(pd.Timestamp(d).date()) for d in closes.index),
     )
     # Attach point-in-time regime labels computed on the FULL load, where the 200-day MA

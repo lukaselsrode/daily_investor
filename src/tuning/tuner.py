@@ -621,7 +621,8 @@ def _load_lead_vectors(
 
     Given the incumbent, a lead that moves a minimum hold or a post-sale cooldown is refused
     unless its sidecar says it was searched in calendar days: before D23 and D26 the same number
-    meant sessions. A lead that moves max_candidates or top_percentile is refused outright."""
+    meant sessions. The same holds for a per-type or general exit level and the progress band,
+    which were measured on the dividend-adjusted close before D31. A lead that moves max_candidates or top_percentile is refused outright."""
     import os
 
     out: dict[str, np.ndarray] = {}
@@ -635,7 +636,7 @@ def _load_lead_vectors(
         if incumbent is not None:
             refuse_retired_moves(vector, incumbent, os.path.basename(p))
             units = _units(p)
-            for unit, (suffixes, since) in _CALENDAR_UNITS.items():
+            for unit, (suffixes, now, before, since) in _LEAD_UNITS.items():
                 moved = [
                     field
                     for field, i in _CONFIG_PATH_TO_PARAM_IDX.items()
@@ -643,21 +644,39 @@ def _load_lead_vectors(
                     and i < min(len(vector), len(incumbent))
                     and vector[i] != incumbent[i]
                 ]
-                if moved and units.get(unit) != _CALENDAR:
+                if moved and units.get(unit) != now:
                     raise ValueError(
-                        f"{os.path.basename(p)} moves {', '.join(moved)} and does not say that "
-                        f"these are calendar days. Before {since} the simulator read them as "
-                        "sessions. Search again, or set these slots to the incumbent's values."
+                        f"{os.path.basename(p)} moves {', '.join(moved)} and its sidecar does not "
+                        f'say "{unit}": "{now}" ({now.replace("_", " ")}). Before {since} the '
+                        f"simulator read them as {before}. Search again, or set these slots "
+                        "to the incumbent's values."
                     )
         out[name] = vector
     return out
 
 
 _CALENDAR = "calendar_days"
-# sidecar key -> (slots whose unit changed, the ticket that changed it)
-_CALENDAR_UNITS = {
-    "hold_unit": ((".minimum_hold_days",), "D23"),
-    "cooldown_unit": ((".cooldown_days_after_sell", ".cooldown_days_after_stopout"), "D26"),
+# sidecar key -> (slots whose meaning changed, what they mean now, before, since which ticket)
+_LEAD_UNITS = {
+    "hold_unit": ((".minimum_hold_days",), _CALENDAR, "sessions", "D23"),
+    "cooldown_unit": (
+        (".cooldown_days_after_sell", ".cooldown_days_after_stopout"),
+        _CALENDAR,
+        "sessions",
+        "D26",
+    ),
+    "exit_basis": (
+        (
+            ".trailing_stop_pct",
+            ".harvest_profit_threshold",
+            ".trim_profit_threshold",
+            ".take_profit_pct",
+            ".reclaim_band",
+        ),
+        "quoted_price",
+        "moves of the dividend-adjusted close",
+        "D31",
+    ),
 }
 
 
@@ -689,7 +708,7 @@ def _lead_metadata(payload: bytes, selection_end: date) -> dict[str, str]:
     meta = {
         "selection_end": selection_end.isoformat(),
         "slot_layout": code_fingerprint(),
-        **dict.fromkeys(_CALENDAR_UNITS, _CALENDAR),
+        **{unit: now for unit, (_, now, _, _) in _LEAD_UNITS.items()},
     }
     context = json.dumps(meta, sort_keys=True).encode()
     return {**meta, "sha256": hashlib.sha256(context + payload).hexdigest()}

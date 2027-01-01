@@ -183,6 +183,7 @@ def simulate(case, oc=False, **kw):
         etf_symbols=ETFS, sector_labels=case["sectors"], above_200dma_daily=~case["below"],
         rs_6m_daily=np.zeros((days, n)), regime_labels_daily=case["regimes"].astype(object),
         dates=tuple(str(d) for d in np.busday_offset(MONDAY, np.arange(days))),
+        **({"level_multiplier_daily": case["level"]} if "level" in case else {}),
     )
     trace = []
     result = sim.run_simulation(

@@ -199,6 +199,7 @@ def slice_precomp(precomp: PrecomputedData, s: slice) -> PrecomputedData:
         value_penalty_daily=_opt(precomp.value_penalty_daily),
         rel_volume_daily=_opt(precomp.rel_volume_daily),
         dollar_vol_21d_daily=_opt(precomp.dollar_vol_21d_daily),
+        level_multiplier_daily=_opt(precomp.level_multiplier_daily),
         dates=tuple(precomp.dates[s]) if precomp.dates is not None else None,
     )
 

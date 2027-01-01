@@ -36,6 +36,8 @@ def save(panel: PrecomputedData, directory: Path) -> str:
 def load(directory: Path, digest: str | None = None) -> PrecomputedData:
     metadata = json.loads((directory / "panel.json").read_text())
     values = {}
+    if missing := sorted(set(PrecomputedData._fields) - metadata["fields"].keys()):
+        raise ValueError(f"Snapshot from an older build lacks {missing}; save it again")
     for name in PrecomputedData._fields:
         record = metadata["fields"][name]
         kind = record["kind"]

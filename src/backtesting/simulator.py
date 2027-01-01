@@ -1549,6 +1549,7 @@ def run_simulation(
     live_run_peak: bool = True,
     live_exit_days: bool = True,
     live_sale_cooldown: bool = True,
+    live_exit_basis: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1615,6 +1616,16 @@ def run_simulation(
     live_sale_cooldown: `cooldown_days_after_*` count CALENDAR days, and the stop-out one
     applies after any full sale at a loss, whatever the reason, as live records it. False
     counts sessions and applies it after a stop loss or trailing stop.
+
+    live_exit_basis=True (default, live-faithful, D31): what live derives from the broker's
+    gain or the stored peak is read on quoted prices: cached close x `level_multiplier_daily`,
+    an average cost of dollars paid / quoted shares bought, and a peak of quoted prices. That
+    is the stop, the trail and its arming, take-profit, harvest, trim, the gain in the
+    weak-score review, progress behind the stall clock, and the loss flag behind the wash-sale
+    block and the cooldown. A holding with a check day without a grounded level is judged
+    wholly on the cached close from that day until it is sold (`cached_basis_holdings`).
+    Fills, marks, returns and the trade log stay on the cached close. False judges every exit
+    on it, where a dividend lowers past costs and peaks and so reads as a gain.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -2075,6 +2086,12 @@ def run_simulation(
     stock_shares = np.zeros(n_stocks)
     stock_avg_cost = np.zeros(n_stocks)
     stock_peak = np.zeros(n_stocks)
+    # The same two on quoted prices (live_exit_basis). Dollars paid are the same on both, so the
+    # cost only needs quoted shares bought per simulated share; a partial sale leaves that ratio.
+    quoted_peak = np.zeros(n_stocks)
+    quoted_share_ratio = np.ones(n_stocks)
+    cached_basis = np.zeros(n_stocks, dtype=bool)  # a check day without a level: sticky
+    cached_basis_holdings = 0
     # Last valid traded price per symbol (finite & > 0), updated every day a price
     # prints and seeded from the fill price at buy. Used to mark NaN-priced positions
     # and to fill forced exits — marking/filling at cost basis erased losses and let
@@ -2105,6 +2122,11 @@ def run_simulation(
     # weak signal is absent (incl. when not held), so a sold/rebought name starts fresh.
     stock_weak_streak = np.zeros(n_stocks, dtype=np.int32)
     etf_shares = np.zeros(n_etfs)
+
+    def _level_row(day: int) -> np.ndarray:
+        if precomp.level_multiplier_daily is None:
+            return np.full(n_stocks, np.nan)
+        return precomp.level_multiplier_daily[day].astype(np.float64)
 
     def _cooling(day: int) -> np.ndarray:
         """Names still waiting after their last sale."""
@@ -2337,11 +2359,12 @@ def run_simulation(
         nonlocal cash, trades_made, skipped_buys, cap_reductions, cooldown_skips
         nonlocal total_friction, total_traded_notional, trades_this_week
         nonlocal repeat_buy_count, buy_amount, repeat_buy_amount
-        nonlocal _cluster_violations_count
+        nonlocal _cluster_violations_count, cached_basis_holdings
 
         if budget <= 0 or (done is None and budget < min_order):
             return 0.0
         prices_d = precomp.prices[day]
+        level_d = _level_row(day) if live_exit_basis else None
         cooling = _cooling(day)
         eligible = candidate_mask & np.isfinite(prices_d) & (prices_d > 0)
         # Survivorship-free tradeability guard: delisted names' prices are ffilled past
@@ -2659,6 +2682,20 @@ def run_simulation(
             shares_before = stock_shares[i]
             avg_cost_before = stock_avg_cost[i]
             is_add = shares_before > 0
+            if level_d is not None:
+                if not is_add:
+                    quoted_peak[i], quoted_share_ratio[i] = 0.0, 1.0
+                    cached_basis[i] = not np.isfinite(level_d[i])
+                    cached_basis_holdings += int(cached_basis[i])
+                # An ungrounded holding never reads the quoted numbers.
+                level_i = level_d[i] if np.isfinite(level_d[i]) else 1.0
+                quoted_share_ratio[i] = (
+                    quoted_share_ratio[i] * shares_before + shares / level_i
+                ) / (shares_before + shares)
+                if not live_run_peak:
+                    quoted_peak[i] = max(quoted_peak[i], p * level_i)
+                elif not is_add:
+                    quoted_peak[i] = effective_price * level_i
             if is_add:
                 old_cost = stock_avg_cost[i] * stock_shares[i]
                 stock_avg_cost[i] = (old_cost + alloc) / (stock_shares[i] + shares)
@@ -2892,6 +2929,30 @@ def run_simulation(
         if _run_day or not live_run_peak:
             stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
+        # A breach between two runs waits for the next one, at the end of the window too.
+        # Gate only the exit ladder: overlays, contributions and marks still run.
+        _exits_today = (
+            exit_check_frequency_days <= 1
+            or d % exit_check_frequency_days == 0
+            or (not live_exit_days and d == n_days - 1)
+        )
+
+        # What the exit rules read. Price, cost and peak always share one basis (D31).
+        exit_price, exit_cost, exit_peak = prices, stock_avg_cost, stock_peak
+        if live_exit_basis:
+            level = _level_row(d)
+            quoted = prices * level
+            if _run_day or _exits_today or not live_run_peak:
+                lost = held & ~cached_basis & ~np.isfinite(level)
+                cached_basis |= lost
+                cached_basis_holdings += int(lost.sum())
+            if _run_day or not live_run_peak:
+                seen = held & valid_price & np.isfinite(level)
+                quoted_peak[seen] = np.maximum(quoted_peak[seen], quoted[seen])
+            exit_price = np.where(cached_basis, prices, quoted)
+            exit_cost = np.where(cached_basis, stock_avg_cost, stock_avg_cost / quoted_share_ratio)
+            exit_peak = np.where(cached_basis, stock_peak, quoted_peak)
+
         # ── Rebalance data refresh ───────────────────────────────────────────────
         # Live refreshes the data, then sells, then buys: one vintage for the whole run.
         if d > 0 and d % rebalance_frequency_days == 0:
@@ -2906,8 +2967,8 @@ def run_simulation(
         # Progress counts when live can see it: on run days (live_run_peak), else daily.
         if _oc_enabled:
             progress_mask = held & _progress_vec(
-                prices,
-                stock_peak,
+                exit_price,
+                exit_peak,
                 current_mom,
                 _oc_reclaim_band,
                 _oc_mom_floor,
@@ -2915,26 +2976,19 @@ def run_simulation(
             if _run_day or not live_run_peak:
                 stock_last_progress_day = np.where(progress_mask, d, stock_last_progress_day)
 
-        # A breach between two runs waits for the next one, at the end of the window too.
-        # Gate only the exit ladder: overlays, contributions and marks still run.
-        _exits_today = (
-            exit_check_frequency_days <= 1
-            or d % exit_check_frequency_days == 0
-            or (not live_exit_days and d == n_days - 1)
-        )
         _confirm_checkpoint = (
             _arch_confirm_arr is not None and d > 0 and d % rebalance_frequency_days == 0
         )
         if _exits_today:
             with np.errstate(invalid="ignore", divide="ignore"):
                 pct_from_avg = np.where(
-                    held & (stock_avg_cost > 0) & valid_price,
-                    prices / stock_avg_cost - 1.0,
+                    held & (exit_cost > 0) & valid_price,
+                    exit_price / exit_cost - 1.0,
                     0.0,
                 )
                 pct_from_peak = np.where(
-                    held & (stock_peak > 0) & valid_price,
-                    prices / stock_peak - 1.0,
+                    held & (exit_peak > 0) & valid_price,
+                    exit_price / exit_peak - 1.0,
                     0.0,
                 )
 
@@ -2993,9 +3047,7 @@ def run_simulation(
             # Profit-armed trail: inert until the peak has cleared cost * (1 + arm_gain).
             if _TRAIL_ARM_GAIN > 0:
                 trail_armed = (
-                    held
-                    & (stock_avg_cost > 0)
-                    & (stock_peak >= stock_avg_cost * (1.0 + _TRAIL_ARM_GAIN))
+                    held & (exit_cost > 0) & (exit_peak >= exit_cost * (1.0 + _TRAIL_ARM_GAIN))
                 )
             else:
                 trail_armed = held
@@ -3770,6 +3822,11 @@ def run_simulation(
                 sleeve_return = 0.0
             _arch_active_excess[_al] = float(sleeve_return - bench_twr_val)
 
+    if cached_basis_holdings:
+        logger.debug(
+            "Exit basis: %d holding(s) judged on the dividend-adjusted close",
+            cached_basis_holdings,
+        )
     _arch_failures = _arch["failures"] if archetype_aware else []
     if _arch_failures:
         logger.warning(
@@ -4003,6 +4060,7 @@ def run_simulation(
         etf_final_weights=_etf_final_weights,
         terminal_liquidation=_term_stats,
         archetype_classification_failures=len(_arch_failures),
+        cached_basis_holdings=cached_basis_holdings,
     )
 
 
@@ -4118,6 +4176,17 @@ def run_backtest_report(
     notes: list[str] = [f"Lookahead bias: {precomp.lookahead_bias_level}"]
     if precomp.lookahead_bias_level == "HIGH":
         notes.append("WARNING: universe selected by current value_metric — results not predictive")
+    for label, res in (("train", train_result), ("validation", val_result)):
+        if res is not None and res.cached_basis_holdings:
+            logger.info(
+                "Exit basis: %d holding(s) in the %s window on the dividend-adjusted close",
+                res.cached_basis_holdings,
+                label,
+            )
+            notes.append(
+                f"{res.cached_basis_holdings} holding(s) in the {label} window had no grounded "
+                "price level: exits judged on the dividend-adjusted close"
+            )
     if _arch_enabled:
         notes.append("Archetype-aware exit thresholds active")
         for label, res in (("train", train_result), ("validation", val_result)):

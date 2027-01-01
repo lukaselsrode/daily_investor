@@ -76,6 +76,8 @@ def load(meta):
         check_vix(p, required=True)
     except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
+    if p.level_multiplier_daily is None:
+        raise ValueError("Dataset has no price levels for the exit rules (D31); build it again")
     if p.real_print_mask_daily is None:
         p = p._replace(
             real_print_mask_daily=real_print_panel(

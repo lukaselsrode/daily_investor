@@ -40,6 +40,7 @@ def panel(monkeypatch):
         pb_comp_daily=values,
         income_scores_daily=values,
         quality_scores_daily=values,
+        level_multiplier_daily=values,
     )
     meta = dict(path=".", dataset="synthetic", start=dates[200], end=dates[-1], sessions=201)
     monkeypatch.setattr(worker.snapshot, "load", lambda *_: p)
@@ -60,6 +61,13 @@ def test_worker_rejects_missing_vix(panel):
     with pytest.raises(RuntimeError, match="VIX"):
         check_vix(p, required=True)
     with pytest.raises((ValueError, RuntimeError), match="VIX"):
+        worker.load(meta)
+
+
+def test_worker_refuses_a_dataset_without_price_levels(panel, monkeypatch):
+    p, meta = panel
+    monkeypatch.setattr(worker.snapshot, "load", lambda *_: p._replace(level_multiplier_daily=None))
+    with pytest.raises(ValueError, match="no price levels"):
         worker.load(meta)
 
 

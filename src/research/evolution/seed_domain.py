@@ -29,12 +29,12 @@ _REVIEWED = {
     **_SIM_ONLY,
     "candidate_selection.min_momentum_score": "Entry momentum floor; nonpositive disables the gate.",
     "candidate_selection.min_quality_score": "Entry quality floor; nonpositive disables the gate.",
-    "exit_decision.positive_pnl_exit_downgrade": "Allow a gain to soften an exit decision.",
+    "exit_decision.positive_pnl_exit_downgrade": "Allow a gain (on quoted prices since D31) to soften an exit.",
     "exit_decision.positive_momentum_exit_downgrade": "Allow positive momentum to soften an exit.",
     "exit_decision.positive_momentum_review_floor": "Momentum needed for a positive exit signal.",
     "exit_decision.strong_quality_exit_downgrade": "Allow strong quality to soften an exit.",
     "exit_decision.strong_quality_review_floor": "Quality needed for a strong exit signal.",
-    "exit_decision.thesis_intact_review_floor": "Minimum intact-thesis score for exit review.",
+    "exit_decision.thesis_intact_review_floor": "Minimum intact-thesis score for exit review; its gain is quoted since D31.",
 }
 
 
