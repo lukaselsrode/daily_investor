@@ -31,7 +31,13 @@ from util import (
 )
 
 from .decision_overrides import decisions
-from .search_workspace import memoize_rank, momentum_pool, simulation_counts
+from .search_workspace import (
+    TYPE_POOL_ENTRIES,
+    memoize_rank,
+    momentum_pool,
+    simulation_counts,
+    type_pool,
+)
 from .types import (
     BacktestReport,
     CandidatePoolDiagnostics,
@@ -751,6 +757,18 @@ def _pit_or_static(precomp: PrecomputedData, day: int):
     return (precomp.pe_comp, precomp.pb_comp, None, precomp.quality_scores, precomp.income_scores)
 
 
+def _value_score_at_day(precomp: PrecomputedData, params: np.ndarray, day: int) -> np.ndarray:
+    """The value factor of one day: PE/PB blend, and on PIT loads the penalties and clamp."""
+    value_pe_w = params[9]
+    _pe_c, _pb_c, _val_pen, _, _ = _pit_or_static(precomp, day)
+    value_score = value_pe_w * _pe_c + (1.0 - value_pe_w) * _pb_c
+    if _val_pen is not None:
+        # Live-parity value factor: additive distress/negative-EPS/neither-ratio
+        # penalties then the factor clamp (mirrors strategy.scoring.value.apply_value).
+        value_score = np.clip(value_score - _val_pen, _VALUE_CLAMP[0], _VALUE_CLAMP[1])
+    return value_score
+
+
 def score_stocks_at_day(
     precomp: PrecomputedData,
     params: np.ndarray,
@@ -766,13 +784,8 @@ def score_stocks_at_day(
     """
     raw_sw = params[:4]
     sw = _regime_tilted_weights(raw_sw, params, precomp, day)
-    value_pe_w = params[9]
-    _pe_c, _pb_c, _val_pen, _qual_c, _inc_c = _pit_or_static(precomp, day)
-    value_score = value_pe_w * _pe_c + (1.0 - value_pe_w) * _pb_c
-    if _val_pen is not None:
-        # Live-parity value factor: additive distress/negative-EPS/neither-ratio
-        # penalties then the factor clamp (mirrors strategy.scoring.value.apply_value).
-        value_score = np.clip(value_score - _val_pen, _VALUE_CLAMP[0], _VALUE_CLAMP[1])
+    _, _, _, _qual_c, _inc_c = _pit_or_static(precomp, day)
+    value_score = _value_score_at_day(precomp, params, day)
 
     if momentum_score is None:
         momentum_score = _momentum_score_at_day(precomp, params, day)
@@ -1214,9 +1227,17 @@ def _build_archetype_thresholds(
     *,
     lazy: bool = False,
     initial_momentum: np.ndarray | None = None,
+    with_value_score: bool = False,
 ) -> dict:
     """
     Classify each stock archetype from precomp quality/income/momentum scores.
+
+    The types are those of day 0 until the caller moves them on: arrays["refresh"](day,
+    momentum) makes `day` the day every later classification reads, and arrays["ensure"](mask)
+    (lazy only) classifies the masked names not yet classified on that day, in place.
+    with_value_score=True gives the classifier what live gives it from the same sources:
+    the value score, and its own default (0.0) for a score that is missing.
+
     Returns a dict of per-stock arrays:
       tp, stop, harvest, trim, min_hold — lifecycle thresholds
       enabled, score_mult, pos_mult   — buy-side controls
@@ -1230,6 +1251,7 @@ def _build_archetype_thresholds(
     """
     from portfolio.position_archetypes import (
         classify_archetype_full_from_scores,
+        get_archetype_policy,
     )
 
     if default_trim_gain is None:
@@ -1277,74 +1299,103 @@ def _build_archetype_thresholds(
     if arch_cfg is None:
         return arrays
 
-    yt_mask = _yield_traps_at_day(precomp, 0)
-
     # Archetype classification feeds per-archetype caps / exits / min_score_to_buy — the
-    # TRADE path — so it must use the CAUSAL day-0 PIT quality/income when present, not the
-    # static current-snapshot (which would leak look-ahead through the archetype policy).
-    # Falls back to the static 1D arrays when PIT is off (byte-identical).
-    _q0 = (
-        precomp.quality_scores_daily[0]
-        if getattr(precomp, "quality_scores_daily", None) is not None
-        else precomp.quality_scores
-    )
-    _inc0 = (
-        precomp.income_scores_daily[0]
-        if getattr(precomp, "income_scores_daily", None) is not None
-        else precomp.income_scores
-    )
-
-    # Augment signals: pass sector/industry/market_cap from precomp so the
-    # backtest classifier sees ~6 signals instead of 4 (closes most of the
-    # live/backtest label-disagreement gap).
+    # TRADE path — so it must use the CAUSAL PIT quality/income of its day when present, not
+    # the static current-snapshot (which would leak look-ahead through the archetype policy).
+    # Falls back to the static 1D arrays when PIT is off.
+    # Sector/industry/market_cap come from precomp too, so the backtest classifier sees
+    # more of what live sees.
     _ind_labels = precomp.industry_labels if precomp.industry_labels else ()
-    pit = precomp.quality_scores_daily is not None
-    _mkt_caps = precomp.market_caps_daily[0] if precomp.market_caps_daily is not None else None
-    if not pit:
-        _mkt_caps = precomp.market_caps
     _sec_labels = precomp.sector_labels if precomp.sector_labels else ()
+    pit = precomp.quality_scores_daily is not None
+    seen: dict = {}  # the signal rows classify() reads
+
+    def read_day(day: int, momentum: np.ndarray | None) -> None:
+        caps = precomp.market_caps
+        if pit:  # never the latest market cap on a historical day
+            caps = None if precomp.market_caps_daily is None else precomp.market_caps_daily[day]
+        seen.update(
+            quality=precomp.quality_scores_daily[day] if pit else precomp.quality_scores,
+            income=(
+                precomp.income_scores_daily[day]
+                if precomp.income_scores_daily is not None
+                else precomp.income_scores
+            ),
+            traps=_yield_traps_at_day(precomp, day),
+            caps=caps,
+            momentum=momentum,
+            value=(
+                _value_score_at_day(precomp, params, day)
+                if with_value_score and params is not None
+                else None
+            ),
+        )
+
     if pit and params is not None and precomp.ret_3m_daily is not None:
         # PIT path: classify with CAUSAL day-0 price-derived momentum, matching the
         # day-0 PIT quality/income above. precomp.momentum_scores comes from the
         # CURRENT snapshot, so using it classified a historical window's archetypes
         # (and their caps/exits/min_score policies) with future momentum.
-        _mom_scores = (
+        _mom0 = (
             initial_momentum
             if initial_momentum is not None
             else _momentum_score_at_day(precomp, params, 0)
         )
     else:
-        _mom_scores = None if pit else precomp.momentum_scores
+        _mom0 = None if pit else precomp.momentum_scores
+    read_day(0, _mom0)
+
+    failed: set[int] = set()  # a name counts once, however often it is classified
+    policies: dict = {}  # type -> policy under this run's arch_cfg
+    pool = type_pool.get()
+
+    def score(row, i) -> float:
+        value = float(row[i])
+        return value if np.isfinite(value) or not with_value_score else 0.0
 
     def classify(i):
         try:
             _sec = _sec_labels[i] if i < len(_sec_labels) else None
             _ind = _ind_labels[i] if i < len(_ind_labels) else None
+            _caps, _moms = seen["caps"], seen["momentum"]
             _mc = (
-                float(_mkt_caps[i])
-                if (_mkt_caps is not None and i < len(_mkt_caps) and np.isfinite(_mkt_caps[i]))
+                float(_caps[i])
+                if (_caps is not None and i < len(_caps) and np.isfinite(_caps[i]))
                 else None
             )
             _mom = (
-                float(_mom_scores[i])
-                if (
-                    _mom_scores is not None and i < len(_mom_scores) and np.isfinite(_mom_scores[i])
-                )
+                float(_moms[i])
+                if (_moms is not None and i < len(_moms) and np.isfinite(_moms[i]))
                 else 0.0
             )
-            # Use the full classifier to also capture confidence_bucket for attribution.
-            _full = classify_archetype_full_from_scores(
-                quality_score=float(_q0[i]),
-                momentum_score=_mom,
-                income_score=float(_inc0[i]),
-                yield_trap=bool(yt_mask[i]),
-                archetype_cfg=arch_cfg,
-                sector=_sec,
-                industry=_ind,
-                market_cap=_mc,
-            )
-            policy = _full.policy
-            buckets[i] = _full.confidence_bucket
+            _q, _inc, _yt = score(seen["quality"], i), score(seen["income"], i), bool(seen["traps"][i])
+            _val = None if seen["value"] is None else score(seen["value"], i)
+            # The type and its confidence follow from these inputs alone; arch_cfg only
+            # picks the policy. So a search may reuse them across parameter vectors.
+            key = (_q, _mom, _inc, _yt, _sec, _ind, _mc, _val)
+            known = None if pool is None else pool.get(key)
+            if known is None:
+                # Use the full classifier to also capture confidence_bucket for attribution.
+                _full = classify_archetype_full_from_scores(
+                    quality_score=_q,
+                    momentum_score=_mom,
+                    income_score=_inc,
+                    yield_trap=_yt,
+                    archetype_cfg=arch_cfg,
+                    sector=_sec,
+                    industry=_ind,
+                    market_cap=_mc,
+                    value_score=_val,
+                )
+                policy, bucket = _full.policy, _full.confidence_bucket
+                if pool is not None and len(pool) < TYPE_POOL_ENTRIES:
+                    pool[key] = (policy.archetype, bucket)
+            else:
+                label, bucket = known
+                if label not in policies:
+                    policies[label] = get_archetype_policy(label, arch_cfg)
+                policy = policies[label]
+            buckets[i] = bucket
             tp_arr[i] = policy.harvest_profit_threshold
             stop_arr[i] = policy.trailing_stop_pct
             harvest_arr[i] = policy.harvest_profit_threshold
@@ -1353,20 +1404,34 @@ def _build_archetype_thresholds(
             enabled_arr[i] = bool(policy.enabled)
             score_mult_arr[i] = float(policy.score_multiplier)
             pos_mult_arr[i] = float(policy.max_position_multiplier)
-            if policy.max_active_weight is not None:
-                max_sleeve_arr[i] = float(policy.max_active_weight)
-            if policy.min_score_to_buy is not None:
-                min_score_arr[i] = float(policy.min_score_to_buy)
+            max_sleeve_arr[i] = (
+                np.nan if policy.max_active_weight is None else float(policy.max_active_weight)
+            )
+            min_score_arr[i] = (
+                np.nan if policy.min_score_to_buy is None else float(policy.min_score_to_buy)
+            )
             confirm_arr[i] = bool(policy.thesis_exit_requires_confirmation)
             deepdd_arr[i] = bool(policy.allow_deeper_drawdown)
             labels[i] = policy.archetype
         except Exception as exc:
-            arrays["failures"].append(f"{precomp.symbols[i]}: {type(exc).__name__}: {exc}")
+            # General levels, as live without a policy; not the type of an earlier day.
+            tp_arr[i] = harvest_arr[i] = default_take_profit
+            stop_arr[i] = default_trailing_stop
+            trim_arr[i] = default_trim_gain
+            min_hold_arr[i] = default_min_hold
+            score_mult_arr[i] = pos_mult_arr[i] = 1.0
+            max_sleeve_arr[i] = min_score_arr[i] = np.nan
+            enabled_arr[i] = True
+            confirm_arr[i] = deepdd_arr[i] = False
+            labels[i] = buckets[i] = ""
+            if i not in failed:
+                failed.add(i)
+                arrays["failures"].append(f"{precomp.symbols[i]}: {type(exc).__name__}: {exc}")
 
     if lazy:
         # Every position starts flat and enters through _do_buy. Classify BEFORE
-        # applying any policy to eligible names, always using the original window's
-        # day-zero signals (not the later date the name first qualified).
+        # applying any policy to eligible names, using the signals of the day last read
+        # (not the later date the name first qualified).
         ready = np.zeros(n, dtype=bool)
 
         def ensure(eligible):
@@ -1375,7 +1440,12 @@ def _build_archetype_thresholds(
                 classify(i)
             ready[indices] = True
 
+        def refresh(day, momentum):
+            read_day(day, momentum)
+            ready[:] = False
+
         arrays["ensure"] = ensure
+        arrays["refresh"] = refresh
     else:
         for i in range(n):
             classify(i)
@@ -1409,6 +1479,9 @@ def run_simulation(
     regime_max_buys: bool = True,
     terminal_liquidation: bool = True,
     terminal_grace_sessions: int = TERMINAL_GRACE_SESSIONS,
+    type_value_score: bool = True,
+    type_every_rebalance: bool = True,
+    same_run_exit_scores: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1424,6 +1497,18 @@ def run_simulation(
     `SimResult.terminal_liquidation` counts no-print and frozen holdings and padded-row
     buys in either arm. `forced_liquidations` and `padded_row_universe_blocks` count what the
     rule itself does, so both are 0 by construction when it is off.
+
+    Three live-faithful defaults (D22); False restores the earlier simulator, one by one:
+    type_value_score: the type classifier reads the value score (and 0.0 for a missing
+    score), as live's does. Without it no name can become `value_recovery` on value.
+    type_every_rebalance: types are read anew at each rebalance, before the sell checks, for
+    held names and buy candidates. False keeps the type of the window's day 0. Archetype
+    rollups then book a position under its type of that day; a trade record has both types.
+    same_run_exit_scores: the sell checks of a rebalance read that rebalance's scores and
+    momentum, as live does (it refreshes the data, then sells, then buys). False reads the
+    previous rebalance's. Day d scores use rows up to d and filings before d, the same
+    vintage the buys of day d always used. Exit checks between rebalances read the last
+    rebalance's types and scores in either arm.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -1747,7 +1832,10 @@ def run_simulation(
             default_trim_gain=_trim_min_gain,
             lazy=True,
             initial_momentum=current_mom,
+            with_value_score=type_value_score,
         )
+        if type_every_rebalance and "refresh" in _arch:
+            _arch["refresh"](0, current_mom)
         _arch_take_profit_arr = _arch["tp"]
         _arch_trailing_stop_arr = _arch["stop"]
         _arch_harvest_arr = _arch["harvest"]
@@ -1960,7 +2048,7 @@ def run_simulation(
         # Per-archetype, per-confidence-bucket attribution
         _bucket = _arch_buy_bucket.pop(int(i), "")
         if _al and _bucket:
-            _key = f"{_al}|{_bucket}"
+            _key = f"{_al_entry}|{_bucket}"  # both as of the buy
             _arch_pnl_by_confidence[_key] = _arch_pnl_by_confidence.get(_key, 0.0) + _pnl_i
             _arch_trade_counts_by_confidence[_key] = (
                 _arch_trade_counts_by_confidence.get(_key, 0) + 1
@@ -2577,7 +2665,18 @@ def run_simulation(
 
         stock_peak = np.where(held & valid_price, np.maximum(stock_peak, prices), stock_peak)
 
-        # Observe progress DAILY using today's peak and the pre-rebalance momentum.
+        # ── Rebalance data refresh ───────────────────────────────────────────────
+        # Live refreshes the data, then sells, then buys: one vintage for the whole run.
+        if d > 0 and d % rebalance_frequency_days == 0:
+            _mom_d = _momentum_score_at_day(precomp, params, d)
+            if archetype_aware and type_every_rebalance and "refresh" in _arch:
+                _arch["refresh"](d, _mom_d)
+                _arch["ensure"](held)
+            _scores_d = score_stocks_at_day(precomp, params, d, momentum_score=_mom_d)
+            if same_run_exit_scores:
+                current_mom, current_scores, _rank01 = _mom_d, _scores_d, None
+
+        # Observe progress DAILY using today's peak and the last momentum read.
         # Only the decision to exit a stalled position waits for the next check.
         if _oc_enabled:
             progress_mask = held & _progress_vec(
@@ -3057,8 +3156,8 @@ def run_simulation(
             except Exception as exc:
                 logger.debug("Cluster snapshot failed at day %d: %s", d, exc)
         if is_contrib_day:
-            current_mom = _momentum_score_at_day(precomp, params, d)
-            current_scores = score_stocks_at_day(precomp, params, d, momentum_score=current_mom)
+            if not same_run_exit_scores:
+                current_mom, current_scores, _rank01 = _mom_d, _scores_d, None
             candidate_mask, _ = select_candidates(
                 d,
                 current_scores,
@@ -3069,7 +3168,6 @@ def run_simulation(
                 include_diagnostics=False,
                 real_print_row=_entry_print_row(d),
             )
-            _rank01 = None
             cash += contrib_today
             total_contributions += contrib_today
             _stock_budget = None  # None = every dollar of cash (hold_in_sleeve)

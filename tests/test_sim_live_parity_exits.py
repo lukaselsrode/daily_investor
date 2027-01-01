@@ -220,10 +220,11 @@ def test_yield_trap_weak_value_hard_exit():
     sells = [t for t in r.trade_log if t.side == "sell"]
     assert [t.symbol for t in sells] == ["S0"], "only the yield-trap name is force-sold"
     assert sells[0].exit_type == "yield_trap"
-    # Composite scores refresh on the rebalance cadence AFTER that day's exit pass
-    # (drop_day is a rebalance day), so the first exit check that sees the weak
-    # score is the next day — the same one-scan lag the live weekly loop has.
-    assert int(sells[0].date) == drop_day + 1
+    # drop_day is a rebalance day: its exit pass reads that day's composite, as live's sell
+    # cycle reads the data the same run has just refreshed (D22).
+    assert int(sells[0].date) == drop_day
+    late = _run(pre, _params(sell_weak=0.2), 2000.0, same_run_exit_scores=False)
+    assert next(int(t.date) for t in late.trade_log if t.side == "sell") == drop_day + 1
     # The non-trap name has the SAME weak score but is protected by the weak-value
     # min-days gate — proving this is the hard leg, not the soft thesis exit.
     assert sells[0].hold_days < int(SELL_RULES["min_days_held_before_value_exit"])

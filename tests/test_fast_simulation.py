@@ -27,13 +27,22 @@ def test_lazy_policy_classifies_each_candidate_once_and_matches_eager(monkeypatc
 
     monkeypatch.setattr(ar, "classify_archetype_full_from_scores", counting)
     new = sim.run_simulation(pc, params, 10000, **args)
-    assert 0 < len(calls) <= 3
+    assert 0 < len(calls) <= 3 * 3 * 2  # three rebalances: at most the picks and the holdings
     assert new.trades_made > 0
+    calls.clear()
+    sim.run_simulation(pc, params, 10000, type_every_rebalance=False, **args)
+    assert 0 < len(calls) <= 3
     build = sim._build_archetype_thresholds
 
     def eager(*a, **kw):
         t = build(*a, **kw)
-        t["ensure"](np.ones(64, dtype=bool))
+        refresh = t["refresh"]
+
+        def refresh_all(day, momentum):
+            refresh(day, momentum)
+            t["ensure"](np.ones(64, dtype=bool))
+
+        t["refresh"] = refresh_all
         return t
 
     monkeypatch.setattr(sim, "_build_archetype_thresholds", eager)

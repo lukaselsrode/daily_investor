@@ -75,9 +75,11 @@ def test_daily_reference_matches_curves_and_exits(monkeypatch, rebalance):
     np.testing.assert_array_equal(weekly.active_equity_curve, daily.active_equity_curve)
 
 
-def test_stall_clock_uses_pre_rebalance_momentum_on_skipped_days(monkeypatch):
-    # Price stalls after entry. Strong momentum still counts on day 3, BEFORE
-    # the refresh. Day 10 is only seven stalled days; day 11 is the first exit.
+@pytest.mark.parametrize("same_run, sold", [(True, 10), (False, 11)])
+def test_stall_clock_uses_the_last_momentum_read_on_skipped_days(monkeypatch, same_run, sold):
+    # Price stalls after entry. Strong momentum counts up to day 2: day 3 refreshes it before
+    # anything else, as live does, so day 10 is the eighth stalled day. Before D22 the refresh
+    # came after the day's observation and the exit one day later.
     monkeypatch.setitem(sim.EXIT_DECISION_PARAMS, "opportunity_cost", {
         "stall_max_days": 8, "progress_momentum_floor": 0.1, "reclaim_band": 0.03,
     })
@@ -88,9 +90,9 @@ def test_stall_clock_uses_pre_rebalance_momentum_on_skipped_days(monkeypatch):
     pre.bin_indices_daily[1:] = np.argmin(sim._MBIN_SCORES)
     result = sim.run_simulation(
         pre, _params(), cs_params=LOOSE, archetype_aware=False, oc_enabled_override=True,
-        rebalance_frequency_days=3, exit_check_frequency_days=5,
+        rebalance_frequency_days=3, exit_check_frequency_days=5, same_run_exit_scores=same_run,
     )
-    assert _sells(result) == [(11, "S0", "opportunity_cost", 90.0)]
+    assert _sells(result) == [(sold, "S0", "opportunity_cost", 90.0)]
 
 
 def test_nonexit_rebalance_breaks_weak_confirmation_streak(monkeypatch):
@@ -105,16 +107,17 @@ def test_nonexit_rebalance_breaks_weak_confirmation_streak(monkeypatch):
     pre = _mk_precomp(n_days=10, quality_daily=quality)
     pre.prices[1:] = 90.0
 
-    def run(cadence):
+    def run(cadence, **kw):
         return sim.run_simulation(
             pre, _params(sell_weak=0.2), cs_params=LOOSE, archetype_aware=True,
             rebalance_frequency_days=2, exit_check_frequency_days=cadence,
-            oc_enabled_override=False,
+            oc_enabled_override=False, **kw,
         )
 
-    # Day 2 refreshes scores after exits. Weak on 4 and 6 when aligned;
+    # Weak on 2 and 4 when aligned (4 and 6 when the checks read the previous scores);
     # checking every 4 instead must reset at 6, not confirm on 8 or 9.
-    assert _sells(run(2)) == [(6, "S0", "weak_value", 90.0)]
+    assert _sells(run(2)) == [(4, "S0", "weak_value", 90.0)]
+    assert _sells(run(2, same_run_exit_scores=False)) == [(6, "S0", "weak_value", 90.0)]
     assert _sells(run(4)) == []
 
 

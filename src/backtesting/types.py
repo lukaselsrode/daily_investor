@@ -55,8 +55,8 @@ class PrecomputedData(NamedTuple):
     # Defaults are empty/None for backward compat with existing PrecomputedData callers.
     industry_labels: tuple[str, ...] = ()  # (n_stocks,) industry per stock
     market_caps: np.ndarray | None = None  # (n_stocks,) market cap; NaN where unknown
-    # Static per-stock momentum score (warmup-bin scoring at day 0). Used by the
-    # archetype classifier to seed `momentum_score`; live recomputes momentum daily.
+    # Static per-stock momentum score (warmup-bin scoring at day 0). The archetype classifier
+    # reads it only on static loads with types frozen on day 0 (type_every_rebalance=False).
     momentum_scores: np.ndarray | None = None  # (n_stocks,) momentum proxy at sim start
     # (n_days, n_stocks) CAUSAL daily dollar-volume (close × volume) for cap-proxy position
     # sizing without the static-market_caps look-ahead. Populated by the survivorship-free loader.

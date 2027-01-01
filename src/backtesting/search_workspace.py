@@ -57,6 +57,9 @@ class _MomentumPool:
         return np.frombuffer(cached[0], dtype=cached[1])
 
 
+# Classifier inputs -> (type, confidence bucket). Some 200 bytes an entry.
+TYPE_POOL_ENTRIES = 200_000
+type_pool: ContextVar[dict | None] = ContextVar("type_pool", default=None)
 momentum_pool: ContextVar[_MomentumPool | None] = ContextVar("momentum_pool", default=None)
 
 
@@ -68,9 +71,11 @@ def reuse_ranks():
         return
     token = _pool.set({})
     momentum_token = momentum_pool.set(_MomentumPool())
+    type_token = type_pool.set({})
     try:
         yield
     finally:
+        type_pool.reset(type_token)
         momentum_pool.reset(momentum_token)
         _pool.reset(token)
 
