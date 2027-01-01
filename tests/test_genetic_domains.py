@@ -13,7 +13,7 @@ SCOPE = "active_sleeve_compounding"
 VALUE = "candidate_selection.absolute_score_floor"
 
 
-def test_domains_and_inheritance():
+def test_domains_and_inheritance(recorded_domain):
     g = genes(SCOPE)
     assert {v.kind for v in g.values()} == {"int", "bool", "choice", "float"}
     assert "index_pct" not in g and "index_pct" in genes("overall_strategy")
@@ -39,7 +39,9 @@ def test_domains_and_inheritance():
     assert Policy(g, [VALUE], {FLOOR: True}).genes[VALUE].when is None
 
 
-def test_real_floor_true_default_false_pin_and_search_change_buy_trace(monkeypatch):
+def test_real_floor_true_default_false_pin_and_search_change_buy_trace(
+    monkeypatch, recorded_domain
+):
     import util
 
     monkeypatch.setitem(util.CONCENTRATION_LIMIT_PARAMS, "enabled", False)
@@ -75,6 +77,10 @@ ONE_SIDED = {
     "scoring.factors.value.benchmark_blend",
     "candidate_selection.max_candidates",
     "candidate_selection.top_percentile",
+    "backtest.rebalance_frequency_days",
+}
+WITHOUT_A_SLOT = {  # D27
+    MODE, FLOOR, VALUE, "candidate_selection.allow_income_defensive_exception",
 }
 
 
@@ -99,7 +105,12 @@ def test_one_sided_knobs_are_never_genes(monkeypatch, scope):
 
     assert {tc._CONFIG_PATH_TO_PARAM_IDX[n] for n in ONE_SIDED} == tc._NON_PROMOTABLE_SLOTS
     monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
-    assert not ONE_SIDED & genes(scope).keys()
+    assert not (ONE_SIDED | WITHOUT_A_SLOT) & genes(scope).keys()
+    for name in WITHOUT_A_SLOT:
+        with pytest.raises(ValueError, match="Frozen or unknown gene"):
+            resolve({name: True}, scope)
+    monkeypatch.setattr(tc, "_ONE_SIDED_SETTINGS", ())
+    assert genes(scope).keys() >= WITHOUT_A_SLOT
 
 
 def test_the_freezes_take_only_the_retired_settings_from_the_v4_and_v5_domains(monkeypatch):
@@ -119,14 +130,23 @@ def test_the_freezes_take_only_the_retired_settings_from_the_v4_and_v5_domains(m
         return [{k: v for k, v in row.items() if k not in without} for row in rows]
 
     now = domains()
-    retired = {"candidate_selection.max_candidates", "candidate_selection.top_percentile"}
+    retired = WITHOUT_A_SLOT | {
+        "candidate_selection.max_candidates", "candidate_selection.top_percentile",
+    }
+    searched = {
+        "candidate_selection.min_quality_score", "candidate_selection.min_momentum_score",
+        "exit_decision.positive_pnl_exit_downgrade",
+    }
+    assert now[0].keys() == searched == {n for n, r in now[1].items() if r["evolve"]}
     assert not any(retired & row.keys() for row in now)
     monkeypatch.setattr(tc, "typed_exit_level_frozen_paths", lambda: ())
     monkeypatch.setattr(tc, "_NON_PROMOTABLE_SLOTS", frozenset())
+    monkeypatch.setattr(tc, "_ONE_SIDED_SETTINGS", ())
     assert GENERAL_LEVELS <= genes(SCOPE).keys()
     before = domains()
     assert all("candidate_selection.max_candidates" in row for row in before)
-    assert any(retired <= row.keys() for row in before) and domains(without=retired) == now
+    assert retired - {"candidate_selection.allow_income_defensive_exception"} <= before[1].keys()
+    assert domains(without=retired) == now
 
 
 def test_a_recorded_domain_with_the_frozen_levels_still_replays():

@@ -9,7 +9,15 @@ import pytest
 
 import tuning.constants as tc
 from backtesting import simulator as sim
-from tests.test_sim_live_buy_passes import _first, _plain, make_case, replay, same, simulate
+from tests.test_sim_live_buy_passes import (
+    _first,
+    _plain,
+    live_run,
+    make_case,
+    replay,
+    same,
+    simulate,
+)
 from tests.test_sim_live_buy_passes import world as world
 from tests.test_sim_live_parity_exits import LOOSE, _mk_precomp, _params
 from tests.test_tuning_promotion import panel, target  # noqa: F401 - shared fixtures
@@ -116,7 +124,7 @@ def test_slot_45_moves_nothing_in_the_simulator(world):
     assert everyone.sum() == 30 and report.n_candidates == 20
 
 
-# ── max_candidates (slot 45) and top_percentile (slot 40, D26) are no search's to move ─────
+# ── max_candidates (45), top_percentile (40, D26) and the cadence (57, D27) are not searched ──
 
 SIZING = ["active_position_sizing", "active_breadth_turnover"]
 GATES = ["active_candidate_filters", "active_buy_gate", "active_breadth_turnover"]
@@ -124,8 +132,11 @@ GATES = ["active_candidate_filters", "active_buy_gate", "active_breadth_turnover
 RETIRED = {
     "candidate_selection.max_candidates": ((30.0, 7.0), SIZING, "risk.max_sentiment_candidates"),
     "candidate_selection.top_percentile": ((0.33, 0.07), GATES, "entry_threshold_override"),
+    "backtest.rebalance_frequency_days": (
+        (10.0, 2.0), ["active_rebalance_cooldown", "active_breadth_turnover"], "same money"),
 }
 retired = pytest.mark.parametrize("key", RETIRED)
+OPEN = [name for name, spec in _PRESETS.items() if "stopped" not in spec]
 
 
 def _moved(key, which=0):
@@ -140,14 +151,14 @@ def _moved(key, which=0):
 def test_no_scope_or_preset_searches_it(monkeypatch, scope, key):
     monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
     slot = tc._CONFIG_PATH_TO_PARAM_IDX[key]
-    for preset in (None, *_PRESETS):
+    for preset in (None, *OPEN):
         assert slot not in tc._get_active_indices(scope, preset=preset), preset
     assert not [n for n, spec in _PRESETS.items() if key in spec["unfreeze"] or
                 key.split(".")[1] in spec["description"]]
 
 
 @retired
-@pytest.mark.parametrize("preset", sorted({*SIZING, *GATES, "active_exits"}))
+@pytest.mark.parametrize("preset", sorted({*SIZING, *GATES, "active_rebalance_cooldown", "active_exits"}))
 def test_a_sizing_search_says_so(caplog, preset, key):
     with caplog.at_level(logging.WARNING, logger=tc.logger.name):
         tc._get_active_indices(preset=preset)
@@ -198,7 +209,7 @@ def test_promotion_refuses_it(target, panel, key):  # noqa: F811
         prepare(_moved(key), panel)
 
 
-@retired
+@pytest.mark.parametrize("key", [k for k in RETIRED if k.startswith("candidate")])
 def test_recorded_strategies_keep_it_only_at_today_s_value(tmp_path, key):
     from research.evolution import seeding
 
@@ -226,12 +237,85 @@ def test_recorded_strategies_keep_it_only_at_today_s_value(tmp_path, key):
         assert founder(now + 1, True)["projected"] == [key]
 
 
-def test_a_recorded_fixed_line_has_no_percentile():
-    """Campaigns recorded the percentile as inactive when they selected on a fixed score."""
+WITHOUT_A_SLOT = {  # D27: entry rules of the simulator that live does not have; a moved value
+    "candidate_selection.mode": "absolute",
+    "candidate_selection.use_absolute_score_floor": True,
+    "candidate_selection.absolute_score_floor": 0.5,
+    "candidate_selection.allow_income_defensive_exception": True,
+}
+
+
+class _Watched(dict):
+    """Settings that refuse to hand out the four, by name or as a whole."""
+
+    def __getitem__(self, key):
+        assert f"candidate_selection.{key}" not in WITHOUT_A_SLOT, f"live read {key}"
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+    def _whole(self, *_):
+        raise AssertionError("live passed the settings on as a whole")
+
+    __iter__ = items = values = keys = copy = _whole
+
+
+def test_live_does_not_read_the_settings_without_a_slot(world, monkeypatch):
+    import portfolio.manager as live
+    import util
+    from data import news
+
+    case = _plain([1.0 - 0.01 * i for i in range(8)], 5000.0, index_pct=0.5)
+    world(case)
+    pre, result, trace = simulate(case)
+    watched = _Watched(CANDIDATE_SELECTION_PARAMS)
+    assert {k.split(".")[1] for k in WITHOUT_A_SLOT} <= set(CANDIDATE_SELECTION_PARAMS)
+    monkeypatch.setattr(live, "CANDIDATE_SELECTION_PARAMS", watched)
+    monkeypatch.setattr(util, "CANDIDATE_SELECTION_PARAMS", watched)
+    bought = [live_run(case, pre, result, trace, day, monkeypatch)[0].stock_buys
+              for day in (0, 5, 10, 15)]
+    assert len(bought[0]) > 1
+    assert news._entry_floor() is not None
+    with pytest.raises(AssertionError, match="live read mode"):
+        watched.get("mode")
+
+
+@pytest.mark.parametrize("key", WITHOUT_A_SLOT)
+def test_recorded_settings_without_a_slot_load_only_at_today_s_value(key):
+    from research.evolution import seeding
+
+    now = CANDIDATE_SELECTION_PARAMS[key.split(".")[1]]
+    floor = "candidate_selection.min_quality_score"
+    assert key not in {row["name"] for row in seeding.registry()}
+    assert seeding.canonical({key: now, floor: 0.1}, {}) == seeding.canonical({floor: 0.1}, {})
+    for bad in (WITHOUT_A_SLOT[key], int(now) if isinstance(now, bool) else False):
+        with pytest.raises(ValueError, match="frozen: no effect"):
+            seeding.canonical({key: bad, floor: 0.1}, {})
+    with pytest.raises(ValueError, match="frozen: no effect"):
+        seeding.domain({"fields": {key: "evolve"}})
+
+
+def test_a_setting_recorded_as_inactive_is_not_a_move():
+    """Campaigns recorded None for the level of a floor that was off, and for the percentile of a
+    strategy that selected on a fixed score. The second is refused for its mode."""
     from research.evolution.seed_domain import split_retired
 
-    key = "candidate_selection.top_percentile"
-    fixed = {"candidate_selection.mode": "absolute", key: None}
-    assert split_retired(fixed, project=False) == ({"candidate_selection.mode": "absolute"}, [])
-    with pytest.raises(ValueError, match="frozen: no effect"):
-        split_retired({key: None}, project=False)
+    mode, switch = "candidate_selection.mode", "candidate_selection.use_absolute_score_floor"
+    level, share = "candidate_selection.absolute_score_floor", "candidate_selection.top_percentile"
+    assert split_retired({switch: False, level: None}, project=False) == ({}, [])
+    assert split_retired({mode: "absolute", share: None}) == ({}, [mode])
+    for genes, moved in (({share: None}, share), ({switch: True, level: None}, level)):
+        assert moved in split_retired(genes)[1]
+        with pytest.raises(ValueError, match="frozen: no effect"):
+            split_retired(genes, project=False)
+
+
+@pytest.mark.parametrize("scope", ["overall_strategy", "active_sleeve_compounding"])
+def test_a_stock_search_moves_no_etf_weight(caplog, scope):
+    """D27: a stock scope neither simulates nor promotes them."""
+    weights = tc._etf_weight_slot_indices()
+    for preset in OPEN:
+        assert not weights & set(tc._get_active_indices(scope, preset=preset)), preset
+    assert sum("ETF weights" in m for m in caplog.messages) == 2  # the two ETF presets
+    assert weights == set(tc._get_active_indices("etf_allocation", preset="etf_allocation"))

@@ -206,9 +206,7 @@ def test_a_stored_vector_that_moves_a_cooldown_needs_the_unit(tmp_path):
                 tuner._load_lead_vectors([str(path)], incumbent)
         path.with_suffix(".json").write_text(json.dumps({"cooldown_unit": "calendar_days"}))
         assert tuner._load_lead_vectors([str(path)], incumbent)
-    lead = incumbent.copy()
-    lead[tc._CONFIG_PATH_TO_PARAM_IDX["backtest.rebalance_frequency_days"]] += 1  # still sessions
-    np.save(path, lead)
+    np.save(path, incumbent)
     path.with_suffix(".json").unlink()
     assert tuner._load_lead_vectors([str(path)], incumbent)
     assert tuner._lead_metadata(b"", datetime.date(2024, 1, 1)).items() >= {

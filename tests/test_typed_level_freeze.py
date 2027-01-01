@@ -61,10 +61,10 @@ def test_general_levels_stay_searchable_without_types(untyped, caplog, scope, pr
 
 
 def test_nothing_else_is_frozen(monkeypatch):
-    surfaces = []
+    surfaces, names = [], [p for p, s in _PRESETS.items() if "stopped" not in s]
     for on in (True, False):
         _set_types(monkeypatch, on)
-        surfaces.append({p: set(tc._get_active_indices(preset=p)) for p in (None, *_PRESETS)})
+        surfaces.append({p: set(tc._get_active_indices(preset=p)) for p in (None, *names)})
     with_types, without = surfaces
     assert {p: without[p] - with_types[p] for p in without} == {
         p: without[p] & SLOTS for p in without

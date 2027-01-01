@@ -319,7 +319,7 @@ def isolate_data_writers(tmp_path, monkeypatch):
 
 @pytest.fixture
 def recorded_domain(monkeypatch):
-    """The fields the recorded V4/V5 campaigns could search, before D25 and D26 froze two.
+    """The fields the recorded V4/V5 campaigns could search, before D25, D26 and D27 froze some.
 
     `max_candidates` was the only whole-number one: the tests of typed mutation and of ranges
     keep running on the recorded domain."""
@@ -328,3 +328,4 @@ def recorded_domain(monkeypatch):
     monkeypatch.setattr(
         tc, "_NON_PROMOTABLE_SLOTS",
         tc._NON_PROMOTABLE_SLOTS - {tc._MAX_CANDIDATES_SLOT, tc._TOP_PERCENTILE_SLOT})
+    monkeypatch.setattr(tc, "_ONE_SIDED_SETTINGS", ())

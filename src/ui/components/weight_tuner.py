@@ -1680,7 +1680,7 @@ def _render_advanced_tuning() -> None:
             "active_defensive_income",
             "active_core_default",
         }
-        _all = [name for name, _ in list_presets() if not _PRESETS[name].get("phase2")]
+        _all = [name for name, _ in list_presets() if not _PRESETS[name].keys() & {"phase2", "stopped"}]
         _archetype = [n for n in _all if "archetype" in n or n in _arch_set]
         _cluster = [n for n in _all if n in _CLUSTERS]
         _core = [n for n in _all if n not in _archetype and n not in _cluster]

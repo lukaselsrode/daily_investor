@@ -361,7 +361,7 @@ def opportunity_cost_cfg_from_params(params) -> dict:
 # Backtest rebalance cadence + post-sell/post-stopout re-buy cooldowns — the
 # params the simulator actually consumes (NOT candidate_rotation.buy_cooldown_days,
 # which is a live-only key the sim does not read). All ints. Frozen by default;
-# the `active_rebalance_cooldown` preset unfreezes them.
+# the `active_rebalance_cooldown` preset unfreezes the cooldowns, the cadence never (D27).
 _REBAL_SLOT_OFFSET = len(PARAM_NAMES)
 _REBAL_FIELDS: tuple[tuple[str, str, tuple[float, float]], ...] = (
     # (PARAM_NAMES entry, config path, bounds)
@@ -416,7 +416,7 @@ for _ai, _alabel in enumerate(_ARCH_KEYS):
 # Deliberately a TIGHT first surface: the multiplier mapping (4) plus the four
 # heaviest dip-signal weights (the ma50/ma200 gap weights stay config-only).
 # Weights are renormalized to sum 1.0 at decision time, so tuning them is safe.
-# Frozen by default; the `contribution_timing` preset unfreezes them. The slots
+# Frozen by default; the `contribution_timing` preset is stopped (D27). The slots
 # only matter when contribution_timing.enabled is true in config (set it for
 # the tuning run) — the simulator never force-enables the overlay.
 _CT_SLOT_OFFSET = len(PARAM_NAMES)
@@ -521,13 +521,23 @@ _CONFIG_PATH_TO_PARAM_IDX["scoring.factors.value.benchmark_blend"] = _VALUE_BENC
 # never promote a difference that only the simulator (47/49), only live (103) or, since D25,
 # neither of them (45, max_candidates) sees: both take the pool size from
 # risk.max_sentiment_candidates. Slot 40 (top_percentile) is the simulator's entry line; live's
-# is the fixed entry_threshold_override with its fallbacks (D26).
+# is the fixed entry_threshold_override with its fallbacks (D26). Slot 57 is the simulator's run
+# cadence: live has no such setting, and each simulated run brings a deposit (D27).
 _MAX_CANDIDATES_PATH = "candidate_selection.max_candidates"
 _MAX_CANDIDATES_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_MAX_CANDIDATES_PATH]  # 45
 _TOP_PERCENTILE_PATH = "candidate_selection.top_percentile"
 _TOP_PERCENTILE_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_TOP_PERCENTILE_PATH]  # 40
+_CADENCE_PATH = "backtest.rebalance_frequency_days"
+_CADENCE_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_CADENCE_PATH]  # 57
 _NON_PROMOTABLE_SLOTS = frozenset(
-    {_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT, _MAX_CANDIDATES_SLOT, _TOP_PERCENTILE_SLOT}
+    {
+        _MEANREV_SLOT,
+        _RESIDMOM_SLOT,
+        _VALUE_BENCH_SLOT,
+        _MAX_CANDIDATES_SLOT,
+        _TOP_PERCENTILE_SLOT,
+        _CADENCE_SLOT,
+    }
 )
 # Searched in the past, with the reason a move is refused now.
 _RETIRED_SLOTS = {
@@ -535,12 +545,24 @@ _RETIRED_SLOTS = {
     "risk.max_sentiment_candidates",
     _TOP_PERCENTILE_PATH: "live never reads it (D26); its entry line is "
     "candidate_selection.entry_threshold_override",
+    _CADENCE_PATH: "live never reads it, and every simulated run brings a deposit, so the arms of a "
+    "comparison would not get the same money (D27)",
 }
+
+
+# Entry rules of the simulator without a slot. Live reads none of them (D27).
+_ONE_SIDED_SETTINGS = (
+    "candidate_selection.mode",
+    "candidate_selection.use_absolute_score_floor",
+    "candidate_selection.absolute_score_floor",
+    "candidate_selection.allow_income_defensive_exception",
+)
 
 
 def one_sided_frozen_paths() -> tuple[str, ...]:
     """Settings no search, lead or promotion may move, whatever the operator's list says."""
-    return tuple(p for p, i in _CONFIG_PATH_TO_PARAM_IDX.items() if i in _NON_PROMOTABLE_SLOTS)
+    slots = (p for p, i in _CONFIG_PATH_TO_PARAM_IDX.items() if i in _NON_PROMOTABLE_SLOTS)
+    return (*slots, *_ONE_SIDED_SETTINGS)
 
 
 def refuse_retired_moves(vector, incumbent, label: str) -> None:
@@ -743,6 +765,13 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         # parameters (and the enabled flag) untouched, regardless of preset.
         _etf_weights = _etf_weight_slot_indices()
         frozen |= set(range(len(PARAM_NAMES))) - _etf_weights
+    elif opened := _etf_weight_slot_indices() - frozen:
+        logger.warning(
+            "FROZEN for this run: %d ETF weights. In a stock scope the simulator does not read "
+            "them and promotion refuses them; use the etf_allocation scope.",
+            len(opened),
+        )
+        frozen |= opened
     # Last, so neither a preset nor a scope can reopen them.
     dead = typed_exit_level_frozen_slots() - frozen
     if dead:
@@ -758,6 +787,7 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         _TOP_PERCENTILE_PATH: [
             f"candidate_selection.{field}" for _name, field, _bounds in _CS_FILTER_FIELDS
         ],
+        _CADENCE_PATH: [path for _name, path, _bounds in _REBAL_FIELDS],
     }
     for path, family in siblings.items():
         if any(_CONFIG_PATH_TO_PARAM_IDX[p] not in frozen for p in family if p != path):

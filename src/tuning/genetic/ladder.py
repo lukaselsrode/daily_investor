@@ -1,7 +1,8 @@
 """Frozen six-field domain and hypervolume reference for V2+ compatibility.
 
 FIELDS names what the recorded V2-V5 campaigns searched. A new search leaves out the ones
-that have been frozen since: `max_candidates` (D25) has no effect in live or the simulator.
+that have been frozen since, as live does not read them: `max_candidates` (D25) and the absolute
+score floor with its switch (D27).
 """
 
 FIELDS = [

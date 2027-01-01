@@ -433,7 +433,7 @@ class TestMultiSourcePool:
         MAN0 = 0.66
         vec = np.zeros(len(tc.PARAM_NAMES))
         vec[0] = MAN0
-        for slot in (tc._MAX_CANDIDATES_SLOT, tc._TOP_PERCENTILE_SLOT):  # refused when moved
+        for slot in (tc._MAX_CANDIDATES_SLOT, tc._TOP_PERCENTILE_SLOT, tc._CADENCE_SLOT):  # refused when moved
             vec[slot] = tc._current_params()[slot]
 
         def metrics_for(params):

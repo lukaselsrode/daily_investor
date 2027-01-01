@@ -18,7 +18,7 @@ Core scoring/exits (base slots 0-15):
 Selection / sizing / cadence (extended slots):
   active_candidate_filters — min_quality, min_momentum (41-42; 40 is frozen, D26)
   active_position_sizing   — max_single_position_pct, max_buys (43-44; 45 is frozen, D25)
-  active_rebalance_cooldown— rebalance_frequency_days + post-sell/stopout cooldowns (57-59)
+  active_rebalance_cooldown— post-sell/stopout cooldowns (58-59; 57 is frozen, D27)
 
 Regime (scoring-only):
   active_regime_tilt            — bull momentum_tilt scalar (46)
@@ -158,19 +158,18 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     "active_rebalance_cooldown": {
-        "summary": "Rebalance timing and wait after selling",
-        "description": "Rebalance cadence + re-buy cooldowns: rebalance_frequency_days "
-        "(also gates contribution timing) + cooldown_days_after_sell + "
-        "cooldown_days_after_stopout. Tunes the cadence/cooldown params the "
-        "simulator actually consumes. Everything else frozen.",
+        "summary": "Wait after selling",
+        "description": "Re-buy cooldowns in calendar days: cooldown_days_after_sell + "
+        "cooldown_days_after_stopout. Everything else frozen.",
         "unfreeze": [
-            "backtest.rebalance_frequency_days",
             "backtest.cooldown_days_after_sell",
             "backtest.cooldown_days_after_stopout",
         ],
     },
     "contribution_timing": {
-        "summary": "Deposit sizing when prices dip",
+        "summary": "Stopped: changes the deposits",
+        "stopped": "it changes the deposits, so the arms of a comparison would not get the same "
+        "money (D27). The feature itself was rejected and stays off",
         "description": "Buy-the-dip contribution overlay: multiplier mapping "
         "(dip_sensitivity, neutral_dip_score, min/max_multiplier) + the four "
         "heaviest dip-signal weights (return_1w/1m, drawdown_20d/60d; "
@@ -365,14 +364,13 @@ _PRESETS: dict[str, dict] = {
     "active_breadth_turnover": {
         "summary": "Portfolio breadth and trading frequency",
         "description": "Breadth/turnover cluster: position sizing (max_single_position, "
-        "max_buys) + candidate filters + rebalance cadence / "
-        "cooldowns + trailing_stop. Jointly set concentration and turnover.",
+        "max_buys) + candidate filters + re-buy cooldowns + "
+        "trailing_stop. Jointly set concentration and turnover.",
         "unfreeze": [
             "risk.max_single_position_pct",
             "risk.max_buys_per_rebalance",
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",
-            "backtest.rebalance_frequency_days",
             "backtest.cooldown_days_after_sell",
             "backtest.cooldown_days_after_stopout",
             "sell_rules.trailing_stop_pct",
@@ -391,7 +389,7 @@ _PRESETS: dict[str, dict] = {
         ],
     },
     # ── ETF/core sleeve allocation (scope == "etf_allocation" only) ────────────
-    # These unfreeze the regime×bucket ETF weight slots. They are inert under any
+    # These unfreeze the regime×bucket ETF weight slots. They open nothing under any
     # active-stock scope (the slots are frozen-by-default AND the etf_allocation scope
     # force-freezes every non-ETF slot). Bucket order: core_market, growth, semis,
     # dividend_defensive, international, real_estate, small_cap.
@@ -452,8 +450,10 @@ def validate_preset(preset_name: str) -> None:
         raise ValueError(f"Empty preset spec: {preset_name!r}")
     for name in names:
         if name not in _PRESETS:
-            known = ", ".join(sorted(_PRESETS))
+            known = ", ".join(sorted(n for n, s in _PRESETS.items() if "stopped" not in s))
             raise ValueError(f"Unknown preset {name!r}. Available: {known}")
+        if why := _PRESETS[name].get("stopped"):
+            raise ValueError(f"Preset {name!r} cannot be searched: {why}.")
 
 
 def apply_preset_to_frozen(base_frozen: set[int], preset_name: str) -> set[int]:

@@ -381,11 +381,17 @@ class TestTunedSlots:
         out = contribution_timing_cfg_from_params(params)
         assert out["multiplier"]["min_multiplier"] <= out["multiplier"]["max_multiplier"]
 
-    def test_preset_unfreezes_exactly_eight(self):
-        from tuning.constants import _get_active_indices
-        base_active = set(_get_active_indices(preset=None))
-        ct_active = set(_get_active_indices(preset="contribution_timing"))
-        from tuning.constants import _CT_FIELDS, _CT_SLOT_OFFSET
-        ct_slots = {_CT_SLOT_OFFSET + i for i in range(len(_CT_FIELDS))}
-        assert ct_slots <= ct_active
-        assert ct_slots.isdisjoint(base_active)  # frozen by default
+    @pytest.mark.parametrize("preset", ["contribution_timing", "active_exits+contribution_timing"])
+    def test_the_preset_stops_as_arms_would_not_get_the_same_money(self, monkeypatch, preset):
+        """D27: the overlay changes the deposits. It stays; only its search is stopped."""
+        from tuning import tuner
+        from tuning.constants import _CT_SLOT_OFFSET, _get_active_indices
+
+        monkeypatch.setattr(tuner, "load_and_precompute", lambda *a, **k: pytest.fail("data loaded"))
+        for start in (
+            lambda: _get_active_indices(preset=preset),
+            lambda: tuner.run_auto_tune(n_days=40, preset=preset),
+        ):
+            with pytest.raises(ValueError, match="would not get the same money"):
+                start()
+        assert _CT_SLOT_OFFSET not in _get_active_indices(preset=None)  # frozen by default

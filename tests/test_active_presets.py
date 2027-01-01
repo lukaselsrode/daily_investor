@@ -75,7 +75,7 @@ def test_interaction_cluster_presets_slots(searchable):
         # peer-2: momentum engine carries the appended rel_volume slot too.
         "active_momentum_engine":  {3, 10, 11, 12, 13, 14, 15, 46, _REL_VOLUME_SLOT},
         "active_exit_ladder":      {6, 7, 8, 50, 51, 52, 53, 54, 55, 56},
-        "active_breadth_turnover": {8, 41, 42, 43, 44, 57, 58, 59},
+        "active_breadth_turnover": {8, 41, 42, 43, 44, 58, 59},
         "active_quality_stack":    {1, 41, 48, 52},
     }
     op_frozen = _config_frozen_slots()
@@ -192,8 +192,8 @@ def test_no_preset_has_dead_freeze_extra():
 
 def test_rebalance_cooldown_active_slots():
     active = set(_active(preset="active_rebalance_cooldown"))
-    from tuning.constants import _REBAL_FIELDS, _REBAL_SLOT_OFFSET
-    expected = {_REBAL_SLOT_OFFSET + i for i in range(len(_REBAL_FIELDS))}
+    from tuning.constants import _CADENCE_SLOT, _REBAL_FIELDS, _REBAL_SLOT_OFFSET
+    expected = {_REBAL_SLOT_OFFSET + i for i in range(len(_REBAL_FIELDS))} - {_CADENCE_SLOT}
     assert active == expected, f"active_rebalance_cooldown should be {expected}, got {active}"
 
 
@@ -364,7 +364,7 @@ def test_price_blend_knobs_are_permanently_frozen():
             f"{path} must stay in cfg tuning.frozen_parameters"
         )
         slot = tc._CONFIG_PATH_TO_PARAM_IDX[path]
-        for preset in _PRESETS:
+        for preset in [p for p, s in _PRESETS.items() if "stopped" not in s]:
             active = _active(scope="active_sleeve_compounding", preset=preset)
             assert slot not in active, f"{preset} unfroze {path}"
 
@@ -376,7 +376,7 @@ def test_nonportable_slots_never_open_even_without_operator_freezes(monkeypatch,
 
     monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
     composed = "active_alpha_engine+active_momentum_engine,active_scoring_blends+active_value_benchmark"
-    for preset in (None, *_PRESETS, composed):
+    for preset in (None, *[p for p, s in _PRESETS.items() if "stopped" not in s], composed):
         assert _active(scope, preset).isdisjoint({47, 49, 103}), preset
     assert {46, 48, 102} <= _active(scope, composed)
 

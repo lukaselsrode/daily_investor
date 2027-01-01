@@ -208,7 +208,7 @@ def test_saved_manual_preset_with_directory_and_typed_overrides(invoke, tmp_path
     beta = tmp_path / "beta.yaml"
     beta.write_text("candidate_selection:\n  min_quality_score: 0.1\n")
     settings = {
-        "candidate_selection.use_absolute_score_floor": False,
+        "exit_decision.positive_momentum_exit_downgrade": True,
         "exit_decision.positive_pnl_exit_downgrade": "evolve",
     }
     invoke(

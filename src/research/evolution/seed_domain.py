@@ -16,12 +16,12 @@ if TYPE_CHECKING:
 
 # simulator.select_candidates (vector and scoped decisions) vs portfolio.manager's
 # live factor floors and independent entry ladder. The latter does NOT consume the
-# simulator's rank/absolute gates. Expose that mismatch, including on V4 genes.
+# simulator's rank/absolute gates, so they are frozen and only name recorded fields.
 _SIM_ONLY = {
     "candidate_selection.max_candidates": "Recorded campaigns only: frozen since D25, no effect.",
-    "candidate_selection.use_absolute_score_floor": "Require an additional absolute score floor.",
-    "candidate_selection.absolute_score_floor": "Minimum composite score when the floor is enabled.",
-    "candidate_selection.mode": "Select by cross-sectional percentile or absolute threshold.",
+    "candidate_selection.use_absolute_score_floor": "Recorded campaigns only: frozen since D27, live has no such floor.",
+    "candidate_selection.absolute_score_floor": "Recorded campaigns only: frozen since D27, live has no such floor.",
+    "candidate_selection.mode": "Recorded campaigns only: frozen since D27, live has no such mode.",
     "candidate_selection.top_percentile": "Recorded campaigns only: frozen since D26, live has no such line.",
 }
 # DAE soft-exit flags/floors: simulator.py and DecisionAdjustmentEngine._evaluate_soft_exit.
@@ -80,7 +80,7 @@ def retired() -> dict:
     frozen = tc.one_sided_frozen_paths()
     return {
         name: CS[name.rsplit(".", 1)[1]]
-        for name in dict.fromkeys([*FIELDS, *_REVIEWED])
+        for name in dict.fromkeys([*FIELDS, *_REVIEWED, *tc._ONE_SIDED_SETTINGS])
         if name in frozen
     }
 
@@ -90,17 +90,15 @@ def split_retired(genes: dict, project=True) -> tuple[dict, list[str]]:
 
     Without `project` a field that differs raises."""
     now = retired()
-    # Recorded as inactive: a fixed line was selected instead of the percentile.
-    masked = (
-        {"candidate_selection.top_percentile"}
-        if genes.get("candidate_selection.mode") == "absolute"
-        else set()
-    )
-    moved = [
-        k
-        for k, v in genes.items()
-        if k in now and not (v is None and k in masked) and (type(v) is bool or v != now[k])
-    ]
+    from tuning.genetic.domains import CONDITIONS
+
+    def same(name, value):
+        if value is None and name in CONDITIONS:  # recorded as inactive
+            parent, needed = CONDITIONS[name]
+            return genes.get(parent, now.get(parent)) != needed
+        return isinstance(value, bool) == isinstance(now[name], bool) and value == now[name]
+
+    moved = [k for k, v in genes.items() if k in now and not same(k, v)]
     if moved and not project:
         raise ValueError(
             f"{moved} frozen: no effect in live, and the record differs from today's "
