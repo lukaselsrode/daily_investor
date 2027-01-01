@@ -65,3 +65,67 @@ def test_real_floor_true_default_false_pin_and_search_change_buy_trace(monkeypat
     assert trace(Policy(g, [FLOOR], {}), {FLOOR: False}) == buys
     assert not trace(Policy(g, [FLOOR], {}), {FLOOR: True})
     assert sim.CANDIDATE_SELECTION_PARAMS["use_absolute_score_floor"] is True
+
+
+SCOPES = ("overall_strategy", SCOPE)
+GENERAL_LEVELS = {"sell_rules.take_profit_pct", "sell_rules.trailing_stop_pct"}
+ONE_SIDED = {
+    "regime.defensive.mean_reversion_blend",
+    "scoring.momentum_residual_blend",
+    "scoring.factors.value.benchmark_blend",
+}
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_levels_the_simulator_ignores_are_not_genes(monkeypatch, scope):
+    """D20: with per-type levels on, the general take-profit and trail are dead dimensions."""
+    from tuning import constants as tc
+
+    monkeypatch.setitem(tc.ARCHETYPE_PARAMS, "enabled", True)
+    assert not GENERAL_LEVELS & genes(scope).keys()
+    for name in GENERAL_LEVELS:
+        with pytest.raises(ValueError, match="Frozen or unknown gene"):
+            resolve({name: 0.5}, scope)
+    monkeypatch.setitem(tc.ARCHETYPE_PARAMS, "enabled", False)
+    assert GENERAL_LEVELS <= genes(scope).keys()
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_one_sided_knobs_are_never_genes(monkeypatch, scope):
+    """Only the simulator or only live reads them; the operator's list is not the only guard."""
+    from tuning import constants as tc
+
+    assert {tc._CONFIG_PATH_TO_PARAM_IDX[n] for n in ONE_SIDED} == tc._NON_PROMOTABLE_SLOTS
+    monkeypatch.setitem(tc.TUNING_PARAMS, "frozen_parameters", [])
+    assert not ONE_SIDED & genes(scope).keys()
+
+
+def test_the_freezes_leave_the_v4_and_v5_domains_alone(monkeypatch):
+    """Saved founders, manifests and archives name these domains; they must read the same."""
+    from dataclasses import asdict
+
+    from research.evolution import seeding
+    from research.v4_base import policy, token
+    from tuning import constants as tc
+
+    def domains():
+        v4 = {k: asdict(g) for k, g in policy().genes.items()}
+        return token(v4), token(seeding.registry()), token(list(seeding.domain({})))
+
+    now = domains()
+    monkeypatch.setattr(tc, "typed_exit_level_frozen_paths", lambda: ())
+    monkeypatch.setattr(tc, "_NON_PROMOTABLE_SLOTS", frozenset())
+    assert GENERAL_LEVELS <= genes(SCOPE).keys()
+    assert domains() == now
+
+
+def test_a_recorded_domain_with_the_frozen_levels_still_replays():
+    """Archive imports rebuild the recorded schema, never today's list of genes."""
+    from dataclasses import asdict
+
+    from research.evolution.archive_history import _policy
+    from tuning.genetic.types import Gene
+
+    name = "sell_rules.take_profit_pct"
+    recorded = {name: asdict(Gene(name, "float", 0.4, 0.1, 1.0))}
+    assert _policy(json.loads(json.dumps(recorded))).effective({name: 0.7}) == {name: 0.7}

@@ -36,6 +36,14 @@ def genes(scope):
     blocked = set(tc.TUNING_PARAMS.get("frozen_parameters", []))
     if scope == "active_sleeve_compounding":
         blocked.update(tc.ACTIVE_SLEEVE_FROZEN)
+    # The same freezes as the standard tuner: levels the per-type exits replace, and knobs
+    # that only the simulator or only live reads, whatever the operator's list says.
+    blocked.update(tc.typed_exit_level_frozen_paths())
+    blocked.update(
+        name
+        for name, idx in tc._CONFIG_PATH_TO_PARAM_IDX.items()
+        if idx in tc._NON_PROMOTABLE_SLOTS
+    )
     bounds = tc._effective_bounds(scope)
     base = tc._current_params()
     space = {}
