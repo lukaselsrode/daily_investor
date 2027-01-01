@@ -234,6 +234,9 @@ class SimResult:
     # Ended price series (D11): forced liquidations, frozen position-value-days, padded rows.
     # Keys documented where run_simulation builds the dict.
     terminal_liquidation: dict | None = None
+    # Names whose archetype classification raised: they traded on the general exit levels
+    # instead of their type's (D18). Anything but 0 is a broken input, not a result.
+    archetype_classification_failures: int = 0
 
     @property
     def buy_count(self) -> int:

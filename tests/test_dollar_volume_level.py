@@ -82,6 +82,15 @@ def test_snapshot_fill_undoes_later_dividends_and_live_does_not(payer):
     assert past["dollar_vol_cv_63d"] == live["dollar_vol_cv_63d"]
 
 
+def test_snapshot_fill_reads_the_level_of_its_own_last_session(payer):
+    """On the ex-date the cached close of the day already carries the dividend."""
+    load, dates, _ = payer
+    load(dates[15])
+    cache = DollarVolumeCache(level_close=True)
+    at = {d: compute_features_asof(["A"], d, cache).loc["A", "dollar_vol_21d"] for d in dates[14:16]}
+    assert list(at.values()) == pytest.approx([DV * LIFT, DV])
+
+
 def test_snapshot_migration_asks_for_the_level_close(monkeypatch, tmp_path):
     import data.volume_features as vf
     from strategy import snapshots

@@ -522,6 +522,23 @@ _CONFIG_PATH_TO_PARAM_IDX["scoring.factors.value.benchmark_blend"] = _VALUE_BENC
 _NON_PROMOTABLE_SLOTS = frozenset({_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT})
 
 
+# General exit levels that a holding's type replaces (D18): while archetype_management is
+# enabled the simulator sells on the type's own take-profit and trail, so these two slots
+# are dead dimensions there. Live still reads the general trail in the weak-score veto
+# (portfolio/exit_analysis.py), which no simulation can see. trailing_stop_arm_gain is
+# NOT here: it applies to every type and has no slot, so it was never searchable.
+_TYPED_EXIT_LEVEL_PATHS = ("sell_rules.take_profit_pct", "sell_rules.trailing_stop_pct")
+
+
+def typed_exit_level_frozen_paths() -> tuple[str, ...]:
+    """The general exit levels no search may move now; empty when per-type levels are off."""
+    return _TYPED_EXIT_LEVEL_PATHS if ARCHETYPE_PARAMS.get("enabled", False) else ()
+
+
+def typed_exit_level_frozen_slots() -> frozenset[int]:
+    return frozenset(_CONFIG_PATH_TO_PARAM_IDX[p] for p in typed_exit_level_frozen_paths())
+
+
 def _scoring_addon_default_frozen_indices() -> set[int]:
     """Both peer-2 add-on slots default to frozen."""
     return {_REL_VOLUME_SLOT, _VALUE_BENCH_SLOT}
@@ -693,6 +710,16 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
         # parameters (and the enabled flag) untouched, regardless of preset.
         _etf_weights = _etf_weight_slot_indices()
         frozen |= set(range(len(PARAM_NAMES))) - _etf_weights
+    # Last, so neither a preset nor a scope can reopen them.
+    dead = typed_exit_level_frozen_slots() - frozen
+    if dead:
+        logger.warning(
+            "FROZEN for this run: %s. Per-type exit levels (archetype_management.enabled) "
+            "replace them, so the simulator cannot see a change. Tune "
+            "archetype_management.<type>.* instead, or switch per-type levels off.",
+            [p for p in _TYPED_EXIT_LEVEL_PATHS if _CONFIG_PATH_TO_PARAM_IDX[p] in dead],
+        )
+        frozen |= dead
     active = [i for i in range(len(PARAM_NAMES)) if i not in frozen]
     _warn_dead_active_dimensions(active)
     return active

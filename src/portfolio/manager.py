@@ -973,7 +973,7 @@ class PortfolioManager:
                         "; ".join(_arch_result.drivers[:2]),
                     )
                 except Exception as _exc:
-                    logger.debug("Archetype classification failed for %s: %s", symbol, _exc)
+                    logger.warning("Archetype classification failed for %s: %s", symbol, _exc)
 
             # Update the stall clock: reset to today if the position made progress
             # (fresh high or strong momentum) or is first-seen; else it accrues.

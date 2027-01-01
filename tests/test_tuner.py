@@ -40,11 +40,15 @@ class TestActiveIndices:
         for idx in active:
             assert idx not in frozen_indices
 
-    def test_active_count_matches_full_base_space(self):
+    @pytest.mark.parametrize("per_type_levels, count", [(True, 14), (False, 16)])
+    def test_active_count_matches_full_base_space(self, monkeypatch, per_type_levels, count):
+        from util import ARCHETYPE_PARAMS
+        monkeypatch.setitem(ARCHETYPE_PARAMS, "enabled", per_type_levels)
         active = _get_active_indices()
         # frozen_parameters is now empty (presets define surface per-run); a
         # no-preset overall_strategy tune optimizes the full 16-slot base space.
-        assert len(active) == 16
+        # Per-type exit levels replace two of its slots (D18).
+        assert len(active) == count
 
     def test_active_param_names(self):
         active = _get_active_indices()

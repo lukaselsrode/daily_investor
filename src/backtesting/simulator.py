@@ -1270,6 +1270,8 @@ def _build_archetype_thresholds(
         "deepdd": deepdd_arr,
         "labels": labels,
         "buckets": buckets,
+        # Names that could not be classified: they trade on the general levels (D18).
+        "failures": [],
     }
     if arch_cfg is None:
         return arrays
@@ -1357,8 +1359,8 @@ def _build_archetype_thresholds(
             confirm_arr[i] = bool(policy.thesis_exit_requires_confirmation)
             deepdd_arr[i] = bool(policy.allow_deeper_drawdown)
             labels[i] = policy.archetype
-        except Exception:
-            pass
+        except Exception as exc:
+            arrays["failures"].append(f"{precomp.symbols[i]}: {type(exc).__name__}: {exc}")
 
     if lazy:
         # Every position starts flat and enters through _do_buy. Classify BEFORE
@@ -3416,6 +3418,15 @@ def run_simulation(
                 sleeve_return = 0.0
             _arch_active_excess[_al] = float(sleeve_return - bench_twr_val)
 
+    _arch_failures = _arch["failures"] if archetype_aware else []
+    if _arch_failures:
+        logger.warning(
+            "ARCHETYPE CLASSIFICATION FAILED for %d name(s); they traded on the general "
+            "exit levels, not their type's. First: %s",
+            len(_arch_failures),
+            _arch_failures[0],
+        )
+
     # ── Per-cluster rollups (only when cluster_tracking ran) ────────────────
     _cluster_win_rate: dict[str, float] = {}
     _cluster_avg_hold: dict[str, float] = {}
@@ -3639,6 +3650,7 @@ def run_simulation(
         etf_allocation_avg=_etf_allocation_avg,
         etf_final_weights=_etf_final_weights,
         terminal_liquidation=_term_stats,
+        archetype_classification_failures=len(_arch_failures),
     )
 
 
@@ -3756,6 +3768,13 @@ def run_backtest_report(
         notes.append("WARNING: universe selected by current value_metric — results not predictive")
     if _arch_enabled:
         notes.append("Archetype-aware exit thresholds active")
+        for label, res in (("train", train_result), ("validation", val_result)):
+            failed = res.archetype_classification_failures if res is not None else 0
+            if failed:
+                notes.append(
+                    f"WARNING: {failed} name(s) could not be classified in the {label} window "
+                    "and traded on the general exit levels"
+                )
 
     import datetime
     import hashlib

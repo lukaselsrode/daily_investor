@@ -34,6 +34,7 @@ from .constants import (
     _current_params,
     _get_active_indices,
     oc_force_enable_for,
+    typed_exit_level_frozen_slots,
 )
 from .gauntlet import print_gauntlet_table, stress_gauntlet
 from .objective import _run_single, gate_simulation
@@ -425,7 +426,11 @@ def assemble_candidate_pool(
             pool[cid] = {"params": fitted, "source": source}
     # Saved leads and manual candidates bypass preset resolution. Pin the same
     # slots on every pool-owned copy before evaluation, including legacy vectors.
-    pinned = [i for i in _NON_PROMOTABLE_SLOTS if i < len(incumbent_params)]
+    pinned = [
+        i
+        for i in _NON_PROMOTABLE_SLOTS | typed_exit_level_frozen_slots()
+        if i < len(incumbent_params)
+    ]
     for entry in pool.values():
         entry["params"][pinned] = incumbent_params[pinned]
     return pool

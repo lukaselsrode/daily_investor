@@ -19,10 +19,23 @@ def _active(scope="active_sleeve_compounding", preset=None):
     return set(_get_active_indices(scope=scope, preset=preset))
 
 
-def test_preset_composition_unions_slots():
+@pytest.fixture(params=[True, False], ids=["per_type_levels", "general_levels"])
+def searchable(request, monkeypatch):
+    """Runs a surface test with per-type exit levels on and off (D18).
+
+    Returns expected slots -> the ones a search may move: with per-type levels on, the
+    general take-profit (6) and trailing stop (8) decide nothing and must be frozen.
+    """
+    from util import ARCHETYPE_PARAMS
+    monkeypatch.setitem(ARCHETYPE_PARAMS, "enabled", request.param)
+    return lambda slots: set(slots) - ({6, 8} if request.param else set())
+
+
+def test_preset_composition_unions_slots(searchable):
     """`a+b` (and `a,b`) compose into the UNION of both presets' active slots."""
     from tuning.constants import _REL_VOLUME_SLOT
-    assert _active(preset="active_exits+active_exit_floors") == {5, 6, 7, 8, 50, 51, 52, 53}
+    assert _active(preset="active_exits+active_exit_floors") == searchable(
+        {5, 6, 7, 8, 50, 51, 52, 53})
     # peer-2: _MOMENTUM_INPUTS now includes the appended rel_volume slot.
     assert _active(preset="active_core_weights,active_factor_internals") == {
         0, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15, _REL_VOLUME_SLOT,
@@ -53,7 +66,7 @@ def _config_frozen_slots() -> set[int]:
     }
 
 
-def test_interaction_cluster_presets_slots():
+def test_interaction_cluster_presets_slots(searchable):
     """The 5 curated interaction-cluster presets unfreeze exactly their mapped slots,
     minus anything the operator froze in config (which is authoritative)."""
     from tuning.constants import _REL_VOLUME_SLOT
@@ -67,7 +80,7 @@ def test_interaction_cluster_presets_slots():
     }
     op_frozen = _config_frozen_slots()
     for name, slots in expected.items():
-        assert _active(preset=name) == (slots - op_frozen), name
+        assert _active(preset=name) == searchable(slots - op_frozen), name
 
 
 def test_interaction_screener_report_helpers():
@@ -124,13 +137,14 @@ def test_auto_tune_all_cli_importable():
     assert "profile" in params and "clusters" in params
 
 
-def test_tuner_active_param_names_honor_preset():
+def test_tuner_active_param_names_honor_preset(searchable):
     """Regression: ParameterTuner active-param resolution must reflect scope+preset,
     not silently return the 16 base names (which made the UI tune panel mark the
     wrong rows as 'tuned')."""
     from tuning.tuner import ParameterTuner
     names = ParameterTuner._active_param_names("active_sleeve_compounding", "active_exits")
-    assert set(names) == {"metric_threshold", "take_profit_pct", "sell_weak_below", "trailing_stop"}
+    wanted = {5: "metric_threshold", 6: "take_profit_pct", 7: "sell_weak_below", 8: "trailing_stop"}
+    assert set(names) == {wanted[i] for i in searchable(wanted)}
     # an extended-slot preset resolves to its slots too (not base 16)
     floor_names = ParameterTuner._active_param_names("active_sleeve_compounding", "active_exit_floors")
     assert set(floor_names) == {
@@ -183,14 +197,15 @@ def test_rebalance_cooldown_active_slots():
     assert active == expected, f"active_rebalance_cooldown should be {expected}, got {active}"
 
 
-def test_new_menu_presets_validate_and_unfreeze():
+def test_new_menu_presets_validate_and_unfreeze(searchable):
     from tuning.presets import _PRESETS, validate_preset
     for name in ("active_legacy_turnaround", "active_core_default", "active_scoring_blends"):
         validate_preset(name)
         assert _PRESETS[name]["unfreeze"], f"{name} must unfreeze something"
     assert _active(preset="active_scoring_blends") == {48} - _config_frozen_slots()
     # regularized regime_tilt_plus_weights = momentum_tilt (46) + 4 weights + 4 exits.
-    assert set(_active(preset="active_regime_tilt_plus_weights")) == {0, 1, 2, 3, 5, 6, 7, 8, 46}
+    assert set(_active(preset="active_regime_tilt_plus_weights")) == searchable(
+        {0, 1, 2, 3, 5, 6, 7, 8, 46})
 
 
 # ---------------------------------------------------------------------------
@@ -224,11 +239,10 @@ def test_core_weights_freezes_non_score_params():
 # active_exits
 # ---------------------------------------------------------------------------
 
-def test_exits_preset_active_indices():
+def test_exits_preset_active_indices(searchable):
     active = _active(preset="active_exits")
     # metric_threshold (5), take_profit (6), sell_weak (7), trailing_stop (8)
-    for idx in [5, 6, 7, 8]:
-        assert idx in active, f"index {idx} should be active for active_exits"
+    assert active == searchable({5, 6, 7, 8})
 
 
 def test_exits_preset_freezes_score_weights():
@@ -270,10 +284,10 @@ def test_factor_internals_keeps_index_pct_frozen():
 # active_full_safe
 # ---------------------------------------------------------------------------
 
-def test_full_safe_preset_coverage():
+def test_full_safe_preset_coverage(searchable):
     active = _active(preset="active_full_safe")
     # all 4 score weights + exits
-    for idx in [0, 1, 2, 3, 5, 6, 7, 8]:
+    for idx in searchable({0, 1, 2, 3, 5, 6, 7, 8}):
         assert idx in active, f"index {idx} should be active for active_full_safe"
 
 
@@ -292,7 +306,7 @@ def test_full_safe_keeps_index_pct_frozen():
 # No preset — baseline active_sleeve behavior
 # ---------------------------------------------------------------------------
 
-def test_no_preset_active_sleeve_tunes_full_base_space():
+def test_no_preset_active_sleeve_tunes_full_base_space(searchable):
     """Without a preset, the full base param space (slots 0-15) is tunable.
 
     Philosophy change (2026-05): config.tuning.frozen_parameters is now empty;
@@ -303,7 +317,7 @@ def test_no_preset_active_sleeve_tunes_full_base_space():
     """
     active = _active(scope="active_sleeve_compounding", preset=None)
     # Core scoring + exit params are all tunable now
-    for idx in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]:
+    for idx in searchable({0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}):
         assert idx in active, f"index {idx} should be tunable without preset (full base space)"
     # index_pct (4) stays frozen in active_sleeve scope (ACTIVE_SLEEVE_FROZEN)
     assert 4 not in active, "index_pct must stay frozen in active_sleeve scope"
