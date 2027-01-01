@@ -232,6 +232,8 @@ make format        # ruff format src/
 make ui            # launch Streamlit dashboard
 ```
 
+Test isolation (`tests/conftest.py`): a test that tries a non-local connection or writes into `data/` FAILS, even when the code under test swallows the error. The FMP cache is a temporary directory; an inherited `FMP_CACHE_DIR` is ignored. Patch the provider call, or opt out of the network block with `@pytest.mark.allow_network`. Child processes get the temporary cache but not the network block.
+
 Architecture boundary tests:
 
 ```bash

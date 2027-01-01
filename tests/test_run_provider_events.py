@@ -10,7 +10,7 @@ import pytest
 
 from cli.run_dashboard import RunState
 from core import progress
-from data import fmp_refresh, fundamentals, news, sentiment, universe
+from data import fmp_client, fmp_refresh, fundamentals, news, sentiment, universe
 
 
 def test_attempts_and_verdicts_are_different_units(monkeypatch):
@@ -34,6 +34,8 @@ def test_attempts_and_verdicts_are_different_units(monkeypatch):
     )
     monkeypatch.setattr(sentiment, "_trace_exchange", lambda *args: None)
     monkeypatch.setattr(sentiment, "_CLAUDE_MODEL", "claude-opus-5-6")
+    # The prompt looks up earnings and grades; a missing one would be fetched.
+    monkeypatch.setattr(fmp_client, "statement", lambda *args, **kwargs: None)
     state = RunState()
     with progress.reporting_to(state):
         results = sentiment.get_batch_sentiment_recommendations([{"symbol": "ABC"}])

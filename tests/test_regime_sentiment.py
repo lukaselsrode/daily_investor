@@ -21,9 +21,11 @@ def test_regime_prefix_injects_guidance():
     assert sentiment._regime_prefix("garbage") == ""
 
 
-def test_regime_changes_system_prompt():
-    from data import sentiment
+def test_regime_changes_system_prompt(monkeypatch):
+    from data import fmp_client, sentiment
 
+    # The prompt looks up earnings and grades; a missing one would be fetched.
+    monkeypatch.setattr(fmp_client, "statement", lambda *args, **kwargs: None)
     batch = [{"symbol": "AAPL", "fundamental_metrics": {}, "news_sentiment": {}}]
     sys_neutral, _ = sentiment._build_batch_prompt(batch, "buy", regime=None)
     sys_defensive, _ = sentiment._build_batch_prompt(batch, "buy", regime="defensive")

@@ -12,6 +12,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import pytest
+
 from reporting.position_watch import build_watch_events, run_position_watch
 
 RULES = {"stop_loss_pct": -0.30, "take_profit_pct": 0.80}
@@ -58,6 +60,11 @@ class TestEventBuilder:
 
 
 class TestWiring:
+
+    @pytest.fixture(autouse=True)
+    def _offline_regime(self, monkeypatch):
+        """run_position_watch asks for today's regime, which downloads SPY and VIX."""
+        monkeypatch.setattr("strategy.regimes.detector.get_current_regime", lambda: "bullish")
 
     def test_run_writes_ledger_and_state(self, monkeypatch, tmp_path):
         import data.cache as dc

@@ -343,6 +343,11 @@ class TestSentimentFailureHoldsCash:
     sleeve must be held as cash — never swept into ETFs, which would silently
     violate index_pct. Regression for the 'API error → all cash to ETF' bug."""
 
+    @pytest.fixture(autouse=True)
+    def _offline_regime(self, monkeypatch):
+        """rebalance() reaches sell_cycle, whose regime lookup downloads SPY and VIX."""
+        monkeypatch.setattr("portfolio.manager.get_current_regime", lambda: "bullish")
+
     @staticmethod
     def _pm_sentiment(broker: PaperBroker) -> PortfolioManager:
         return PortfolioManager(

@@ -5,8 +5,12 @@ All tests use ConfigManager.from_dict() so they never touch the filesystem.
 The singleton is reset between tests via the config_manager fixture.
 """
 
+import atexit
 import os
+import shutil
+import socket
 import sys
+import tempfile
 
 # Ensure src/ is on path so both old and new modules are importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -15,9 +19,112 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 # lines from the suite were indistinguishable from real run failures).
 os.environ.setdefault("DAILY_INVESTOR_LOG_FILE", os.devnull)
 
+# The suite never reads or writes a real FMP cache (D16). A test run once used the owner's key
+# for missing AAPL/ABC rows and rewrote the cache it was pointed at. Set before any src
+# import: data.fmp_client binds its directories when it loads. An inherited FMP_CACHE_DIR is
+# ignored on purpose. A test that needs a cache builds one and repoints the paths itself.
+os.environ["FMP_CACHE_DIR"] = tempfile.mkdtemp(prefix="daily_investor_test_cache_")
+
 import pytest
 
 from config.manager import ConfigManager
+from core.paths import DATA_DIRECTORY
+
+atexit.register(shutil.rmtree, os.environ["FMP_CACHE_DIR"], ignore_errors=True)
+
+# ── guard: no network, no write into data/ ──────────────────────────────────────
+
+_LOCAL_HOSTS = {None, "", "localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
+_DATA_ROOT = os.path.realpath(DATA_DIRECTORY) + os.sep
+_network: list[str] = []  # attempts of the running test
+_data_writes: list[str] = []
+
+
+def _host(value):
+    return value.decode(errors="replace") if isinstance(value, bytes) else value
+
+
+def _refuse_remote(host) -> None:
+    if _host(host) not in _LOCAL_HOSTS:
+        _network.append(str(_host(host)))
+        raise OSError(f"tests are offline: {_host(host)} blocked (marker `allow_network` opts out)")
+
+
+def _watch_data_dir(event: str, args) -> None:
+    """Audit hook: note what this process creates, changes or deletes under data/."""
+    if event == "open":
+        path, mode, flags = args
+        write = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) if isinstance(flags, int) else 0
+        paths = (path,) if write or (mode and set(mode) & set("wax+")) else ()
+    elif event in ("os.remove", "os.rmdir", "os.mkdir"):
+        paths = args[:1]
+    elif event == "os.rename":
+        paths = args[:2]
+    else:
+        return
+    for path in paths:
+        if isinstance(path, (str, bytes, os.PathLike)):
+            full = os.path.realpath(os.fsdecode(path))
+            if full.startswith(_DATA_ROOT) and not (event == "os.mkdir" and os.path.isdir(full)):
+                _data_writes.append(f"{event} {full}")
+
+
+sys.addaudithook(_watch_data_dir)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "allow_network: this test may open non-local connections (off by default)"
+    )
+
+
+@pytest.fixture
+def isolation():
+    """(network attempts, data/ writes) the guard has noted for the running test."""
+    return _network, _data_writes
+
+
+@pytest.fixture(autouse=True)
+def no_network_and_no_data_writes(request, monkeypatch):
+    """Block non-local connections and fail the test that tried one or wrote into data/.
+
+    Failing matters: callers such as the sentiment prompt swallow the error, so a blocked
+    request alone would leave the test green. Child processes are not covered.
+    """
+    _network.clear()
+    _data_writes.clear()
+    if request.node.get_closest_marker("allow_network") is None:
+        getaddrinfo, connect = socket.getaddrinfo, socket.socket.connect
+        connect_ex = socket.socket.connect_ex
+
+        def address(sock, target):
+            if sock.family != getattr(socket, "AF_UNIX", None):
+                _refuse_remote(target[0])
+
+        def guarded_getaddrinfo(host, *args, **kwargs):
+            _refuse_remote(host)
+            return getaddrinfo(host, *args, **kwargs)
+
+        def guarded_connect(self, target):
+            address(self, target)
+            return connect(self, target)
+
+        def guarded_connect_ex(self, target):
+            address(self, target)
+            return connect_ex(self, target)
+
+        monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+        monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+        monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        try:  # yfinance: libcurl opens its own sockets, outside Python
+            from curl_cffi import Curl
+        except ImportError:
+            pass
+        else:
+            monkeypatch.setattr(Curl, "perform", lambda *a, **k: _refuse_remote("libcurl request"))
+    yield
+    assert not _network, f"the test tried to reach {sorted(set(_network))}"
+    assert not _data_writes, f"the test wrote into data/: {sorted(set(_data_writes))[:5]}"
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +289,8 @@ def isolate_data_writers(tmp_path, monkeypatch):
     file and showed an $846 fixture portfolio. No test may ever write into
     the production data directory.
     """
+    monkeypatch.setenv("DAILY_INVESTOR_REPORT_DIR", str(tmp_path / "run_reports"))
+
     import data.cache as dc
     import execution.order_registry as oreg
     import portfolio.manager as pmgr
