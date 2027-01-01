@@ -194,6 +194,34 @@ def _window_stat(reducer, values):
             return reducer(values, axis=0)
 
 
+def _window_level(symbols: list[str], dates) -> np.ndarray:
+    """(n_days, n_stocks) factor that undoes the dividends paid after each trailing window (D19).
+
+    Row d gates on sessions [d-21, d-1]. The cached close of those sessions is lowered by
+    every dividend paid since, so a payer's old turnover reads too small. Live reads the
+    cache on the day and cannot see later dividends: as-traded / cached close at session d-1
+    (data.price_levels) puts the whole window on that basis. Without a grounded level the
+    factor is 1.0: the cached close, a lower bound, so the gate can only be too strict.
+    """
+    from data.pit_fundamentals import price_level
+    from data.price_levels import level_asof
+
+    days = pd.DatetimeIndex(pd.to_datetime(list(dates))).to_numpy()
+    out = np.ones((len(days), len(symbols)))
+    for j, symbol in enumerate(symbols):
+        out[1:, j] = level_asof(price_level(symbol), days[:-1])[0]
+    unknown = np.isnan(out)
+    out[unknown] = 1.0
+    logger.info(
+        "Dollar-volume gate: %d cells lifted to the level close, %d without a dividend basis "
+        "(%d names) left on the cached close",
+        int((out > 1.0).sum()),
+        int(unknown.sum()),
+        int(unknown.any(axis=0).sum()),
+    )
+    return out
+
+
 def load_and_precompute(
     n_days: int,
     max_symbols: int | None = None,
@@ -206,6 +234,7 @@ def load_and_precompute(
     *,
     strict_tuning: bool = False,
     require_vix: bool = False,
+    level_dollar_volume: bool = True,
 ) -> PrecomputedData:
     """
     Load fundamentals and download price history.
@@ -219,6 +248,9 @@ def load_and_precompute(
     require_vix (implied by strict_tuning; every tuning and validation caller sets it)
     raises when any session past the 200-day warm-up has no finite VIX. Other callers get
     a counted warning and live's missing-VIX labels.
+
+    level_dollar_volume=False is the "before" arm of D19: the dollar-volume gate on the
+    dividend-adjusted close.
     """
     progress.stage("Load data", "Universe and price history")
     if strict_tuning:
@@ -470,6 +502,8 @@ def load_and_precompute(
         from .simulator import trailing_dollar_volume_panel
 
         dollar_vol_21d_daily = trailing_dollar_volume_panel(dollar_volume_daily)
+        if level_dollar_volume:
+            dollar_vol_21d_daily = dollar_vol_21d_daily * _window_level(stock_cols, closes.index)
     # Per-day tradeability aligned to the final stock order (survivorship-free path only):
     # Native prints alone define the peer universe for PIT and momentum scoring.
     tradeable_mask_daily = None

@@ -38,9 +38,14 @@ class DollarVolumeCache:
 
     One instance should be shared across a whole migration run — repeated
     construction rereads thousands of parquets.
+
+    level_close=True is for filling in PAST dates: it undoes the dividends paid after the
+    window, which the cached close already carries and the ETL of that day could not see
+    (D19). Live leaves it off. A payer without a grounded level keeps the cached close.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, level_close: bool = False) -> None:
+        self.level_close = level_close
         self._series: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
 
     def series(self, symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -48,6 +53,14 @@ class DollarVolumeCache:
         if symbol not in self._series:
             self._series[symbol] = self._load(symbol)
         return self._series[symbol]
+
+    def level(self, symbol: str, session: str) -> float:
+        """As-traded / cached close at `session`; 1.0 where it is not grounded."""
+        from .pit_fundamentals import price_level
+        from .price_levels import level_asof
+
+        value = float(level_asof(price_level(symbol), np.array([session[:10]]))[0][0])
+        return value if np.isfinite(value) else 1.0
 
     @staticmethod
     def _load(symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -87,12 +100,14 @@ def compute_features_asof(
             continue
         dates, dollar = loaded
         end = int(np.searchsorted(dates, iso, side="right"))
+        past_fill = end > 0 and getattr(cache, "level_close", False)
+        level = cache.level(sym, dates[end - 1]) if past_fill else 1.0
         vals: list[float] = []
         for col in ("dollar_vol_5d", "dollar_vol_21d", "dollar_vol_63d"):
             n = _HORIZON_ROWS[col]
             window = dollar[max(0, end - n) : end]
             window = window[np.isfinite(window)]
-            vals.append(float(window.mean()) if len(window) >= _MIN_ROWS[col] else np.nan)
+            vals.append(float(window.mean()) * level if len(window) >= _MIN_ROWS[col] else np.nan)
         w63 = dollar[max(0, end - 63) : end]
         w63 = w63[np.isfinite(w63)]
         if len(w63) >= _MIN_ROWS["dollar_vol_63d"] and w63.mean() > 0:

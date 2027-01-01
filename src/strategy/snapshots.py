@@ -680,7 +680,7 @@ def rescore_snapshots(
             if _volume_cache is None:
                 from data.volume_features import DollarVolumeCache
 
-                _volume_cache = DollarVolumeCache()
+                _volume_cache = DollarVolumeCache(level_close=True)
             try:
                 from data.volume_features import add_dollar_volume_features
 

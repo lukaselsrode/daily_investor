@@ -84,6 +84,14 @@ def panel_history(
     return columns, cache.dividends(symbol), cache.level(symbol), cache.statement_basis(symbol)
 
 
+def price_level(symbol: str) -> LevelSeries:
+    """The symbol's price-level steps (data.price_levels), cached bars and dividends only."""
+    from data.filing_availability import AVAILABILITY_RESEARCH
+    from data.fundamental_features import FundamentalsCache
+
+    return FundamentalsCache(AVAILABILITY_RESEARCH).level(symbol)
+
+
 def _level_price(
     cache, symbol: str, asof: str, price: float, price_basis: str
 ) -> tuple[float, str, float, str]:
