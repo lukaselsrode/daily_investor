@@ -172,12 +172,28 @@ tune:                        ## Tune one objective without changing settings
 	@printf '%s\n' 'Research only: tune one objective. No configuration changes.'
 	@$(DI) tune $(TUNE_DAYS) --objective $(OBJ) $(if $(MODE),--mode $(MODE),) $(if $(SCOPE),--scope $(SCOPE),) $(if $(PRESET),--preset $(PRESET),)
 
+# The original variables select the original recipe, even for explicit defaults
+# (the job launcher passes PRESET=). Don't let an ambient ARGS launch a campaign.
+auto_legacy_vars := AUTO_DAYS MODE PRESET SCOPE RESEARCH_ONLY APPLY LLM
+auto_legacy_cli := $(strip $(foreach v,$(auto_legacy_vars),$(if $(filter command,$(origin $(v))),$(v))))
+auto_legacy_env := $(strip $(foreach v,$(auto_legacy_vars),$(if $(filter environment,$(origin $(v))),$(v))))
+
 .PHONY: auto-tune
-auto-tune:                   ##! Compare and validate settings (research only)
+auto-tune:                   ##! Evolution workbench or legacy tuning (research only)
+ifeq ($(origin ARGS),command line)
+ifneq ($(auto_legacy_cli),)
+	$(error Use ARGS for evolution or legacy settings ($(auto_legacy_cli)), not both)
+endif
+# Pass one literal string: Python splits quoted arguments without executing shell syntax.
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.evolution --make-args '$(subst ','"'"',$(value ARGS))'
+else ifneq ($(strip $(auto_legacy_cli) $(auto_legacy_env)),)
 	@printf '%s\n' 'Research only: configuration writes disabled.'
 	@$(DI) auto-tune $(AUTO_DAYS) $(if $(MODE),--mode $(MODE),) \
 	  $(if $(PRESET),--scope active_sleeve_compounding --preset $(PRESET),$(if $(SCOPE),--scope $(SCOPE),)) \
 	  $(if $(filter 1,$(RESEARCH_ONLY)),--research-only,$(if $(APPLY),--apply,$(if $(LLM),--llm-review,)))
+else
+	@PYTHONPATH=$(SRC) $(PYTHON) -m cli.evolution
+endif
 
 .PHONY: list-presets
 list-presets:                ## Show which settings each preset can change
@@ -340,15 +356,19 @@ help:
 		'' 'BT_MODE: liquid_universe_full (default),' \
 		'' 'walk_forward_price_only_test, current_universe_stress_test' \
 		'tune' 'TUNE_DAYS=120  OBJ=sharpe|calmar' \
-		'auto-tune' 'AUTO_DAYS=90  RESEARCH_ONLY=1 blocks config writes' \
+		'auto-tune' 'Bare: interactive evolution; help in pipes and CI.' \
+		'' 'ARGS="--help" for headless commands (JSON output)' \
+		'auto-tune (legacy)' 'AUTO_DAYS=90  RESEARCH_ONLY=1 blocks config writes' \
 		'' 'LLM=1 is advisory only. APPLY=1 is rejected.' \
-		'tune / auto-tune' 'PRESET=name (make list-presets)  MODE=universe' \
+		'tune / legacy' 'PRESET=name (make list-presets)  MODE=universe' \
 		'list-presets' 'DETAIL=1 shows full descriptions and caveats' \
 		'interaction-screen' 'PROFILE=quick|standard|deep' \
 		'auto-tune-all' 'PROFILE=quick|standard|deep  CLUSTERS=name,name' \
 		'regime-sizing' 'REGIME=neutral|bullish|defensive'
 	@printf '\nExamples\n  %s\n' 'make fetch-data SKIP_NEWS=1'
 	@printf '  %s\n' 'make backtest DAYS=365 SCOPE=active_sleeve_compounding' \
+		'make auto-tune ARGS="plan --preset quick"' \
+		'make auto-tune ARGS="archive list"' \
 		'make auto-tune RESEARCH_ONLY=1 PRESET=active_core_weights'
 	@printf '\nFull CLI reference: .venv/bin/daily-investor --help\n'
 

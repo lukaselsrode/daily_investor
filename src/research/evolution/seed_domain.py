@@ -1,0 +1,195 @@
+"""Reviewed subset of the native active-sleeve domain, never a YAML-driven allow-all.
+
+To register a field, verify both consumers and add its description here. Native
+Gene supplies bounds, types, defaults and dependencies; the operator's freeze
+list and the scope exclusions win. Additions start frozen, not silently tuned.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tuning.genetic.types import Gene
+
+
+# simulator.select_candidates (vector and scoped decisions) vs portfolio.manager's
+# live factor floors and independent entry ladder. The latter does NOT consume the
+# simulator's rank/cap/absolute gates. Expose that mismatch, including on V4 genes.
+_SIM_ONLY = {
+    "candidate_selection.max_candidates": "Maximum candidates retained after filtering.",
+    "candidate_selection.use_absolute_score_floor": "Require an additional absolute score floor.",
+    "candidate_selection.absolute_score_floor": "Minimum composite score when the floor is enabled.",
+    "candidate_selection.mode": "Select by cross-sectional percentile or absolute threshold.",
+    "candidate_selection.top_percentile": "Fraction of eligible names above the percentile cutoff.",
+}
+# DAE soft-exit flags/floors: simulator.py and DecisionAdjustmentEngine._evaluate_soft_exit.
+_REVIEWED = {
+    **_SIM_ONLY,
+    "candidate_selection.min_momentum_score": "Entry momentum floor; nonpositive disables the gate.",
+    "candidate_selection.min_quality_score": "Entry quality floor; nonpositive disables the gate.",
+    "exit_decision.positive_pnl_exit_downgrade": "Allow a gain to soften an exit decision.",
+    "exit_decision.positive_momentum_exit_downgrade": "Allow positive momentum to soften an exit.",
+    "exit_decision.positive_momentum_review_floor": "Momentum needed for a positive exit signal.",
+    "exit_decision.strong_quality_exit_downgrade": "Allow strong quality to soften an exit.",
+    "exit_decision.strong_quality_review_floor": "Quality needed for a strong exit signal.",
+    "exit_decision.thesis_intact_review_floor": "Minimum intact-thesis score for exit review.",
+}
+
+
+def _checked(g: Gene, value):
+    from tuning.genetic.run import _check
+
+    try:
+        _check(g, value)
+    except (ValueError, OverflowError):
+        # Native errors echo repr(value); never copy untrusted YAML into a report.
+        raise ValueError(f"Invalid {g.kind} or out of bounds: {g.name}") from None
+    if g.kind == "float":
+        return float(value) if value else 0.0  # normalize int scalars and negative zero
+    return value
+
+
+def _space():
+    from research.v3_records import SCOPE
+    from tuning.genetic.domains import genes
+    from tuning.genetic.ladder import FIELDS
+    from util import CANDIDATE_SELECTION_PARAMS
+
+    native = genes(SCOPE)
+    result = {}
+    for name in dict.fromkeys([*FIELDS, *_REVIEWED]):
+        if name not in native or name not in _REVIEWED:
+            continue
+        g = native[name]
+        if name == "candidate_selection.max_candidates":
+            g = replace(g, low=max(g.low, CANDIDATE_SELECTION_PARAMS["min_candidates"]))
+        if g.when and g.when[0] not in _REVIEWED:
+            raise ValueError(f"Unregistered dependency: {name}")
+        _checked(g, g.default)
+        result[name] = g
+    return result
+
+
+def registry() -> list[dict]:
+    from tuning.genetic.ladder import FIELDS
+
+    space = _space()
+    return [
+        dict(
+            asdict(g),
+            group=name.rsplit(".", 1)[0],
+            description=_REVIEWED[name],
+            live=name not in _SIM_ONLY,
+            sim=True,
+            incumbent=g.default,
+            active=not g.when or space[g.when[0]].default == g.when[1],
+            evolve=name in FIELDS,
+            when=list(g.when) if g.when else None,
+            choices=list(g.choices),
+        )
+        for name, g in space.items()
+    ]
+
+
+class Space:
+    """Compile one search policy. Full identity always includes frozen fields."""
+
+    def __init__(self, options: dict):
+        from tuning.genetic.ladder import FIELDS
+
+        if not isinstance(options, dict):
+            raise ValueError("Expected an options mapping")
+        self.space = _space()
+        fields = options.get("fields", {})
+        if not isinstance(fields, dict):
+            raise ValueError("fields must map registered names to search controls")
+        unknown = fields.keys() - self.space.keys()
+        if unknown:
+            raise ValueError(f"Unknown or operator-frozen fields: {sorted(map(str, unknown))}")
+        self.genes: dict[str, Gene] = {}
+        self.pins = {}
+        for name, g in self.space.items():
+            rule = fields.get(name, "evolve" if name in FIELDS else "freeze")
+            if rule == "freeze":
+                self.pins[name] = g.default
+            elif rule == "evolve":
+                self.genes[name] = g
+            elif isinstance(rule, list):
+                if len(rule) != 2 or g.kind not in ("int", "float"):
+                    raise ValueError(f"Expected a numeric [low, high] range for {name}")
+                low, high = (_checked(g, v) for v in rule)
+                if name in (
+                    "candidate_selection.min_momentum_score",
+                    "candidate_selection.min_quality_score",
+                ):
+                    low = max(low, 0.0)
+                if low >= high:
+                    raise ValueError(f"Invalid range for {name}; use a scalar to pin")
+                start = min(high, max(low, g.default))
+                self.genes[name] = replace(g, low=low, high=high, default=start)
+            else:
+                self.pins[name] = _checked(g, rule)
+
+        for name, g in self.space.items():
+            if not g.when or g.when[0] not in self.pins:
+                continue
+            parent, expected = g.when
+            if self.pins[parent] != expected:
+                if name in fields and fields[name] != "freeze":
+                    raise ValueError(f"{name} inactive; evolve or pin {parent}={expected}")
+                self.genes.pop(name, None)
+            elif name in self.genes:
+                self.genes[name] = replace(self.genes[name], when=None)
+
+    def effective(self, genes: dict, *, original=False, project=False):
+        """Return full, sparse, ID. Original bypasses search controls, not native validation."""
+        from research.v4_base import token
+
+        if not isinstance(genes, dict) or genes.keys() - self.space.keys():
+            raise ValueError("Unknown or operator-frozen gene in candidate")
+        full = {}
+        for name, g in self.space.items():
+            value = genes.get(name, g.default)
+            if value is None:
+                if not g.when:
+                    raise ValueError(f"Invalid null for {name}")
+                # Crossover/mutation may have reactivated a masked allele.
+                value = g.default
+            value = _checked(g, value)
+            if not original:
+                if name in self.pins:
+                    value = self.pins[name]
+                elif name in self.genes:
+                    search = self.genes[name]
+                    if genes.get(name) is None:
+                        value = search.default
+                    elif project and g.kind in ("int", "float"):
+                        value = min(search.high, max(search.low, value))
+                    value = _checked(search, value)
+            # Both lower bounds are disabled at zero in select_candidates.
+            # Historical raw inputs remain in their own source-domain record.
+            if (
+                name
+                in (
+                    "candidate_selection.min_momentum_score",
+                    "candidate_selection.min_quality_score",
+                )
+                and value <= 0
+            ):
+                value = 0.0
+            full[name] = value
+        for name, g in self.space.items():
+            if g.when and full[g.when[0]] != g.when[1]:
+                full[name] = None
+        sparse = {k: v for k, v in full.items() if v is not None and v != self.space[k].default}
+        return full, sparse, token(full)
+
+
+def domain(options: dict) -> dict[str, Gene]:
+    return Space(options).genes
+
+
+def canonical(genes: dict, options: dict) -> tuple[dict, dict, str]:
+    return Space(options).effective(genes)

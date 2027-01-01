@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src __CSP_CONNECT__; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<!-- V5 fork of the V4 timeline and playback controls. -->
+<title>Island evolution · V5 training</title>
+<style>
+:root{color-scheme:dark;--bg:#080f1e;--panel:#101c30;--line:#293a52;--dim:#a5b6ce;--ink:#edf4ff;--teal:#29b9a3;--amber:#de9243;--violet:#8e86ef;--red:#ff9494;font:15px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box}body{max-width:1620px;margin:auto;padding:clamp(12px,2vw,32px);font-variant-numeric:tabular-nums}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,3vw,33px);letter-spacing:-.04em}h2{font-size:18px}h3,summary{font-size:15px;font-weight:650}p+p{margin-top:6px}small,.sub,.meta{color:var(--dim);font-size:13px}.meta{overflow-wrap:anywhere}.label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);font-weight:700}.bright{color:#67e5d2}.warn{color:#ffc17d}.bad{color:var(--red)}.mono,pre,code{font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none!important}button,select,input{font:inherit;accent-color:var(--teal)}button,select{cursor:pointer;border-radius:7px;background:#182943;border:1px solid #354864;padding:7px 11px;color:inherit;min-height:38px;font-size:14px}button:hover:not(:disabled),select:hover,button[aria-pressed=true]{background:#203953;border-color:var(--teal)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--teal);color:#051e22;font-weight:750;border-color:transparent}button.primary:hover:not(:disabled){background:#66dac9}:focus-visible{outline:3px solid #ffeab9;outline-offset:2px}summary{cursor:pointer;min-height:30px;padding:4px 0}details[open]>summary{margin-bottom:8px}label{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--dim)}select{color:var(--ink)}
+.row,.spread,.stack{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}.stack{align-items:stretch;flex-direction:column;gap:13px;min-width:0}.box{border:1px solid var(--line);border-radius:13px;padding:15px;min-width:0;background:var(--panel)}.tag{border-radius:5px;padding:4px 8px;background:#183144;font-size:12px;font-weight:650}.dot{color:var(--teal)}#kind{letter-spacing:.11em;font-weight:750}#legend{max-width:110ch;font-size:14px;color:#bdcbe0}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px}.stat{border-left:2px solid #354965;padding-left:10px;min-width:0;overflow-wrap:anywhere}.stat b{font-size:17px;display:block}.stat:first-child{border-color:var(--teal)}#timeline{min-width:140px;flex:1;margin:0;height:28px}#tabs{gap:0;border-bottom:1px solid var(--line)}#tabs button{background:none;border:none;border-radius:0;font-weight:650;padding:10px 15px;color:var(--dim);border-bottom:3px solid transparent}#tabs [aria-pressed=true]{color:var(--ink);border-color:var(--teal)}#layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(315px,27%);gap:14px;align-items:start}#inspect{position:sticky;top:8px;max-height:calc(100vh - 16px);overflow:auto;overflow-wrap:anywhere}#inspect>*+*,.spaced>*+*{margin-top:10px}.scroll{overflow:auto;max-width:100%}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:7px 6px;vertical-align:top}th{font-weight:550;color:var(--dim)}td{overflow-wrap:anywhere}#inspect th,#inspect td{min-width:62px}#inspect td:first-child{min-width:96px}
+#board,.compare,.charts{display:grid;grid-template-columns:repeat(var(--lanes,3),minmax(0,1fr));gap:10px}.lane{padding:12px;border-top:3px solid var(--tone)}.lane h3{color:var(--tone)}.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.solo .tiles{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}.tile{background:#11233a;border:1px solid #2b415b;border-left:3px solid var(--tone);text-align:left;min-width:0;overflow-wrap:anywhere;line-height:1.3;padding:8px}.tile b,.link{font-family:ui-monospace,monospace;color:var(--tone,#83ddf2);font-weight:bold}.tile span,.tile small{display:block;font-size:12px;margin-top:3px}.tile.new{background:#113236}.tile.picked,.link.picked{outline:2px solid #fff;outline-offset:-2px}.tile.provisional{border-style:dashed}.link{font-size:13px;background:#17283d;padding:3px 6px;min-height:29px}.arrow{display:inline-block;color:#71efdc;animation:transfer .7s ease-out 2}@keyframes transfer{from{transform:translateX(-5px);opacity:.4}to{transform:translateX(0);opacity:1}}.quiet *{transition:none!important;animation:none!important;scroll-behavior:auto!important}@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+#tree{min-width:0;overflow:auto}.compare,.charts{--lanes:2}.chart{width:100%;display:block}.chart text{font:12px system-ui;fill:var(--dim)}.rule{border-top:1px solid var(--line);padding-top:10px}.list{max-height:270px;overflow:auto}.event{padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}.empty{color:var(--dim);padding:18px 0}.fill{flex:1}#error{color:var(--red);overflow-wrap:anywhere}
+@media(max-width:1130px){#layout{grid-template-columns:minmax(0,1fr)}#inspect{position:static;max-height:none}}@media(max-width:700px){#board,.compare,.charts{grid-template-columns:minmax(0,1fr)}.box{padding:11px}.tiles,.solo .tiles{grid-template-columns:repeat(auto-fit,minmax(93px,1fr))}#timeline{flex-basis:100%}#tabs button{padding:9px;font-size:14px}.link{min-height:35px}#legend{font-size:13px}.row,.spread{gap:7px}.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.stat b{font-size:15px}}
+@media(min-width:940px){
+  body.stack{gap:10px;padding-top:16px}
+  .box{padding:12px}.box.stack{gap:8px}
+  #board:not(.solo) .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #board:not(.solo) .tile{padding:6px 4px;font-size:13px}
+  #board:not(.solo) .tile span,#board:not(.solo) .tile small{font-size:11px}
+  .lane.spaced>*+*,#summary>*+*{margin-top:6px}
+  #summary p{font-size:13px}#summary h2{font-size:15px}
+}
+#founders,#founders .lane,#founders .row,#founders .spaced {min-width:0;max-width:100%;overflow-wrap:anywhere}
+#founders .lane{flex:1 1 13rem}
+#metrics td,#metrics th{min-width:78px}#genetics td{min-width:75px}#metrics,#genetics{overflow-wrap:anywhere}
+#founders .scroll{overflow-x:auto;min-width:0;max-width:100%}
+@media(max-width:560px){#layout,#layout>*,#founders,#compare,#tree{min-width:0;max-width:100%;overflow-wrap:anywhere}#founders{overflow-x:auto}}
+</style>
+</head>
+<body class="stack">
+<header class="spread">
+  <div><div class="label bright" id="kind">V5 · Training</div><h1>Island evolution</h1></div>
+  <div class="row"><span class="sub" id="connection" role="status"></span><button id="open">Open replay JSON</button><input id="file" type="file" hidden accept=".json,application/json" aria-label="Replay JSON file"><button id="restore" hidden>Return to campaign</button></div>
+</header>
+<p id="legend">Each tile is a candidate. Its letter and color mark its birthplace; the island around it is its current home. The same ID in two places means a copy. A child gets a new ID linked to its recorded parents. Higher training return alone cannot guarantee survival: selection balances Sharpe and Calmar under constraints.</p>
+<div id="error" role="alert" hidden></div>
+<section class="box stack" aria-label="Run and campaign">
+  <div class="spread"><div class="row"><label>Experiment <select id="experiment"></select></label><label>Arm <select id="arm"></select></label><label>Seed <select id="seed"></select></label><label>Island <select id="island"></select></label></div><label id="followLabel"><input type="checkbox" id="follow" checked>Follow active run</label></div>
+  <div class="spread"><div id="identity" class="meta"></div><span id="status" class="tag" role="status"></span></div>
+  <div class="stats" id="stats"></div><div id="updated" class="meta"></div>
+</section>
+<section class="box stack" aria-label="Playback">
+  <div class="spread"><div class="row"><b id="position">Waiting for initialization</b><span class="tag" id="mode"></span><span id="backlog" class="sub" aria-live="polite"></span></div><div class="row"><label><input type="checkbox" id="reduced">Reduced motion</label><button id="replay" hidden>Replay history</button><button id="jump" class="primary">Jump to live</button></div></div>
+  <div class="row"><button id="prev">Previous</button><button id="play">Play</button><button id="next">Next</button><label>Speed <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><input id="timeline" type="range" min="0" max="0" value="0" aria-label="Frame timeline"><button id="exchange">Next exchange</button><button id="lastBefore">Before last</button><button id="lastAfter">After last</button></div>
+</section>
+<nav class="row" id="tabs" aria-label="Views"><button data-tab="islands">Islands</button><button data-tab="tree">Family tree</button><button data-tab="founders">Founders &amp; archive</button><button data-tab="metrics">Fitness &amp; behavior</button><button data-tab="genetics">Genetics</button><button data-tab="compare">Compare</button><span class="fill"></span><button id="example">Migration walkthrough</button></nav>
+<div class="box spaced" hidden id="walk"></div>
+<div id="layout">
+  <main class="stack">
+    <div id="summary" class="box spaced"></div>
+    <div id="board"></div><div id="tree" hidden></div><div id="founders" class="box spaced" hidden></div>
+    <section id="metrics" class="box spaced" hidden></section>
+    <section id="genetics" class="box spaced" hidden></section>
+    <section id="compare" class="box spaced" hidden><div class="spread"><h2>Matched training snapshots</h2><label>Compare current arm with <select id="against"></select></label></div><div id="pair" class="compare"></div></section>
+    <details class="box" id="plots"><summary>Advanced charts · Frontier, quality &amp; holdings diversity</summary><div id="charts" class="spaced"></div></details>
+    <details class="box" open><summary>Exchange history</summary><div id="events" class="list"></div></details>
+  </main>
+  <aside id="inspect" class="box" aria-label="Candidate inspector"></aside>
+</div>
+<footer class="sub">Read-only · Retrospective training only, not validation or investment advice. Hypothesis: exchanging strategies may improve the search. The replay shows recorded outcomes, not a test of that hypothesis.</footer>
+<script type="application/json" id="recorded">__BUNDLE__</script>
+<script>
+__TREE_JS__
+</script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const colors = Array.from({length:26},(_,i)=>['#29b9a3','#de9243','#8e86ef'][i]??`hsl(${(i*137.5)%360} 70% 67%)`);
+const roles = {Standard:'Baseline mutations',Mixed:'A mix of mutation sizes',Refine:'Small adjustments',Combine:'Joint setting changes',Explore:'Larger jumps'};
+const tabs = {islands:'board',tree:'tree',founders:'founders',metrics:'metrics',genetics:'genetics',compare:'compare'};
+const letter = n => Number.isInteger(n) ? String.fromCharCode(65+n) : '?';
+const number = Number.isFinite;
+const fmt = (n,d=2) => number(n) ? n.toFixed(d) : '—';
+const bp = n => number(n) ? `${n>0?'+':''}${fmt(n,1)} bp` : '—';
+const pct = n => number(n) ? `${fmt(n*100,1)}%` : '—';
+const avg = xs => xs.length && xs.every(number) ? xs.reduce((a,b)=>a+b,0)/xs.length : null;
+const value = x => x === null ? 'inactive' : x === undefined ? 'unknown' : typeof x==='object' ? JSON.stringify(x) : String(x);
+const unique = xs => [...new Set(xs)];
+const idsOf = f => f?.members.flat() ?? [];
+const experiment = r => r.experiment ?? (['G','H'].includes(r.arm)?2:1);
+const runKey = r => `${r.arm}:${r.seed}`;
+const candidateId = id => typeof id==='string' && /^[A-Z]\d+$/.test(id);
+const generation = r => r.frames.at(-1)?.generation ?? -1;
+const isExchange = f => f.phase==='after' || !!f.moves?.length;
+const residents = (r,f) => idsOf(f).map(id=>r.candidates[id]);
+const pending = r => Object.values(r.candidates).filter(c=>c.born>generation(r));
+const phase = f => ({initial:'Initialization',selected:'After selection',before:'Before migration',after:'After migration'})[f.phase] ?? f.phase;
+const stamp = f => `Generation ${f.generation} · ${phase(f)}`;
+function validate(bundle){
+  const check = (ok,msg) => {if(!ok) throw Error(msg)};
+  check(bundle?.version===1 && ['training','demo'].includes(bundle.kind) && Array.isArray(bundle.runs),'Expected a v1 training or demo replay.');
+  const seen = new Set();
+  for(const r of bundle.runs){
+    check(/^[A-H]$/.test(r.arm) && (Number.isSafeInteger(r.seed) || (typeof r.seed==='string' && /^-?\d+$/.test(r.seed))) && !seen.has(runKey(r)),'Invalid or duplicate arm and seed.');
+    seen.add(runKey(r));
+    check(Array.isArray(r.roles) && r.roles.length>=1 && r.roles.length<=26 && r.roles.every(x=>typeof x==='string') && Array.isArray(r.frames) && r.candidates && typeof r.candidates==='object','Missing roles, frames or candidates.');
+    for(const [id,c] of Object.entries(r.candidates)){
+      check(candidateId(id) && Number.isInteger(c.born) && c.born>=0 && Number.isInteger(c.origin) && c.origin>=0 && c.origin<r.roles.length && Array.isArray(c.parents) && c.parents.every(candidateId) && Array.isArray(c.changes) && c.genes && typeof c.genes==='object',`Invalid candidate ${id}.`);
+      c.id=id;
+    }
+    check((r.founders??[]).every(x=>candidateId(x.id)),'Invalid founder links.');
+    let last=-1;
+    for(const f of r.frames){
+      check(Number.isInteger(f.generation) && f.generation>=last && ['initial','selected','before','after'].includes(f.phase) && f.members.length===r.roles.length && f.members.every(a=>Array.isArray(a) && a.every(id=>candidateId(id) && r.candidates[id]?.born<=f.generation)),'Invalid frame or unknown resident.');
+      check((f.moves??[]).every(m=>m && (m.id==null || candidateId(m.id)) && (m.out==null || candidateId(m.out))) && (f.decisions??[]).every(d=>candidateId(d.id)) && (f.frontier??[]).every(candidateId),'Invalid frame details.');
+      last=f.generation;
+    }
+  }
+  return bundle;
+}
+// A frame cursor is a hard time boundary, including for the graph and inspector.
+function through(r,index){
+  const frames=r.frames.slice(0,index+1), end=frames.at(-1)?.generation ?? -1;
+  return {...r,frames,candidates:Object.fromEntries(Object.entries(r.candidates).filter(([,c])=>c.born<=end))};
+}
+function locations(f,id){return (f?.members??[]).flatMap((group,i)=>group.includes(id)?[letter(i)]:[])}
+function ancestry(r,id){
+  const found=new Set(),seen=new Set(),todo=[id];
+  while(todo.length){
+    const x=todo.pop(),c=r.candidates[x];
+    if(!c || seen.has(x)) continue;
+    seen.add(x);
+    if(c.born===0) found.add(x);
+    for(const p of c.parents) if(c.variantOf || r.candidates[p]?.born<c.born) todo.push(p);
+  }
+  return [...found].sort();
+}
+function children(r,id){return Object.values(r.candidates).filter(c=>c.parents.includes(id)).sort((a,b)=>a.born-b.born || a.id.localeCompare(b.id))}
+function walkthrough(r){
+  for(const [index,f] of r.frames.entries()) for(const m of f.moves??[]){
+    if(m.status!=='accepted' || !r.candidates[m.id]) continue;
+    const child=children(r,m.id).find(c=>c.born>f.generation && (c.parentIsland??c.origin)===m.to && r.frames.some(s=>s.generation===c.born));
+    if(!child) continue;
+    const branch=[m.id];
+    while(branch.length<=Object.keys(r.candidates).length){
+      const c=r.candidates[branch[0]],p=c.parents.find(x=>c.variantOf || r.candidates[x]?.born<c.born);
+      if(!p) break;
+      branch.unshift(p);
+    }
+    return {branch,index,m,child};
+  }
+  return null;
+}
+// Only this reducer touches arrival-order state. Committed frames are append-only.
+function ledger(){return {seq:0,campaign:null,runs:[],active:null,stats:{},status:'waiting',ts:null}}
+function ingest(db,e){
+  if(e.seq<=db.seq) return;
+  if(e.seq!==db.seq+1 || (db.campaign!=null && e.campaign!=null && db.campaign!==e.campaign)) throw Error('Event gap');
+  if(e.type==='run'){
+    const r=e.run;
+    if(runKey(r)!==runKey(e) || (r.runId && e.runId && r.runId!==e.runId)) throw Error('Run mismatch');
+    const old=db.runs.find(x=>runKey(x)===runKey(r));
+    if(!old) db.runs.push(r);
+    else if(old.runId!==r.runId) throw Error('Conflicting run IDs');
+    db.active=old??r;
+    if(db.status!=='waiting' || e.stats?.calls) db.status='running';
+  }else if(['births','progress','frame'].includes(e.type)){
+    const r=db.runs.find(x=>runKey(x)===runKey(e) && (!x.runId || x.runId===e.runId));
+    if(!r) throw Error('Missing run');
+    if(e.type==='births') for(const c of e.children) r.candidates[c.id]=c;
+    if(e.type==='progress'){
+      const c=r.candidates[e.id];
+      if(!c) throw Error('Missing birth');
+      r.candidates[e.id]={...c,...e.result,id:e.id,status:e.status};
+    }
+    if(e.type==='frame') r.frames.push(e.frame);
+    db.active=r;
+  }else if(e.type==='status') db.status=e.status;
+  db.seq=e.seq; db.ts=e.ts; db.stats=e.stats??db.stats; db.kind=e.kind??db.kind;
+}
+// Stage only the runs touched by a poll. A gap must never expose a partial batch.
+function applyBatch(previous,data,fresh){
+  if(!fresh && data.campaign!==previous.campaign) throw Error('Campaign changed');
+  const touched=new Set(data.events.map(e=>e.runId));
+  const target=fresh?ledger():{...previous,runs:previous.runs.map(r=>touched.has(r.runId)?
+    {...r,frames:r.frames.slice(),candidates:{...r.candidates}}:r)};
+  target.campaign=data.campaign;target.plan=data.plan??previous.plan;
+  for(const e of data.events) ingest(target,e);
+  if(target.seq!==data.seq) throw Error('Snapshot gap');
+  return target;
+}
+function node(tag,text,cls){
+  const el=document.createElement(tag);
+  if(text!=null) el.textContent=text;
+  if(cls) el.className=cls;
+  return el;
+}
+function button(text,fn,cls){const b=node('button',text,cls);b.onclick=fn;return b}
+function para(text,cls){return node('p',text,cls)}
+function table(headers,rows){
+  const box=node('div',null,'scroll'),t=node('table');
+  function row(values,tag){const tr=node('tr');for(const v of values){const td=node(tag);td.append(v??'—');tr.append(td)}return tr}
+  t.append(row(headers,'th')); for(const values of rows) t.append(row(values,'td'));
+  box.append(t);return box;
+}
+function details(label,data){const d=node('details');d.append(node('summary',label),node('pre',JSON.stringify(data,null,2)));return d}
+function options(id,values,selected){
+  const el=$(id),items=values.map(v=>Array.isArray(v)?v:[v,v]);
+  const key=JSON.stringify(items);
+  if(el.dataset.key!==key){el.replaceChildren(...items.map(([v,text])=>new Option(text,v)));el.dataset.key=key}
+  el.value=String(selected);
+}
+function error(message){$('error').hidden=!message;$('error').textContent=message}
+const embedded=JSON.parse($('recorded').textContent);
+const served=embedded===null;
+let bundle=served?null:validate(embedded),db=ledger(),selected=null,index=-1,id='',tab='islands',island='',live=served;
+let frozen=null,stopSeq=0,timer=null,initialHash=location.hash||document.getElementById('recorded').dataset.focus||'',lag=null,walk=null,renderedTree='',chartBounds=new Map();
+const runs=()=>bundle?.runs??db.runs;
+const current=()=>runs().find(r=>runKey(r)===selected);
+// A partial export has one extra end position: the recorded provisional batch.
+const hasTail=r=>!!(bundle && r && pending(r).length);
+const lastIndex=r=>r?r.frames.length-1+Number(hasTail(r)):-1;
+const cursor=()=>live || (hasTail(current()) && index===lastIndex(current()))?current():frozen??(current() && through(current(),index));
+window.v5State=()=>({seq:bundle?bundle.seq??0:db.seq,arm:current()?.arm??null,seed:current()?.seed??null,frame:index,live,id});
+function stop(){clearTimeout(timer);timer=null}
+function pause(){
+  stop();
+  if(!live) return;
+  const r=current();
+  // Progress replaces, never mutates, candidate objects. Freeze partial measurements too.
+  frozen=r?{...r,frames:r.frames.slice(),candidates:{...r.candidates}}:null;
+  live=false;stopSeq=db.seq;
+}
+function seek(i,pick,view){
+  pause();frozen=null;
+  index=Math.min(lastIndex(current()),Math.max(0,i));
+  if(pick!==undefined) id=pick;
+  if(view) tab=view;
+  render();
+}
+function choose(r,follow=false){
+  stop();selected=r?runKey(r):null;id='';island='';walk=null;frozen=null;renderedTree='';
+  $('follow').checked=follow;live=!bundle;stopSeq=db.seq;
+  index=live?lastIndex(r):Math.min(0,lastIndex(r));
+
+}
+function head(){
+  stop();live=true;frozen=null;walk=null;
+  if($('follow').checked && db.active && selected!==runKey(db.active)) choose(db.active,true);
+  index=(current()?.frames.length??0)-1;render();
+}
+function restoreHash(hash){
+  const q=new URLSearchParams(hash.slice(1));
+  const r=runs().find(x=>x.arm===q.get('arm') && String(x.seed)===q.get('seed'));
+  if(!r) return false;
+  choose(r);tab=Object.hasOwn(tabs,q.get('tab'))?q.get('tab'):'islands';
+  if(candidateId(q.get('id'))) id=q.get('id');
+  if(q.has('frame') && /^\d+$/.test(q.get('frame'))) seek(Number(q.get('frame')));
+  else render();
+  return true;
+}
+function saveHash(r){
+  if(!r) return;
+  const q=new URLSearchParams({arm:r.arm,seed:r.seed});
+  if(!live && index>=0) q.set('frame',index);
+  if(id) q.set('id',id);q.set('tab',tab);
+  if(live && $('follow').checked) q.set('follow','1');
+  try{history.replaceState(null,'','#'+q)}catch{/* Some local file viewers disallow URL updates. */}
+}
+function start(){
+  const q=new URLSearchParams(initialHash.slice(1));
+  if(!runs().length){render();return}
+  if(initialHash && !(q.get('follow')==='1' && !bundle) && restoreHash(initialHash)){initialHash='';return}
+  choose(bundle?runs()[0]:db.active??runs()[0],!bundle);
+  tab=Object.hasOwn(tabs,q.get('tab'))?q.get('tab'):'islands';
+  if(q.get('arm')===current().arm && q.get('seed')===String(current().seed)) id=candidateId(q.get('id'))?q.get('id'):'';
+  initialHash='';render();
+}
+function pick(x){id=x;$('follow').checked=false;render()}
+function link(r,x){
+  if(!r.candidates[x]) return node('span',`${x} (unknown)`,'sub');
+  const b=button(x,()=>pick(x),'link'+(id===x?' picked':''));
+  b.style.setProperty('--tone',colors[r.candidates[x].origin]);return b;
+}
+function links(r,xs){const row=node('div',null,'row');for(const x of xs) row.append(link(r,x));return row}
+function stats(el,items){
+  el.replaceChildren(...items.map(([k,v])=>{const s=node('div',null,'stat');s.append(node('span',k,'label'),node('b',v??'—'));return s}));
+}
+function clock(seconds){if(!number(seconds)) return '—';return `${Math.floor(seconds/60)}m ${Math.floor(seconds%60)}s`}
+function heartbeat(){
+  if(bundle) return;
+  $('backlog').textContent=live?'':`${Math.max(0,db.seq-stopSeq)} updates since pause`;
+  $('status').textContent=`Last recorded · ${db.status}`;
+  $('updated').textContent=db.ts?`Sequence ${db.seq} · Last event ${new Date(db.ts*1000).toLocaleTimeString()} · Received ${fmt(lag,2)} s after recording${live?'':' · Campaign counters continue while paused'}`:'Waiting for the first recorded event.';
+  counters(db,true);
+}
+function counters(snapshot,active){
+  const s=snapshot.stats??{},plan=snapshot.plan??{};
+  const ceiling=plan.limit??s.ceiling??(number(s.remaining)&&number(s.calls)?s.remaining+s.calls:null);
+  const slots=plan.slots, elapsed=s.elapsed, workers=Array.isArray(s.workers)?s.workers.length:s.workers;
+  const attempts=number(s.calls)&&elapsed>0?fmt(s.calls*60/elapsed,1):'—';
+  const eta=active && snapshot.status==='running' && slots>s.finished && s.finished>0 && elapsed>0 ?
+    [['Slot ETA · rough',clock((slots-s.finished)*elapsed/s.finished)]]:[];
+  stats($('stats'),[['Finished slots',`${s.finished??'—'} / ${slots??'—'}`],
+    ['Workers busy',`${workers??'—'} / ${s.maxWorkers??'—'}`],['Hits · slots',s.hits],['Archive hits',s.archiveHits],
+    ['Calls',`${s.calls??'—'} / ${ceiling??'—'}`],['Remaining',s.remaining??(number(ceiling)&&number(s.calls)?ceiling-s.calls:null)],
+    ['Reference calls',s.referenceCalls],['Retries',s.retries],['Failures',s.failures],['Attempts/min',attempts],
+    ['Elapsed',clock(s.elapsed)],...eta]);
+}
+function controls(r,f,work){
+  const all=runs(),ex=r?experiment(r):'',arms=all.filter(x=>experiment(x)===ex);
+  options('experiment',unique(all.map(experiment)),ex);options('arm',unique(arms.map(x=>x.arm)).sort(),r?.arm);
+  options('seed',arms.filter(x=>x.arm===r?.arm).map(x=>x.seed),r?.seed);
+  options('island',[['','All'],...(r?.roles??[]).map((role,i)=>[i,`${letter(i)} · ${role}`])],island);
+  const demo=(bundle??db).kind==='demo';
+  $('kind').textContent=demo?'V5 · Synthetic demo · Not training results':`V5 · ${bundle?'Training · Recorded replay':db.kind?'Training · Live campaign':'Live campaign'}`;
+  $('kind').className='label '+(demo?'warn':'bright');
+  $('restore').hidden=!served || !bundle;$('followLabel').hidden=!!bundle;$('jump').hidden=!!bundle;
+  const campaign=(bundle??db).campaign;
+  $('identity').textContent=[campaign?`Campaign ${campaign}`:'',r?.runId?`Run ${r.runId}`:'',r?`Last saved generation ${generation(current())<0?'pending':generation(current())}`:'Waiting for a run'].filter(Boolean).join(' · ');
+  if(bundle){
+    $('status').textContent=bundle.status??bundle.metadata?.status??'Recorded history';$('connection').textContent='Offline · No network';$('backlog').textContent='';
+    $('updated').textContent=`Campaign totals at export · Cursor: ${f?.slots??'—'} run slots · ${f?.calls??'—'} uncached slots · ${idsOf(f).length} residents`;
+    counters(bundle,false);
+  }else heartbeat();
+  const frames=current()?.frames??[],last=frames.findLastIndex(isExchange),end=lastIndex(current());
+  $('replay').hidden=!!bundle || !frames.length;
+  $('mode').textContent=live?'Live':timer?'Playing':bundle?'Replay':'Paused';
+  $('position').textContent=work.length?`Generation ${work[0].born} · ${f?'Proposals':'Initialization'} · ${work.filter(c=>['complete','cached'].includes(c.status)).length}/${work.length} finished`:f?stamp(f):'Waiting for initialization';
+  $('timeline').max=Math.max(0,end);$('timeline').value=Math.max(0,index);$('timeline').disabled=end<1;
+  $('timeline').setAttribute('aria-valuetext',f?stamp(f):'Waiting');
+  $('prev').disabled=index<=0;$('next').disabled=index>=end;
+  $('play').textContent=live || timer?'Pause':'Play';$('play').disabled=!live && !timer && end<1;
+  $('exchange').disabled=!frames.some((s,i)=>i>index && isExchange(s));
+  $('lastBefore').disabled=last<1 || frames[last-1].phase!=='before' || frames[last-1].generation!==frames[last].generation;
+  $('lastAfter').disabled=last<0;$('example').disabled=!r;
+  for(const b of $('tabs').querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(tab===b.dataset.tab));
+  for(const [name,target] of Object.entries(tabs)) $(target).hidden=name!==tab;
+}
+function duplicates(cs,key){
+  const values=cs.map(c=>c[key]);
+  if(values.some(v=>v==null)) return 'unknown';
+  const counts=new Map();for(const v of values) counts.set(v,(counts.get(v)??0)+1);
+  return `${values.filter(v=>counts.get(v)>1).length} of ${cs.length}`;
+}
+function decision(d){
+  const crowd=d.crowding===null?'boundary (∞)':fmt(d.crowding);
+  const why={'duplicate setting':'Another candidate had the same settings.','infeasible':'The constraints were not met.','local rank and crowding':'Lower Pareto ranks come first. Within a rank, more isolated points have priority.'};
+  const reason=Object.hasOwn(why,d.reason)?why[d.reason]:d.reason??'Reason not recorded.';
+  return `${d.id} ${d.kept?'made':'did not make'} island ${letter(d.island)}’s selection. ${reason} Pareto rank ${d.rank??'—'} · crowding ${crowd}.`;
+}
+function move(r,m){
+  const row=node('div',null,'row event');
+  row.append(`Island ${letter(m.from)}`,node('b','→','arrow'),letter(m.to));
+  if(m.id) row.append(link(r,m.id));
+  row.append(node('span',m.status==='accepted'?'Copy accepted':m.status==='rejected'?'Copy rejected':m.status==='skipped'?'Skipped':'Outcome unknown',m.status==='accepted'?'bright':'warn'));
+  if(m.out) row.append('Displaced',link(r,m.out));
+  return row;
+}
+function summary(r,f,prev,work){
+  const el=$('summary');el.replaceChildren();
+  if(work.length){
+    const done=work.filter(c=>['cached','complete'].includes(c.status)),measured=done.filter(c=>number(c.bp));
+    el.append(para(`${work.length} provisional ${f?'children':'founders'} · ${done.length} finished · ${work.filter(c=>['running','retrying'].includes(c.status)).length} running · ${work.filter(c=>c.status==='failed').length} failed. Measured advantage ${bp(avg(measured.map(c=>c.bp)))} (${measured.length} results). ${duplicates(done,'pattern')} share a holdings pattern.`,'warn'));
+  }
+  if(!f){el.append(para('No committed population yet. Pending evaluations are not residents.','sub'));return}
+  const cs=residents(r,f),metrics=node('div',null,'stats');
+  stats(metrics,[['Mean vs incumbent',bp(avg(cs.map(c=>c.bp)))],['Holdings distance',fmt(f.distance,3)],['Pooled frontier',f.frontier?.length],['Archive HV',fmt(f.hv)]]);
+  const added=f.members.reduce((sum,a,i)=>sum+a.filter(x=>!prev?.members[i].includes(x)).length,0);
+  const trend=number(prev?.distance) && number(f.distance)?f.distance===prev.distance?'Holdings distance was unchanged.':`Holdings became ${f.distance<prev.distance?'more':'less'} alike (from ${fmt(prev.distance,3)}).`:'';
+  el.append(node('h2',`Committed · ${stamp(f)}`),metrics,para(`${added} ${prev?'new':'initial'} residents${prev?`, ${cs.length-added} retained`:''}. Shared ID: ${duplicates(cs,'id')}; shared configuration: ${duplicates(cs,'configId')}; shared holdings: ${duplicates(cs,'pattern')}. ${trend}`));
+  if(f.summary) el.append(para(f.summary,'sub'));
+  const d=f.decisions?.find(x=>!x.kept)??f.decisions?.[0];
+  if(d) el.append(para(decision(d),'sub'));
+  else if(f.phase==='selected' || f.phase==='before') el.append(para('Selection reasons were not recorded.','sub'));
+  for(const m of f.moves??[]) el.append(move(r,m));
+  if(f.phase==='after' && !f.moves?.length) el.append(para('Move records missing for this exchange.','warn'));
+  if(f.phase==='before') el.append(para('Selection is committed. Exchange outcomes belong to the next snapshot.','sub'));
+}
+function tile(r,c,label,provisional){
+  const b=button('',()=>pick(c.id),'tile'+(id===c.id?' picked':'')+(provisional?' provisional':label==='New'?' new':''));
+  b.style.setProperty('--tone',colors[c.origin]);b.dataset.id=c.id;
+  if(id!==c.id && r.candidates[id]?.born===0 && ancestry(r,c.id).includes(id)){
+    b.style.boxShadow='inset 0 -3px #ffcd70';b.append(node('span',`From ${id}`,'warn'));
+  }
+  b.append(node('b',c.id),node('span',label,label==='failed'?'bad':label==='running'?'warn':''),node('small',bp(c.bp)));
+  if(c.name) b.append(node('small',c.name));
+  if(provisional && c.parents.length) b.append(node('small',`← ${c.parents.join(' + ')}`));
+  b.title=`${c.id} · ${label} · ${c.changes.join('; ')}`;
+  return b;
+}
+function board(r,f,prev,work){
+  const el=$('board');el.replaceChildren();
+  const solo=r.roles.length===1 || island!=='';
+  el.style.setProperty('--lanes',solo?1:Math.min(3,r.roles.length));el.className=solo?'solo':'';
+  r.roles.forEach((role,i)=>{
+    if(island!=='' && Number(island)!==i) return;
+    const lane=node('section',null,'box lane spaced'),group=f?.members[i]??[],prior=prev?.members[i]??[];
+    lane.dataset.island=String(i);lane.style.setProperty('--tone',colors[i]);
+    lane.append(node('h3',`Island ${letter(i)} · ${role}`),para(roles[role]??'Role details not recorded','sub'));
+    const list=node('div',null,'tiles');
+    for(const x of group) list.append(tile(r,r.candidates[x],!prev?'Founder':prior.includes(x)?'Retained':'New',false));
+    if(f){
+      const cs=group.map(x=>r.candidates[x]);
+      const proposals=Object.values(r.candidates).filter(c=>c.origin===i && c.born===f.generation && c.born>0);
+      const result=f.phase==='after'?prev:f;
+      const kept=proposals.filter(c=>result?.members[i].includes(c.id));
+      const rejected=proposals.filter(c=>!result?.members[i].includes(c.id));
+      const counts=new Map();
+      for(const x of group) for(const founder of ancestry(r,x)) counts.set(founder,1+(counts.get(founder)??0));
+      const top=[...counts].sort((a,b)=>b[1]-a[1])[0];
+      lane.append(para(`Mean ${bp(avg(cs.map(c=>c.bp)))} · ${unique(cs.map(c=>c.configId)).length} genomes · ${unique(cs.map(c=>c.pattern).filter(Boolean)).length} recorded holdings patterns`,'sub'));
+      if(top) lane.append(para(`Most represented founder: ${top[0]} · ${top[1]} residents`,'sub'));
+      lane.append(node('div',`${group.length} residents`,'label'),list);
+      if(proposals.length && result){
+        lane.append(para(`G${f.generation} selection · ${proposals.length} proposed · ${kept.length} accepted · ${rejected.length} rejected`,'sub'));
+        if(rejected.length) lane.append(links(r,rejected.map(c=>c.id)));
+      }
+    }
+    const gone=prior.filter(x=>!group.includes(x));
+    if(gone.length) lane.append(node('div','Displaced','label bad'),links(r,gone));
+    if(work.length || !f){
+      const proposed=work.filter(c=>c.origin===i).sort((a,b)=>a.slot-b.slot),queue=node('div',null,'tiles');
+      for(const c of proposed) queue.append(tile(r,c,c.status??'queued',true));
+      // Only recorded births belong in this queue; uneven batches are legal.
+      lane.append(node('div',f?'Proposed children · provisional':'Pending founders','label warn'),queue);
+    }
+    el.append(lane);
+  });
+}
+function inspector(r,f){
+  const el=$('inspect'),scroll=el.scrollTop,previous=el.dataset.id,c=r.candidates[id];
+  const expanded=previous===id?[...el.querySelectorAll('details')].map(d=>d.open):[];
+  el.dataset.id=id;el.replaceChildren(node('div','Candidate inspector','label'));
+  if(!c){el.append(para('Select a candidate to pin its identity across frames.','sub'));return}
+  const head=node('div',null,'spread'),where=locations(f,id),provisional=c.born>generation(r);
+  head.append(node('h2',`${id} · G${c.born}`),button('Unpin',()=>{id='';render(false)}));el.append(head);
+  el.append(para(`Born on ${letter(c.origin)} · ${c.operator??'operator unknown'} · ${provisional?'Provisional · '+(c.status??'queued'):where.length?'Lives on '+where.join(', '):'No current residence'}`,'bright'));
+  if(provisional) el.append(para('Selection pending.','warn'));
+  const metrics=node('div',null,'stats');
+  stats(metrics,[['Sharpe',fmt(c.sharpe)],['Calmar',fmt(c.calmar)],['Portfolio Δ',bp(c.bp)],['Parent overlap',pct(c.overlap)]]);el.append(metrics);
+  el.append(para(`Whole portfolio vs incumbent · Holdings overlap vs first parent${c.cache?' · Cached evaluation':''}`,'sub'));
+  const origin=r.founders?.find(x=>x.id===id);
+  if(origin) el.append(para(`Founder · ${origin.name??id} · ${origin.source} · ${origin.key}. Gold underlines mark living descendants.`));
+  if(c.sourceUid) el.append(para(`Archive import from ${c.sourceUid} · See the archive family for prior campaigns.`,'warn'));
+  if(origin?.projected?.length) el.append(para(`Projected fields: ${origin.projected.join(', ')}`,'warn'));
+  if(c.variantOf) el.append(para(`Generation-zero variant of ${c.parents[0]}.`));
+  el.append(para(`${(bundle??db).campaign}/${r.arm}/${r.seed}/${id}`,'mono'));
+  const rank=f?.decisions?.filter(x=>x.id===id)??[];
+  el.append(para(`Penalized Sharpe & Calmar: ${c.fitness?.map(x=>fmt(x,4)).join(' / ')??'not measured'} · ${provisional?'pending':!f?.frontier?'frontier unknown':f.frontier.includes(id)?'pooled frontier':'not on recorded frontier'}`,'sub'));
+  for(const x of rank)el.append(para(`${letter(x.island)} · ${x.kept?'Kept':'Not kept'} · ${x.reason} · rank ${x.rank} · crowding ${x.crowding===null?'boundary':fmt(x.crowding)}`));
+  if(c.parents.length){
+    el.append(node('h3',c.variantOf?'Variant parent':`Parents · mating island ${letter(c.parentIsland)}`),links(r,c.parents));
+    const first=r.candidates[c.parents[0]];
+    const same=c.holdingsChanged===false || c.overlap===1 || (c.pattern!=null && c.pattern===first?.pattern);
+    const differs=first?Object.keys(c.genes).some(k=>c.genes[k]!==first.genes[k]):c.changes.length>0;
+    if(same && differs) el.append(para('Settings changed, identical holdings to the first parent.','warn'));
+    else el.append(para(`Holdings vs first parent: ${same?'identical':c.holdingsChanged || number(c.overlap)?'changed':'unknown'}. Trades changed: ${value(c.tradeChanged??undefined)}.`,'sub'));
+  }
+  for(const p of unique(c.parents)){
+    const other=r.candidates[p];if(!other) continue;
+    const delta=k=>number(c[k])&&number(other[k])?c[k]-other[k]:null;
+    el.append(para(`vs ${p} · Δ Sharpe ${fmt(delta('sharpe'),3)} · Δ Calmar ${fmt(delta('calmar'),3)} · ${bp(delta('bp'))}`,'sub'));
+  }
+  const kids=children(r,id);
+  if(kids.length) el.append(node('h3',`Children · ${kids.length}`),links(r,kids.map(x=>x.id)));
+  const parent=r.candidates[c.parents[0]];
+  if(parent){
+    const diff=Object.entries(c.genes).filter(([k,v])=>parent.genes[k]!==v).map(([k,v])=>`${k.split('.').pop()}: ${value(parent.genes[k])} → ${value(v)} (${c.mutation?.effective?.includes(k)?'mutation / activation':c.inheritance?.[k]??'unknown'})`);
+    el.append(node('h3',`Changes from ${parent.id}`),para(diff.join(' · ') || 'Same effective configuration.'));
+  }
+  const note=c.mutation?.noOp?'Attempted '+c.mutation.attempted.map(k=>k.split('.').pop()).join(' · ')+', no effective change.':'No edits recorded';
+  el.append(node('h3',c.born===0?'Differences from incumbent':'Mutation after crossover'),para(c.changes.join(' · ') || (c.born===0?'Starting configuration':note),'sub'));
+  const rows=Object.entries(c.genes).map(([k,v])=>[k.replace(/^[^.]+\./,'').replaceAll('_',' '),...c.parents.map(p=>value(r.candidates[p]?.genes[k])),value(v)]);
+  el.append(table(['Setting',...c.parents,id],rows));
+  if(c.parents.length){
+    const d=node('details');d.append(node('summary','Field inheritance & mutation'));
+    d.append(table(['Field','Source','Crossed','Final'],Object.entries(c.genes).map(([k,v])=>[k,value(c.inheritance?.[k]),value(c.mutation?.before?.[k]),value(v)])));
+    d.append(para('Unknown means no origin was logged. Ancestry alone does not prove inheritance.','sub'));
+    if(c.mutation) d.append(details('Operations, activation & repairs',c.mutation));
+    el.append(d);
+  }
+  const history=node('div',null,'list');
+  for(const [i,s] of r.frames.entries()){
+    const before=locations(r.frames[i-1],id),after=locations(s,id),ds=s.decisions?.filter(d=>d.id===id)??[],ms=s.moves?.filter(m=>[m.id,m.out].includes(id))??[];
+    if(before.join()===after.join() && !ds.length && !ms.length) continue;
+    history.append(button(stamp(s),()=>seek(i,id),'link'),para(`Residence: ${after.join(', ')||'none'}`,'sub'));
+    for(const d of ds) history.append(para(decision(d),'sub'));
+    for(const m of ms) history.append(move(r,m));
+  }
+  el.append(node('h3','Selection & residence'),history.childNodes.length?history:para('No decisions recorded yet.','sub'));
+  const a=ancestry(r,id);el.append(node('h3',`Known founders · ${a.length}`),links(r,a));
+  el.append(details('Ledger identity & measurements',{runId:r.runId,arm:r.arm,seed:r.seed,...c}));
+  if(previous===id){el.querySelectorAll('details').forEach((d,i)=>d.open=!!expanded[i]);el.scrollTop=scroll}
+  else el.scrollTop=0;
+}
+function founders(r,f){
+  const el=$('founders'),currentIds=unique(idsOf(f)),all=Object.values(r.candidates).filter(c=>c.born===0);
+  const families=new Map(Object.keys(r.candidates).map(x=>[x,ancestry(r,x)]));
+  const log=r.frames.flatMap(s=>s.members.flatMap((xs,i)=>xs.map(x=>[x,letter(i)])));
+  let represented=0;
+  const rows=all.sort((a,b)=>a.origin-b.origin||a.slot-b.slot).map(c=>{
+    const item=r.founders?.find(x=>x.id===c.id),family=x=>families.get(x)?.includes(c.id),survivors=currentIds.filter(family);
+    if(survivors.length) represented++;
+    const reached=unique(log.filter(([x])=>family(x)).map(([,i])=>i));
+    return [`${letter(c.origin)} · ${c.slot+1}`,link(r,c.id),item?details(`${item.name??c.id} · ${item.source}`,item):'unknown',locations(f,c.id).join(', ')||'—',reached.join(', ')||'—',links(r,survivors.filter(x=>x!==c.id))];
+  });
+  const counts=unique(all.map(c=>c.source)).map(source=>`${all.filter(c=>c.source===source).length} ${source}`);
+  const flags=Object.keys(all[0]?.genes??{}).filter(k=>all.some(c=>typeof c.genes[k]==='boolean'));
+  const coverage=flags.map(k=>`${k.split('.').pop()}: ${all.filter(c=>c.genes[k]===true).length} on / ${all.filter(c=>c.genes[k]===false).length} off`);
+  const expanded=[...el.querySelectorAll('details')].map(d=>d.open);
+  el.replaceChildren(node('h2',f?`Founders still represented · ${represented} / ${all.length}`:'Founder survival pending'),para('Exact survival tracks the original ID. Descendants can represent multiple founders; copies and shared paths count once per family. Open a source for its recorded settings.','sub'),table(['Slot','Founder','Source','Original on','Family reached','Living descendants'],rows));
+  const intro=node('div',null,'spaced');
+  intro.append(node('h3',`Random seed ${r.seed} · ${all.length} founders · ${unique(all.map(c=>c.configId)).length} distinct configurations`));
+  if(r.founders?.length){
+    intro.append(para(counts.join(' · '),'bright'),para(coverage.join(' · '),'sub'));
+    const imports=all.filter(c=>c.sourceUid);
+    intro.append(para(`${imports.length} historical instances · ${unique(imports.map(c=>c.sourceUid)).length} distinct source individuals. Archive imports are new individuals, not necessarily new genomes.`));
+    if(imports.length){
+      const represented=imports.filter(c=>currentIds.some(x=>families.get(x)?.includes(c.id)));
+      const originals=imports.filter(c=>currentIds.includes(c.id));
+      const descendants=currentIds.filter(x=>imports.some(c=>c.id!==x && families.get(x)?.includes(c.id)));
+      if(f) intro.append(para(`${originals.length} imported IDs resident · ${unique(represented.map(c=>c.sourceUid)).length} historical sources represented · ${descendants.length} distinct living descendants.`,'bright'),links(r,descendants));
+      intro.append(table(['Imported ID','Historical source','Known through','Living descendants'],imports.map(c=>[
+        link(r,c.id),c.sourceUid,r.founders.find(item=>item.id===c.id)?.knownThrough,
+        links(r,currentIds.filter(x=>x!==c.id && families.get(x)?.includes(c.id)))
+      ])));
+    }
+    const starts=new Set(all.map(c=>c.configId));
+    const novel=unique(Object.values(r.candidates).filter(c=>c.born>0 && c.born<=generation(r) && !starts.has(c.configId)).map(c=>c.configId));
+    intro.append(para(`${novel.length} distinct committed offspring genomes absent from these founders. Archive-wide novelty and retention are not inferred from the campaign ledger.`,'sub'));
+    const grid=node('div',null,'row');
+    for(const [i,role] of r.roles.entries()){
+      const group=all.filter(c=>c.origin===i),box=node('section',null,'box lane spaced');
+      box.style.setProperty('--tone',colors[i]);box.append(node('h3',`Island ${letter(i)} · ${role}`),links(r,group.map(c=>c.id)));grid.append(box);
+    }
+    intro.append(grid);
+    const chosen=r.founders.find(x=>x.id===id);
+    if(chosen){
+      const base=r.founders.find(x=>x.source==='incumbent');
+      const diffs=Object.entries(chosen.diff??{}).map(([k,x])=>`${k.split('.').pop()}: ${value(base?.genes?.[k])} → ${value(x)}`);
+      const alive=currentIds.filter(x=>x!==id && families.get(x)?.includes(id));
+      intro.append(node('h3',`${id} · ${chosen.source} · ${chosen.key}`),para(diffs.join(' · ') || (chosen.source==='incumbent'?'Exact incumbent.':'No recorded differences.')),node('h3',`Living descendants · ${alive.length}`),links(r,alive));
+    }
+  }else intro.append(para('No source manifest recorded.'));
+  el.prepend(intro);el.querySelectorAll('details').forEach((d,i)=>d.open=!!expanded[i]);
+
+}
+function metrics(r,f){
+  const el=$('metrics'),cs=unique(idsOf(f)).map(x=>r.candidates[x]);
+  el.replaceChildren(node('h2','Fitness & behavior · unique residents'));
+  if(!f){el.append(para('Awaiting a committed population.'));return}
+  const measured=k=>cs.filter(c=>c[k]!=null).map(c=>c[k]);
+  const patterns=k=>`${unique(measured(k)).length} distinct / ${measured(k).length} measured`;
+  el.append(para(`Holdings · ${patterns('pattern')} · Trade histories · ${patterns('tradePattern')}`),
+    para(`Mean stock-session Jaccard distance within islands ${fmt(f.within,3)} · between islands ${fmt(f.between,3)}. Copies count in distances, not in the table.`,'sub'));
+  el.append(table(['ID','Sharpe','Calmar','Penalized S / C','Portfolio','Δ vs base','Max DD','Turnover','Trades','Exposure','Concentration','Parent overlap','Trades vs parent'],
+    cs.map(c=>[link(r,c.id),fmt(c.sharpe),fmt(c.calmar),c.fitness?.map(x=>fmt(x,3)).join(' / '),pct(c.portfolio),bp(c.bp),pct(c.drawdown),fmt(c.turnover),c.trades,pct(c.exposure),pct(c.concentration),pct(c.overlap),c.tradeChanged==null?'—':c.tradeChanged?'changed':'same'])));
+  el.append(para('Parent overlap uses first-parent holdings. Trade histories are compared by exact fingerprint, not fractional overlap.','sub'));
+  for(const k of ['pattern','tradePattern']){
+    const groups=new Map();
+    for(const c of cs) if(c[k]!=null){if(!groups.has(c[k])) groups.set(c[k],[]);groups.get(c[k]).push(c.id)}
+    el.append(node('h3',k==='pattern'?'Matching holdings':'Matching trades'));
+    const copies=[...groups.values()].filter(a=>a.length>1);
+    if(!copies.length) el.append(para('No recorded matches.','sub'));
+    for(const matches of copies) el.append(links(r,matches));
+  }
+  el.append(node('h3',`Pooled Pareto frontier · HV ${fmt(f.hv,3)}`),links(r,f.frontier??[]));
+}
+function genetics(r,f){
+  const el=$('genetics'),cs=unique(idsOf(f)).map(x=>r.candidates[x]);
+  el.replaceChildren(node('h2','Genetics · unique residents'));
+  if(!f){el.append(para('Awaiting a committed population.'));return}
+  const births=Object.values(r.candidates).filter(c=>c.born>0 && c.born<=f.generation);
+  const traces=births.map(c=>c.mutation).filter(m=>Array.isArray(m?.effective));
+  const fields=unique(cs.flatMap(c=>Object.keys(c.genes)));
+  const rows=fields.map(k=>{
+    const values=cs.map(c=>c.genes[k]).filter(x=>x!=null),num=values.length && values.every(number);
+    const steps=traces.map(m=>m.steps?.[k]).filter(number).map(Math.abs);
+    const range=num?`${fmt(Math.min(...values),4)} – ${fmt(Math.max(...values),4)}`:
+      values.some(x=>typeof x==='boolean')?`${values.filter(x=>x===true).length} on / ${values.filter(x=>x===false).length} off`:unique(values).join(', ');
+    return [k,values.length,unique(values).length,range||'—',traces.filter(m=>m.attempted?.includes(k)).length,
+      traces.filter(m=>m.effective.includes(k)).length,fmt(avg(steps),4)];
+  });
+  el.append(para(`Mutation counts through G${f.generation} · ${traces.length} measured / ${births.length} offspring. Effective edits include switch activation and deactivation. Step size uses logged numeric steps only.`,'sub'),
+    table(['Field','Active','Distinct','Range / state','Attempted','Effective','Mean |step|'],rows),
+    node('h3','Convergence · repeated migrant IDs counted once'),
+    table(['Generation','Individuals','Genomes','Founders present','Founder families','Holdings patterns'],r.frames.map(s=>{
+      const ids=unique(idsOf(s)),members=ids.map(x=>r.candidates[x]);
+      return [stamp(s),ids.length,unique(members.map(c=>c.configId)).length,members.filter(c=>c.born===0).length,
+        unique(ids.flatMap(x=>ancestry(r,x))).length,unique(members.map(c=>c.pattern).filter(Boolean)).length];
+    })));
+}
+function compare(r,f){
+  const el=$('pair');el.replaceChildren();
+  const alternatives=runs().filter(x=>x.seed===r.seed && x.arm!==r.arm).map(x=>x.arm);
+  const other=alternatives.includes($('against').value)?$('against').value:alternatives[0];
+  options('against',alternatives,other);$('against').disabled=!alternatives.length;
+  if(!alternatives.length) el.append(para('No other recorded arm with this seed.','sub'));
+  for(const arm of [r.arm,...(other?[other]:[])]){
+    const source=runs().find(x=>x.arm===arm && x.seed===r.seed),box=node('div',null,'spaced');
+    let i=source?.frames.findIndex(s=>f && s.generation===f.generation && s.phase===f.phase)??-1;
+    // A non-migrating control has a single selection frame per generation.
+    if(source && f && i<0){
+      const equivalent=f.phase==='selected'?'before':'selected';
+      i=source.frames.findIndex(s=>s.generation===f.generation && s.phase===equivalent);
+    }
+    box.append(node('h3',`Arm ${arm} · Seed ${r.seed}`));
+    if(i<0) box.append(para('No matching committed generation recorded.','sub'));
+    else{
+      const s=source.frames[i],cs=residents(source,s);
+      box.append(para(stamp(s),'sub'),table(['Resident metric','Value'],[['Portfolio Δ',bp(avg(cs.map(c=>c.bp)))],['Sharpe',fmt(avg(cs.map(c=>c.sharpe)))],['Calmar',fmt(avg(cs.map(c=>c.calmar)))],['Distance',fmt(s.distance,3)],['Pooled archive HV',fmt(s.hv)]]));
+      s.members.forEach((xs,j)=>box.append(para(`${letter(j)} · ${source.roles[j]}: ${xs.join(' ')}`,'mono')));
+      box.append(button(`View ${arm}`,()=>{choose(source);seek(i,undefined,'islands')}));
+    }
+    el.append(box);
+  }
+}
+function events(r){
+  const el=$('events');el.replaceChildren();
+  for(let i=r.frames.length-1;i>=0;i--){
+    const f=r.frames[i];if(!isExchange(f)) continue;
+    const row=node('div',null,'row');row.append(`Generation ${f.generation}`);
+    if(r.frames[i-1]?.phase==='before' && r.frames[i-1].generation===f.generation) row.append(button('Before',()=>seek(i-1),'link'));
+    row.append(button('After',()=>seek(i),'link'));el.append(row);
+    for(const m of f.moves??[]) el.append(move(r,m));
+    if(!f.moves?.length) el.append(para('Move records missing.','warn'));
+  }
+  if(!el.childNodes.length) el.append(para('No exchanges recorded through this frame.','sub'));
+}
+function showWalk(r){
+  const el=$('walk');el.hidden=!walk;el.replaceChildren();if(!walk) return;
+  const head=node('div',null,'spread');head.append(node('h3','Migration walkthrough'),button('Close',()=>{walk=null;el.hidden=true}));el.append(head);
+  if(!walk.branch){el.append(para('No accepted copy with a recorded later child on the receiving island was found.','sub'));return}
+  const {branch,m,index:at,child}=walk,steps=node('div',null,'row');
+  const birth=x=>{
+    const c=r.candidates[x];if(!c) return;
+    const frame=r.frames.findIndex(s=>s.generation===c.born);if(frame<0) return;
+    steps.append(button(`G${c.born} · ${c.parents.length>1?c.parents.join(' + ')+' → ':c.born===0?'Founder ':''}${x}`,()=>seek(frame,x,'tree')));
+  };
+  for(const x of branch) birth(x);
+  if(r.frames[at]) steps.append(button(`G${r.frames[at].generation} · ${m.id} copied ${letter(m.from)} → ${letter(m.to)}`,()=>seek(at,m.id,'tree')));
+  birth(child.id);
+  if(!r.frames[at]) steps.append(button('Go to exchange',()=>seek(at,m.id,'tree')));
+  else if(!r.candidates[child.id]) steps.append(button('Follow to later child',()=>seek(current().frames.findIndex(s=>s.generation===child.born),child.id,'tree')));
+  el.append(steps,para('Follow the recorded path. Later steps appear as you advance the timeline. A transfer preserves the ID; only births add parent links.','sub'));
+}
+// Common axes for every run; loaded replay bounds are fixed, live bounds only expand.
+function limits(key,values,initial){
+  let [lo,hi]=chartBounds.get(key)??initial;
+  for(const n of values) if(number(n)){if(n<lo) lo=Math.floor(n);if(n>hi) hi=Math.ceil(n)}
+  chartBounds.set(key,[lo,hi]);return [lo,hi];
+}
+function svgNode(tag,attrs,text){
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+  if(text!=null) el.textContent=text;return el;
+}
+function chart(title,xrange,yrange){
+  const box=node('div'),svg=svgNode('svg',{viewBox:'0 0 400 225',class:'chart',role:'img','aria-label':title});
+  const x=v=>54+322*(v-xrange[0])/(xrange[1]-xrange[0]),y=v=>190-172*(v-yrange[0])/(yrange[1]-yrange[0]);
+  for(let i=0;i<=4;i++){
+    const a=xrange[0]+(xrange[1]-xrange[0])*i/4,b=yrange[0]+(yrange[1]-yrange[0])*i/4;
+    svg.append(svgNode('line',{x1:54,x2:376,y1:y(b),y2:y(b),stroke:'#30435b'}),svgNode('text',{x:47,y:y(b)+4,'text-anchor':'end'},+b.toFixed(2)),svgNode('text',{x:x(a),y:211,'text-anchor':'middle'},+a.toFixed(2)));
+  }
+  box.append(node('h3',title),svg);
+  function line(points,color){svg.append(svgNode('polyline',{points:points.map(([a,b])=>`${x(a)},${y(b)}`).join(' '),fill:'none',stroke:color,'stroke-width':2}))}
+  function point(a,b,color,name,radius=4,outline='none'){
+    const p=svgNode('circle',{cx:x(a),cy:y(b),r:radius,fill:color,stroke:outline,'stroke-width':2});
+    p.append(svgNode('title',{},`${name} · ${fmt(a)}, ${fmt(b)}`));svg.append(p);
+  }
+  return {box,line,point};
+}
+function charts(r,f){
+  const el=$('charts'),all=runs().flatMap(x=>Object.values(x.candidates)),frames=runs().flatMap(x=>x.frames);
+  const prior=JSON.stringify([...chartBounds]);
+  const sx=limits('sharpe',all.map(c=>c.sharpe),[-1,2]),cy=limits('calmar',all.map(c=>c.calmar),[-1,2]);
+  const rounds=limits('generation',frames.map(s=>s.generation),[0,1]),returns=limits('advantage',all.map(c=>c.bp),[-10,10]);
+  const raw=chart('Active Sharpe (x) × Calmar (y)',sx,cy),valid=c=>number(c?.sharpe) && number(c?.calmar);
+  const frontier=(f?.frontier??[]).map(x=>r.candidates[x]).filter(valid).sort((a,b)=>a.sharpe-b.sharpe);
+  const incumbent=r.founders?.find(x=>x.source==='incumbent')?.id;
+  const plotted=unique([...idsOf(f),...pending(r).map(c=>c.id),...frontier.map(c=>c.id),incumbent,id]).map(x=>r.candidates[x]).filter(valid);
+  raw.line(frontier.map(c=>[c.sharpe,c.calmar]),'#88e7da');
+  for(const c of plotted){
+    const color=colors[c.origin];raw.point(c.sharpe,c.calmar,c.born>generation(r)?'none':color,c.id,4,c.born>generation(r)?color:'none');
+    if(frontier.includes(c)) raw.point(c.sharpe,c.calmar,'none',c.id,6,'#88e7da');
+  }
+  for(const [x,size,color] of [[incumbent,9,'#ffcd70'],[id,12,'white']]){const c=r.candidates[x];if(valid(c)) raw.point(c.sharpe,c.calmar,'none',x,size,color)}
+  raw.box.append(para(`${plotted.length} measured points · Colors mark birth islands. Hollow: provisional. Mint: logged pooled frontier in raw coordinates. Gold: linked incumbent. White: selection.`,'sub'));
+  const grid=node('div',null,'charts');grid.append(raw.box);
+  const histories=r.frames.map(s=>[s.generation,avg(residents(r,s).map(c=>c.bp)),s.distance,s.hv]);
+  for(const [k,title,range,color] of [[1,'Mean portfolio advantage · bp',returns,colors[0]],[2,'Mean holdings distance',[0,1],colors[2]],[3,'Pooled archive hypervolume',limits('hv',frames.map(s=>s.hv),[0,100]),colors[1]]]){
+    const plot=chart(title,rounds,range);let previous=null,count=0;
+    for(const row of histories){
+      if(!number(row[k])){previous=null;continue}
+      const p=[row[0],row[k]];if(previous) plot.line([previous,p],color);plot.point(...p,color,title,3);previous=p;count++;
+    }
+    if(!count) plot.box.append(para('Not recorded yet.','sub'));grid.append(plot.box);
+  }
+  const expanded=prior!=='[]' && prior!==JSON.stringify([...chartBounds]);
+  el.replaceChildren(para(`${expanded?'Range expanded · ':''}Shared scales across arms. Generation on the horizontal axis; before and after share a round. Greater distance means less similar holdings.` ,expanded?'warn':'sub'),grid);
+}
+function render(auto=true){
+  const r=cursor(),f=r?.frames.at(-1),prev=r?.frames.at(-2),work=r?pending(r):[];
+  if(!r || !Object.hasOwn(r.candidates,id)) id=auto && r?(idsOf(f)[0]??work[0]?.id??''):'';
+  controls(r,f,work);$('layout').hidden=!r;
+  if(!r){$('walk').hidden=true;return}
+  saveHash(r);showWalk(r);summary(r,f,prev,work);inspector(r,f);events(r);
+  if(tab==='islands'){
+    const focus=document.activeElement,keep=focus?.dataset?.id,slot=focus?.closest?.('.lane')?.dataset.island;
+    board(r,f,prev,work);
+    if(keep && slot) $('board').querySelector(`[data-island="${slot}"] [data-id="${keep}"]`)?.focus({preventScroll:true});
+  }else $('board').replaceChildren();
+  if(tab==='tree'){
+    const key=[selected,index,id,live?db.seq:'replay',work.length].join('/');
+    if(key!==renderedTree && window.drawTree){window.drawTree($('tree'),r,index,id,pick);renderedTree=key}
+  }else{renderedTree='';$('tree').replaceChildren()}
+  if(tab==='founders') founders(r,f);else $('founders').replaceChildren();
+  if(tab==='metrics') metrics(r,f);else $('metrics').replaceChildren();
+  if(tab==='genetics') genetics(r,f);else $('genetics').replaceChildren();
+  if(tab==='compare') compare(r,f);else $('pair').replaceChildren();
+  if($('plots').open) charts(r,f);else $('charts').replaceChildren();
+}
+function play(){
+  if(live || timer){pause();render();return}
+  if(index>=lastIndex(current())) index=0;
+  frozen=null;
+  function step(){
+    timer=index<lastIndex(current())?setTimeout(()=>{index++;step()},1500/Number($('speed').value)):null;
+    render();
+  }
+  step();
+}
+for(const name of ['experiment','arm','seed']) $(name).onchange=()=>{
+  const options=runs().filter(r=>String(experiment(r))===$('experiment').value && (name==='experiment' || r.arm===$('arm').value));
+  choose(options.find(r=>String(r.seed)===$('seed').value)??options[0]);render();
+};
+$('island').onchange=()=>{island=$('island').value;if(island!=='') $('follow').checked=false;render()};
+$('against').onchange=()=>render();
+$('follow').onchange=()=>{if($('follow').checked) head();else render()};
+$('jump').onclick=head;$('play').onclick=play;
+$('replay').onclick=()=>{seek(0);play()};
+$('prev').onclick=()=>seek(index-1);$('next').onclick=()=>seek(index+1);
+$('timeline').oninput=e=>seek(Number(e.target.value));
+$('exchange').onclick=()=>seek(current().frames.findIndex((s,i)=>i>index && isExchange(s)));
+$('lastBefore').onclick=()=>seek(current().frames.findLastIndex(isExchange)-1);
+$('lastAfter').onclick=()=>seek(current().frames.findLastIndex(isExchange));
+$('example').onclick=()=>{
+  if(current() && !walkthrough(current())){
+    const dest=runs().find(run=>run.seed===current().seed && walkthrough(run))??runs().find(walkthrough);
+    if(dest) choose(dest);
+  }
+  walk=walkthrough(current())??{};
+  if(walk.branch) seek(current().frames.findIndex(s=>s.generation===walk.child.born),walk.child.id,'tree');else render();
+};
+$('plots').ontoggle=()=>{if($('plots').open && current()) render()};
+$('reduced').checked=matchMedia('(prefers-reduced-motion: reduce)').matches;
+$('reduced').onchange=()=>document.body.classList.toggle('quiet',$('reduced').checked);$('reduced').onchange();
+for(const b of $('tabs').querySelectorAll('[data-tab]')) b.onclick=()=>{tab=b.dataset.tab;render()};
+window.addEventListener('hashchange',()=>restoreHash(location.hash));
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const file=e.target.files[0];if(!file) return;
+  try{
+    const loaded=validate(JSON.parse(await file.text()));
+    if(!loaded.runs.length) throw Error('No runs in this replay.');
+    error('');initialHash=location.hash;bundle=loaded;chartBounds.clear();start();
+  }catch(err){error(`Cannot open replay: ${err.message}`)}
+  finally{e.target.value=''}
+};
+$('restore').onclick=()=>{bundle=null;initialHash='';chartBounds.clear();choose(db.active,true);render()};
+let resync=false;
+async function poll(){
+  const after=resync?0:db.seq,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
+  try{
+    const response=await fetch(`/events?after=${after}`,{cache:'no-store',signal:controller.signal,redirect:'error'});
+    if(!response.ok) throw Error('Offline');
+    const data=await response.json(),fresh=resync || !db.seq;
+    let target;
+    try{target=applyBatch(db,data,fresh)}catch(err){resync=true;throw err}
+    const changed=fresh || target.seq>after;
+    const reset=fresh && db.campaign!=null && db.campaign!==target.campaign;
+    db=target;resync=false;
+    if(changed && db.ts) lag=Math.max(0,Date.now()/1000-db.ts);
+    if(!bundle){
+      $('connection').textContent=`Connected · ${new Date().toLocaleTimeString()}`;
+      if(reset || (!selected && db.runs.length && live)) start();
+      else if(changed && live) head();
+      else if(changed){const r=cursor();controls(r,r?.frames.at(-1),r?pending(r):[])}
+      // The connection clock is the heartbeat. Leave the counters and any
+      // keyboard focus untouched if the ledger has not advanced.
+    }
+  }catch{
+    if(!bundle) $('connection').textContent=resync?'Sequence gap · Resyncing':'Disconnected · Retrying';
+  }finally{clearTimeout(timeout);setTimeout(poll,450)}
+}
+start();if(served) poll();
+})();
+</script>
+</body>
+</html>

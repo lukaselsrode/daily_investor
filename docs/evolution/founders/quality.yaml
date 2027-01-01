@@ -1,0 +1,4 @@
+name: Selective quality
+tags: [example, quality]
+candidate_selection:
+  min_quality_score: 0.32
