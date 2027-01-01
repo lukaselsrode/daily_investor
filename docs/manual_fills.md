@@ -33,7 +33,14 @@ BRK.B,sell,0.10,405,2026-01-05T15:00:00Z,,example-002
 
 Only `manual` rows are eligible to write. That label means no matching bot record was found, not proof you placed the order yourself. Check older trades against your statements. `bot` and `backfilled` are already accounted for; `probable_bot` is an uncertain historical match that is skipped. If a row looks wrong, stop before applying.
 
-CSV imports have no historical cost basis. For a sale without a known average purchase price, the report flags an estimate and records `was_loss=False`. This can miss a loss in later cooldown checks. Even Robinhood’s current average cost is not a reconstruction of the lots sold. Do not use these records as tax calculations.
+**Was a sale a loss?** The import compares the sale price with the average cost that Daily Investor stored at its last run before the sale, at most 35 days earlier. A stock split after the sale does not disturb this. Without a usable stored cost it takes today’s average cost at Robinhood. If that cannot settle it either, the result is unknown. This happens when:
+
+- the sale is in a CSV without `--broker robinhood` (the stored costs belong to the Robinhood account);
+- the last run never saw the stock, for example one bought and sold between two runs, or an ETF;
+- shares were bought between that run and the sale, and the sale price lies between the old cost and the price paid;
+- the price changed by a factor of 1.4 or more between that run and the sale, which can be a split.
+
+The preview lists such a sale with the reason. An unknown sale counts as a loss: Daily Investor waits out the longer cooldown and the 30-day wash-sale block before it buys the stock back, and `was_loss_estimate` stays empty. An average cost is not a reconstruction of the lots sold. Do not use these records as tax calculations.
 
 ## Avoid counting the same trade twice
 

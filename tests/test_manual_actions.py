@@ -340,6 +340,267 @@ def test_backfilled_sell_row_feeds_wash_sale_check(stores):
     assert history[NON_ETF] == (sell_day, True)
 
 
+def _stored_run(days_before_sale, cost, price, sold, symbol=NON_ETF):
+    """What `log_holding_decision` stores at a run: the broker's average cost and the price."""
+    from portfolio.outcome_tracker import record_decision_holding
+
+    record_decision_holding(
+        symbol, "HOLD", "HOLD", "HOLD", False, entry_price=cost, price=price, equity=10 * price,
+        timestamp=(sold - datetime.timedelta(days=days_before_sale)).isoformat(),
+    )
+
+
+def _import_sale(price, sold, holdings, *others, **kw):
+    """Import one sale; (mark, rebuy blocked for 30 days, cooldown counts a loss, report)."""
+    from portfolio.manager import PortfolioManager
+
+    fills = [_fill("s1", price=price, executed_at=sold.isoformat(), **kw), *others]
+    report = backfill_manual_actions(scan_manual_actions(fills), apply=True, holdings=holdings)
+    assert not report["errors"]
+    mark = load_manual_actions().set_index("order_id").loc["s1", "was_loss_estimate"]
+    manager = object.__new__(PortfolioManager)
+    return (
+        None if mark is pd.NA else bool(mark),
+        manager._check_wash_sale_risk(NON_ETF) is not None,
+        manager._load_sell_history()[NON_ETF][1],
+        report,
+    )
+
+
+@pytest.fixture
+def sold():
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)
+
+
+@pytest.mark.parametrize("all_sold", [True, False])
+@pytest.mark.parametrize("ratio", [1, 2, 1.5, 0.1])  # split after the sale; 0.1 = 1-for-10
+@pytest.mark.parametrize("price, loss", [(120, False), (80, True), (100, False)])
+def test_loss_mark_uses_the_cost_stored_before_the_sale(stores, sold, all_sold, ratio, price, loss):
+    """Cost 100 at the run 4 days before the sale; after the sale a split, then a later run."""
+    _stored_run(4, 100, 101, sold)
+    _stored_run(11, 130 if price > 100 else 70, 101, sold)  # older run, other cost, stored later
+    _stored_run(1, 500, 500, sold, symbol="QQQZ")
+    _stored_run(-2, 100 / ratio, 101 / ratio, sold)  # after the sale and the split
+    held = {} if all_sold else {NON_ETF: {"average_buy_price": 100 / ratio, "price": 101 / ratio}}
+    mark, blocked, cooldown_loss, report = _import_sale(price, sold, held)
+    assert (mark, blocked, cooldown_loss) == (loss, loss, loss)
+    assert not report["approximations"] and not report["notes"]
+
+
+@pytest.mark.parametrize("age, mark", [(34.9, False), (35.1, None), (-0.1, None)])
+def test_a_stored_cost_must_be_recent_and_from_before_the_sale(stores, sold, age, mark):
+    _stored_run(age, 100, 110, sold)
+    got, blocked, _, report = _import_sale(120, sold, {})
+    assert got is mark and blocked == (mark is None)
+    assert mark is False or "35 days" in report["approximations"][0]
+
+
+@pytest.mark.parametrize("price, bought_at, mark", [
+    (120, 110, False),  # above the old cost and the price paid
+    (95, 110, True),  # below both
+    (105, 110, None),  # between them: depends on the number of shares
+    (85, 80, None),
+])
+def test_a_purchase_between_the_run_and_the_sale(stores, sold, price, bought_at, mark):
+    _stored_run(4, 100, 101, sold)
+    day = datetime.timedelta(days=1)
+    buys = [
+        _fill("b1", side="buy", price=bought_at, executed_at=(sold - day).isoformat()),
+        _fill("b0", side="buy", price=300, executed_at=(sold - 9 * day).isoformat()),  # in the cost
+        _fill("b2", side="buy", price=10, executed_at=(sold + day).isoformat()),  # after the sale
+    ]
+    got, blocked, *_ = _import_sale(price, sold, {}, *buys)
+    assert got is mark and blocked == (mark is not False)
+
+
+def test_a_purchase_while_the_run_was_at_work_counts(stores, sold):
+    """The run reads the cost first and stores it at its end."""
+    sold = sold.replace(hour=20)
+    run = sold.replace(hour=16)
+    _stored_run(4 / 24, 100, 101, sold)
+    buy = _fill("b1", side="buy", price=130, executed_at=run.replace(hour=15).isoformat())
+    assert _import_sale(110, sold, {}, buy)[0] is None
+
+
+def test_a_purchase_the_import_does_not_hold(stores, sold):
+    """A CSV can lack the bot's own purchase, which buy_history knows without a price."""
+    _stored_run(4, 100, 101, sold)
+    bought = (sold - datetime.timedelta(days=2)).strftime("%Y-%m-%d")
+    (stores / "buy_history.csv").write_text(f"symbol,bought_date\n{NON_ETF},{bought}\n")
+    got, _, _, report = _import_sale(120, sold, None)
+    assert got is None and "not in this import" in report["approximations"][0]
+
+
+# Run on Mon 2 Nov 2026 at 15:00 UTC. Sale on Tue 10 Nov at 18:00. Cost 100, sale price 120.
+# on_record: days in buy_history; fills: (day, hour, minute, price, source) in the import.
+@pytest.mark.parametrize("on_record, fills, mark", [
+    # a purchase on record is missing from the import
+    ([4, 5], [(4, 15, 0, 90, "robinhood"), (4, 16, 0, 90, "robinhood")], None),
+    ([4, 5], [(5, 15, 0, 90, "robinhood"), (5, 16, 0, 90, "robinhood")], None),
+    ([4], [(4, 15, 0, 90, "example")], None),  # bought at another broker
+    ([4, 4], [(4, 15, 0, 90, "robinhood"), (6, 15, 0, 90, "robinhood")], None),
+    ([5], [(4, 15, 0, 90, "robinhood")], None),  # a fill is never before its order
+    ([4], [(6, 15, 0, 90, "robinhood")], None),  # two days later is another order
+    ([10, 11], [(11, 15, 0, 90, "robinhood")], None),  # the fill of the 11th is not the one of the 10th
+    # complete
+    ([4], [(4, 15, 0, 90, "robinhood"), (4, 15, 1, 91, "robinhood"), (4, 16, 0, 92, "robinhood")], False),
+    ([4, 4], [(4, 15, 0, 90, "robinhood"), (4, 16, 0, 90, "robinhood")], False),
+    ([4], [(5, 0, 5, 90, "robinhood")], False),  # filled after midnight UTC
+    ([7], [(9, 14, 30, 90, "robinhood")], False),  # ordered on Saturday, filled on Monday
+    ([6], [(9, 14, 30, 90, "robinhood")], False),  # ordered on Friday evening
+    ([4, 5], [(4, 15, 0, 90, "robinhood"), (5, 15, 0, 90, "robinhood")], False),
+    ([4], [(4, 15, 0, 90, "robinhood"), (5, 15, 0, 90, "robinhood")], False),  # one not on record
+    ([10], [(10, 19, 0, 300, "robinhood")], False),  # bought an hour after the sale
+    ([10], [(11, 15, 0, 300, "robinhood")], False),  # ordered on the day of the sale, filled later
+    ([12], [], False),  # a later purchase is not this sale's business
+])
+def test_purchases_on_record_are_compared_by_day(stores, on_record, fills, mark):
+    def at(day, hour=0, minute=0):
+        return datetime.datetime(2026, 11, day, hour, minute, tzinfo=datetime.timezone.utc)
+
+    sold = at(10, 18)
+    _stored_run(8.125, 100, 101, sold)
+    rows = "".join(f"{NON_ETF},{at(day):%Y-%m-%d}\n" for day in on_record)
+    (stores / "buy_history.csv").write_text("symbol,bought_date\n" + rows)
+    buys = [
+        _fill(f"b{i}", side="buy", price=price, executed_at=at(*when).isoformat(), source=source)
+        for i, (*when, price, source) in enumerate(fills)
+    ]
+    sale = _fill("s1", price=120, executed_at=sold.isoformat())
+    backfill_manual_actions(scan_manual_actions([sale, *buys]), apply=True, holdings={})
+    got = load_manual_actions().set_index("order_id").loc["s1", "was_loss_estimate"]
+    assert (None if got is pd.NA else bool(got)) is mark
+
+
+def test_a_sale_between_the_run_and_the_sale_changes_nothing(stores, sold):
+    _stored_run(4, 100, 101, sold)
+    earlier = (sold - datetime.timedelta(days=2)).isoformat()
+    assert _import_sale(99, sold, {}, _fill("s0", price=130, executed_at=earlier))[0] is True
+
+
+@pytest.mark.parametrize("run_price, ratio, price, part_left, all_gone", [
+    (120, 2, 62, False, None),  # 2:1 before the sale: cost 50, a gain
+    (120, 2, 45, True, None),
+    (120, 1.5, 82, False, None),  # cost 66.67
+    (50, 0.1, 510, True, None),  # 1-for-10: cost 1000, a loss that looks like a gain
+    (120, 1, 169, False, None),  # no split, a rise by 41%
+    (120, 1, 86, True, True),  # a fall by 28% is no split
+])
+def test_a_split_between_the_run_and_the_sale(
+    stores, sold, run_price, ratio, price, part_left, all_gone
+):
+    """The price shows it. Today's cost is then in the units of the sale, if shares are left."""
+    _stored_run(4, 100, run_price, sold)
+    for order, held, mark in (
+        ("s1", {}, all_gone),
+        ("s2", {NON_ETF: {"average_buy_price": 100 / ratio, "price": price}}, part_left),
+    ):
+        fill = _fill(order, price=price, executed_at=sold.isoformat())
+        scan = scan_manual_actions([fill]).assign(classification="manual")
+        backfill_manual_actions(scan, apply=True, holdings=held)
+        got = load_manual_actions().set_index("order_id").loc[order, "was_loss_estimate"]
+        assert (None if got is pd.NA else bool(got)) is mark
+
+
+@pytest.mark.parametrize("source, mark", [("robinhood", False), ("example", None), ("csv:x", None)])
+def test_stored_costs_belong_to_the_robinhood_account(stores, sold, source, mark):
+    _stored_run(4, 100, 101, sold)
+    got, blocked, *_ = _import_sale(120, sold, None, source=source)
+    assert got is mark and blocked == (mark is None)
+
+
+@pytest.mark.parametrize("broken", ["absent", "damaged", "no cost", "raises"])
+def test_import_without_a_readable_decision_ledger(stores, sold, broken, monkeypatch):
+    import portfolio.outcome_tracker as ot
+
+    path = ot._outcomes_path()
+    if broken == "damaged":
+        path.write_bytes(b"not a parquet file")
+    elif broken == "no cost":
+        _stored_run(4, None, 101, sold)
+    elif broken == "raises":
+        monkeypatch.setattr(ot, "load_outcomes", lambda: pd.DataFrame({"x": [1]}))
+    before = path.read_bytes() if path.exists() else None
+    mark, blocked, _, report = _import_sale(120, sold, {})
+    assert mark is None and blocked
+    assert len(report["notes"]) == 1 and "decision ledger" in report["notes"][0]
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+def test_the_import_never_writes_the_decision_ledger(stores, sold):
+    import portfolio.outcome_tracker as ot
+
+    _stored_run(4, 100, 101, sold)
+    before = ot._outcomes_path().read_bytes()
+    _import_sale(120, sold, {})
+    assert ot._outcomes_path().read_bytes() == before
+
+
+def test_the_cost_a_real_run_stores_is_the_one_used(stores, sold):
+    """Through the live logger, so a renamed column or a changed unit shows here."""
+    import portfolio.outcome_tracker as ot
+    from portfolio.decision_logger import log_holding_decision
+
+    held = {"price": "101.00", "average_buy_price": "100.0000", "equity": "505", "quantity": "5"}
+    log_holding_decision(
+        symbol=NON_ETF, holding=held, metrics_row=None, raw_decision={"should_sell": False},
+        executed=False, order_id=None, regime="neutral", buy_context_row=None, agg_df=None,
+    )
+    rows = ot.load_outcomes()
+    assert len(rows) == 1
+    rows["timestamp"] = (sold - datetime.timedelta(days=2)).replace(microsecond=0).isoformat()
+    ot._save_outcomes(rows)
+    _stored_run(3, 200, 101, sold)  # older, and with another timestamp format
+    assert _import_sale(99, sold, {})[0] is True
+    assert ma._stored_costs()["when"].notna().all() and len(ma._stored_costs()) == 2
+
+
+@pytest.mark.parametrize("sold_at, ratio, cost, now, mark", [
+    (80, 1, 100, 85, True),
+    (120, 1, 100, 118, False),
+    (120, 1, 100, 110, False),  # fell by 8%
+    (120, 1, 100, 100, None),  # a real fall, or 6:5
+    (80, 2, 100, 41, None),
+    (80, 1.5, 100, 55, None),
+    (95, 1.2, 100, 80, None),
+    (120, 2, 100, 60, None),
+    (120, 0.1, 100, 1200, True),  # reverse split: looks like a loss, errs towards no buy-back
+    (80, 1, None, 80, None),  # all sold
+    (120, 1, 100, None, None),  # no price
+])
+def test_loss_mark_when_the_cost_may_have_changed(stores, sold_at, ratio, cost, now, mark):
+    """Bought at 100, part sold by hand 5 days ago, a split of `ratio` after that, import today."""
+    from portfolio.manager import PortfolioManager
+
+    sold = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)
+    held = {NON_ETF: {"average_buy_price": str(cost / ratio), "price": now}} if cost else {"OTHER": {}}
+    fill = _fill("s1", price=sold_at, executed_at=sold.isoformat())
+    report = backfill_manual_actions(scan_manual_actions([fill]), apply=True, holdings=held)
+    stored = load_manual_actions().set_index("order_id").loc["s1", "was_loss_estimate"]
+    assert (None if stored is pd.NA else bool(stored)) is mark
+    assert len(report["approximations"]) == (mark is None) and not report["errors"]
+    manager = object.__new__(PortfolioManager)
+    assert manager._load_sell_history()[NON_ETF][1] is (mark is not False)
+    assert (manager._check_wash_sale_risk(NON_ETF) is not None) == (mark is not False)
+
+
+@pytest.mark.parametrize("days_ago, mark", [(8, False), (2, None)])
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_purchase_after_the_sale_changes_the_cost(stores, days_ago, mark, registered):
+    """Sold at 80 with cost 100, then bought lower by hand or by the bot: today's cost is 75."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    when = {d: (now - datetime.timedelta(days=d)).isoformat() for d in (5, days_ago, 9)}
+    if registered:
+        record_bot_order("b1", NON_ETF, "buy", placed_at=when[days_ago])
+    fills = [_fill("s1", price=80, executed_at=when[5]),
+             _fill("b1", side="buy", price=72, executed_at=when[days_ago]),
+             _fill("b0", side="buy", price=100, executed_at=when[9])]
+    backfill_manual_actions(scan_manual_actions(fills), apply=True,
+                            holdings={NON_ETF: {"average_buy_price": 75, "price": 79}})
+    stored = load_manual_actions().set_index("order_id").loc["s1", "was_loss_estimate"]
+    assert (None if stored is pd.NA else bool(stored)) is mark
+
+
 # ---------------------------------------------------------------------------
 # ETF membership (live config list)
 # ---------------------------------------------------------------------------
@@ -421,13 +682,15 @@ def test_was_loss_with_and_without_holdings(stores):
         _fill("s-gain", NON_ETF, "sell", price=110.0),
         _fill("s-unknown", "QQQZ", "sell", price=90.0),  # not in holdings
     ]
-    holdings = {NON_ETF: {"average_buy_price": 100.0}}
+    holdings = {NON_ETF: {"average_buy_price": 100.0, "price": 120.0}}
     report = backfill_manual_actions(scan_manual_actions(fills), apply=True, holdings=holdings)
 
     ledger = load_manual_actions().set_index("order_id")
     assert bool(ledger.loc["s-loss", "was_loss_estimate"]) is True
     assert bool(ledger.loc["s-gain", "was_loss_estimate"]) is False
-    assert bool(ledger.loc["s-unknown", "was_loss_estimate"]) is False
+    assert ledger.loc["s-unknown", "was_loss_estimate"] is pd.NA
+    sells = pd.read_csv(stores / "sell_history.csv").set_index("symbol")
+    assert bool(sells.loc["QQQZ", "was_loss"]) is True, "unknown counts as a loss"
     assert len(report["approximations"]) == 1
     assert "QQQZ" in report["approximations"][0]
 
@@ -445,7 +708,7 @@ def test_ledger_was_loss_nullable_boolean_and_disk_format(stores):
         _fill("s-gain2", NON_ETF, "sell", price=20.0, executed_at="2026-12-21T15:30:00+00:00"),
     ]
     backfill_manual_actions(
-        scan_manual_actions(fills), apply=True, holdings={NON_ETF: {"average_buy_price": 10.0}}
+        scan_manual_actions(fills), apply=True, holdings={NON_ETF: {"average_buy_price": 10.0, "price": 20.0}}
     )
     col = load_manual_actions().set_index("order_id")["was_loss_estimate"]
     assert str(col.dtype) == "boolean"
@@ -804,7 +1067,7 @@ def test_second_same_day_sell_with_loss_appends_the_loss_flag(stores):
     sell_day = datetime.date.today() - datetime.timedelta(days=5)
     gain = _fill("s-gain", NON_ETF, "sell", price=120.0, executed_at=f"{sell_day}T15:00:00+00:00")
     loss = _fill("s-loss", NON_ETF, "sell", price=80.0, executed_at=f"{sell_day}T19:00:00+00:00")
-    holdings = {NON_ETF: {"average_buy_price": 100.0}}
+    holdings = {NON_ETF: {"average_buy_price": 100.0, "price": 120.0}}
     r1 = backfill_manual_actions(scan_manual_actions([gain]), apply=True, holdings=holdings)
     assert r1["processed"] == ["s-gain"]
     r2 = backfill_manual_actions(scan_manual_actions([loss]), apply=True, holdings=holdings)
@@ -829,7 +1092,7 @@ def test_loss_then_gain_same_day_never_downgrades_the_loss(stores):
     """F4: a False is never appended over an existing True at the same key."""
     from portfolio.manager import PortfolioManager
 
-    holdings = {NON_ETF: {"average_buy_price": 100.0}}
+    holdings = {NON_ETF: {"average_buy_price": 100.0, "price": 120.0}}
     loss = _fill("s-loss", NON_ETF, "sell", price=80.0)
     gain = _fill("s-gain", NON_ETF, "sell", price=120.0, executed_at="2026-12-20T19:00:00+00:00")
     backfill_manual_actions(scan_manual_actions([loss]), apply=True, holdings=holdings)

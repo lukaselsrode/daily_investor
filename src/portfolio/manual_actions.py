@@ -81,9 +81,11 @@ WHAT A MANUAL FILL WRITES (apply=True)
 ──────────────────────────────────────
   SELL          → sell_history.csv row (symbol, sell_date, was_loss) with the
                   exact columns/semantics of PortfolioManager._record_sell_event.
-                  was_loss is BEST-EFFORT: price < holdings[symbol]
-                  ["average_buy_price"] when available, else False (the
-                  approximation is listed in the report).
+                  was_loss is BEST-EFFORT: price < the average cost the
+                  decision ledger stored at the last run before the sale
+                  (read only), else < today's average cost. Unknown is
+                  written as True and listed in the report: the longer
+                  cooldown and the wash-sale block apply.
   SELL non-ETF  → sleeve_tracker.log_exit_proceeds(..., etf_pct=0.0) — manual
                   proceeds stay in cash.
   BUY  non-ETF  → buy_history.csv row (symbol, bought_date) with the exact
@@ -125,6 +127,7 @@ import functools
 import json
 import logging
 import os
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -175,6 +178,17 @@ _LEDGER_COLS = [
 ]
 
 _HEURISTIC_WINDOW_DAYS = 1  # ±1 calendar day for probable_bot matching
+
+# A sale price this far above today's price can mean a stock split since the sale, which also lowers
+# the average cost and would hide a loss. The smallest usual split (6:5) lowers the price by 1.2.
+_SPLIT_DOUBT = 1.10
+
+# Stored costs (`_stored_verdict`). Runs are weekly, so 35 days survive four missed ones; an older
+# cost says little about the position that was sold.
+_COST_MAX_AGE = pd.Timedelta(days=35)
+# The sale price against the price stored with the cost: a factor beyond this can be a split in
+# between. Below 3:2 on purpose, and above what stocks usually move within a few weeks.
+_SPLIT_JUMP = 1.4
 
 _SELL_SLEEVE_EVENTS = ("exit_proceeds", "trim_proceeds", "harvest_proceeds")
 _BUY_SLEEVE_EVENTS = ("stock_buy", "etf_buy")
@@ -339,8 +353,6 @@ def _load_heuristic_sources(ledger: pd.DataFrame) -> dict[str, pd.DataFrame]:
     Legacy done rows without `history_row_appended` count as appended.
     Sleeve-event attribution is TOKEN-ONLY ([order:...] in notes).
     """
-    from collections import Counter
-
     removals: dict[str, Counter] = {"buy": Counter(), "sell": Counter()}
     for rec in ledger.to_dict("records"):
         if str(rec.get("status")) != "done":
@@ -639,13 +651,151 @@ def _append_ledger_row(row: dict) -> None:
     line.to_csv(path, mode="a", header=not path.exists(), index=False)
 
 
-def _estimate_was_loss(symbol: str, price: float, holdings: dict | None) -> tuple[bool, bool]:
-    """(was_loss, is_approximation). Best-effort: price < average_buy_price
-    when holdings carry one; else False and flagged approximate."""
-    avg = safe_float((holdings or {}).get(symbol, {}).get("average_buy_price"), 0.0) or 0.0
-    if avg > 0 and price > 0:
-        return bool(price < avg), False
-    return False, True
+def _stored_costs() -> pd.DataFrame:
+    """symbol, when, cost, price: the broker's average cost of each stock at each run, oldest first.
+
+    Read from the decision ledger (`decision_logger.log_holding_decision`), never written. Empty if
+    there is none or it cannot be read: an import must not fail over it."""
+    from portfolio.outcome_tracker import load_outcomes
+
+    try:
+        rows = load_outcomes()
+        rows = rows[rows["record_type"] == "holding"]
+        out = pd.DataFrame(
+            {
+                "symbol": rows["symbol"].astype(str),
+                "when": pd.to_datetime(
+                    rows["timestamp"], errors="coerce", utc=True, format="ISO8601"
+                ),
+                "cost": pd.to_numeric(rows["entry_price"], errors="coerce"),
+                "price": pd.to_numeric(rows["price"], errors="coerce"),
+            }
+        )
+        return out[out["when"].notna() & (out["cost"] > 0) & (out["price"] > 0)].sort_values("when")
+    except Exception as exc:
+        logger.warning("Could not read the stored costs: %s", exc)
+        return pd.DataFrame(columns=["symbol", "when", "cost", "price"])
+
+
+def _purchase_missing(
+    on_record: list[pd.Timestamp],
+    filled: list[pd.Timestamp],
+    start: pd.Timestamp,
+    sold: pd.Timestamp,
+) -> bool:
+    """Is a purchase on record (buy_history: order day, no price) not among the import's fills?
+
+    Each day on record needs a fill day of its own, with at least as many fills: the same day, or
+    up to the next weekday (an order can fill after midnight UTC, or wait over a weekend). Days just
+    after the sale are matched too, so that their fills cannot stand in for an earlier purchase."""
+    fills = Counter(when.normalize() for when in filled if when >= start)
+    until = sold.normalize() + pd.offsets.BDay(1)
+    for day, orders in sorted(Counter(d for d in on_record if start <= d <= until).items()):
+        match = min((f for f in fills if day <= f <= day + pd.offsets.BDay(1)), default=None)
+        if match is None or fills.pop(match) < orders:
+            return True
+    return False
+
+
+def _stored_verdict(
+    price: float,
+    executed: pd.Timestamp,
+    costs: pd.DataFrame,
+    buys: list[tuple[pd.Timestamp, float]],
+    buy_days: list[pd.Timestamp],
+) -> tuple[bool | None, str]:
+    """Loss or not against the cost stored at the last run before the sale (one symbol's data).
+
+    Both prices are in the units of their day, so a split after the sale changes nothing. A sale
+    does not change the average cost. A purchase in between does: the new average lies between the
+    stored cost and the prices paid, and only a sale price inside that range stays unknown."""
+    rows = costs[(costs["when"] <= executed) & (costs["when"] >= executed - _COST_MAX_AGE)]
+    if rows.empty or price <= 0:
+        return None, f"no cost stored in the {_COST_MAX_AGE.days} days before the sale"
+    last = rows.iloc[-1]
+    if not 1 / _SPLIT_JUMP < price / last["price"] < _SPLIT_JUMP:
+        return None, "the price jumped between the last run and the sale, which can be a split"
+    # From the start of the run's day: an order can fill while the run is still at work.
+    start = last["when"].normalize()
+    paid = [p for when, p in buys if start <= when <= executed]
+    missing = _purchase_missing(buy_days, [when for when, _ in buys], start, executed)
+    if missing or not all(p > 0 for p in paid):
+        return None, "bought before the sale at a price that is not in this import"
+    if price < min([last["cost"], *paid]):
+        return True, ""
+    if price >= max([last["cost"], *paid]):
+        return False, ""
+    return None, "bought between the last run and the sale"
+
+
+def _today_verdict(price: float, held: dict | None, bought_since: bool) -> tuple[bool | None, str]:
+    """Loss or not against TODAY'S average cost, for sales without a usable stored cost.
+
+    It is the cost at the sale unless shares were bought or split since. "No loss" is said only
+    when neither shows; a doubtful loss stays a loss."""
+    avg, now = (safe_float((held or {}).get(k), 0.0) or 0.0 for k in ("average_buy_price", "price"))
+    if not (avg > 0 and price > 0):
+        return None, "no average cost today"
+    if price < avg:
+        return True, ""
+    if bought_since:
+        return None, "bought again since the sale"
+    if price > now * _SPLIT_DOUBT:
+        return None, "the price is much lower now, which can be a split"
+    return False, ""
+
+
+def _loss_estimator(
+    scan_df: pd.DataFrame, holdings: dict | None, report: dict
+) -> Callable[[str, float, pd.Timestamp, str], tuple[bool | None, str]]:
+    """(symbol, price, executed, source) → (was_loss, or None if it cannot be known; why not)."""
+    sides = scan_df["side"].astype(str).str.lower()
+    buys: dict[str, list[tuple[pd.Timestamp, float]]] = {}  # from every fill, the bot's too
+    own_buys: dict[str, list[tuple[pd.Timestamp, float]]] = {}  # in the Robinhood account only
+    for fill in scan_df[sides == "buy"].to_dict("records"):
+        when = _parse_ts(fill.get("executed_at"))
+        if pd.notna(when):
+            paid = safe_float(fill.get("price"), 0.0) or 0.0
+            buys.setdefault(str(fill["symbol"]), []).append((when, paid))
+            if fill.get("source") == "robinhood":
+                own_buys.setdefault(str(fill["symbol"]), []).append((when, paid))
+    buy_days: dict[str, list[pd.Timestamp]] = {}  # purchases on record, which a CSV can lack
+    history = _read_history_csv(_buy_history_path(), "bought_date")
+    for rec in history.to_dict("records") if history is not None else []:
+        day = _parse_ts(rec["bought_date"])
+        if pd.notna(day):
+            buy_days.setdefault(rec["symbol"], []).append(day)
+
+    costs = _stored_costs()
+    sells = scan_df[(sides == "sell") & (scan_df["classification"] == "manual")]
+    if costs.empty and len(sells):
+        report["notes"].append(
+            "the decision ledger holds no readable purchase cost — sales are compared with "
+            "today's average cost, and a sale without one counts as a loss"
+        )
+
+    def estimate(
+        symbol: str, price: float, executed: pd.Timestamp, source: str
+    ) -> tuple[bool | None, str]:
+        mine = buys.get(symbol, [])
+        if source == "robinhood":
+            verdict, why = _stored_verdict(
+                price,
+                executed,
+                costs[costs["symbol"] == symbol],
+                own_buys.get(symbol, []),
+                buy_days.get(symbol, []),
+            )
+        else:  # the stored costs are those of the bot's own account
+            verdict, why = None, "not marked as a Robinhood trade"
+        if verdict is not None:
+            return verdict, ""
+        verdict, why_today = _today_verdict(
+            price, (holdings or {}).get(symbol), any(when > executed for when, _ in mine)
+        )
+        return verdict, "" if verdict is not None else f"{why}; {why_today}"
+
+    return estimate
 
 
 def _write_history_once(
@@ -785,9 +935,12 @@ def backfill_manual_actions(
     `pending` and is safely retried on the next run; already-done ids are
     skipped.
 
-    `holdings` (optional, {symbol: {"average_buy_price": ...}}) sharpens the
-    was_loss estimate for sells; without it was_loss defaults to False and the
-    approximation is listed in the report. Returns the report dict:
+    was_loss of a sell comes from the average cost stored at the last run
+    before it. Without a usable one, `holdings` (optional, {symbol:
+    {"average_buy_price": ..., "price": ...}}) decides. Where it cannot be
+    known, sell_history gets True (so the bot does not buy back), the ledger's
+    was_loss_estimate stays empty and the report lists it. Returns the report
+    dict:
 
         apply, n_manual, processed, skipped_already_processed, errors,
         skips (idempotent/same-day store skips), notes (e.g. same-day loss
@@ -839,6 +992,7 @@ def backfill_manual_actions(
         else set()
     )
     batch_seen: set[str] = set()
+    estimate_was_loss = _loss_estimator(scan_df, holdings, report)
 
     for row in manual.to_dict(orient="records"):
         order_id = str(row.get("order_id") or "")
@@ -886,11 +1040,13 @@ def backfill_manual_actions(
 
         try:
             if side == "sell":
-                was_loss_estimate, approx = _estimate_was_loss(symbol, price, holdings)
-                if approx:
+                was_loss_estimate, unknown = estimate_was_loss(
+                    symbol, price, executed, str(row.get("source") or "")
+                )
+                if was_loss_estimate is None:
                     report["approximations"].append(
-                        f"{symbol} {exec_date}: was_loss defaulted to False "
-                        f"(no average_buy_price in holdings)"
+                        f"{symbol} {exec_date}: sold at a loss or not is unknown ({unknown}) — "
+                        "treated as a loss, no buy-back for 30 days"
                     )
             if apply:
                 # Pending row FIRST: the retry marker must exist before any
@@ -910,7 +1066,7 @@ def backfill_manual_actions(
                     history_appended = _write_sell_history_once(
                         symbol,
                         exec_date,
-                        bool(was_loss_estimate),
+                        was_loss_estimate is not False,  # unknown counts as a loss
                         stores["sell_history"],
                         report,
                         problems,
