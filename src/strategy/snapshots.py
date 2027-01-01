@@ -707,9 +707,12 @@ def rescore_snapshots(
         if backfill_sparse and _stem_asof is not None:
             if _coverage(df, "pe_ratio") < 0.30:
                 if _fund_cache is None:
+                    from data.filing_availability import AVAILABILITY_RESEARCH
                     from data.fundamental_features import FundamentalsCache
 
-                    _fund_cache = FundamentalsCache()
+                    # Historical vintages: statements under the research availability
+                    # contract, never the vendor's raw filingDate stamp.
+                    _fund_cache = FundamentalsCache(AVAILABILITY_RESEARCH)
                 from data.fundamental_features import add_valuation_ratios_asof
 
                 cov = add_valuation_ratios_asof(df, _stem_asof, _fund_cache, fill_missing_only=True)
@@ -736,9 +739,10 @@ def rescore_snapshots(
             and ("roe_ttm" not in df.columns or overwrite_existing)
         ):
             if _fund_cache is None:
+                from data.filing_availability import AVAILABILITY_RESEARCH
                 from data.fundamental_features import FundamentalsCache
 
-                _fund_cache = FundamentalsCache()
+                _fund_cache = FundamentalsCache(AVAILABILITY_RESEARCH)
             from data.fundamental_features import add_fundamental_features
 
             cov = add_fundamental_features(df, _stem_asof, _fund_cache)

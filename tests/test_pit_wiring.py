@@ -141,12 +141,31 @@ def test_select_candidates_gate_uses_pit_daily_quality():
 # ---------------------------------------------------------------------------
 
 def _patch_timelines(monkeypatch, series: dict, dividends=None):
-    """Route FundamentalsCache reads to synthetic per-symbol timelines."""
+    """Route FundamentalsCache reads to synthetic per-symbol timelines.
+
+    The synthetic filers report in USD: timelines that do not say so are stamped as
+    grounded here (an unlabelled timeline is otherwise unknown, never assumed USD —
+    data.valuation_units; that case is covered in tests/test_valuation_units.py).
+    """
     import data.fundamental_features as ff
-    monkeypatch.setattr(ff, "_feature_timeline", lambda s: series.get(s))
+    from data.valuation_units import UNIT_OK
+
+    for frame in series.values():
+        for col in ("_pe_unit", "_pb_unit"):
+            if col not in frame:
+                frame[col] = UNIT_OK
+    monkeypatch.setattr(ff, "_feature_timeline", lambda s, *_policy: series.get(s))
     monkeypatch.setattr(
         ff.FundamentalsCache, "_load_dividends",
         staticmethod(dividends if dividends is not None else (lambda s: None)),
+    )
+    # Price-level contract (data.price_levels): keep the level series off the on-disk
+    # cache too. A synthetic payer has no vendor records to ground its cached close.
+    from data.price_levels import NO_DIVIDENDS, UNGROUNDED
+
+    monkeypatch.setattr(
+        ff, "_level_series_for",
+        lambda s, _closes: NO_DIVIDENDS if dividends is None or dividends(s) is None else UNGROUNDED,
     )
 
 

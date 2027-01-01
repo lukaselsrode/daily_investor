@@ -59,6 +59,13 @@ def _quarters(n: int):
     return [(d.year, f"Q{d.quarter}", d.strftime("%Y-%m-%d")) for d in _qdates(n)]
 
 
+def _period_end(filing_date: str) -> str:
+    """Period end of a seeded row: 30 days before its filing date. Research caches form a
+    trailing year only from rows whose period ends are consecutive (D07), so a row
+    without a period end can no longer enter a TTM window there."""
+    return (pd.Timestamp(filing_date) - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+
+
 def _seed_symbol(
     stmt_dir,
     symbol: str = "TST",
@@ -77,17 +84,20 @@ def _seed_symbol(
 ) -> None:
     qs = _quarters(n)
     _write(stmt_dir, "income-statement", symbol, [
-        {"fiscalYear": fy, "period": p, "filingDate": fd, "netIncome": ni, "revenue": rev,
+        {"fiscalYear": fy, "period": p, "filingDate": fd, "date": _period_end(fd),
+         "reportedCurrency": "USD", "netIncome": ni, "revenue": rev,
          "grossProfit": gp, "epsDiluted": eps, "weightedAverageShsOutDil": shares}
         for fy, p, fd in qs
     ])
     _write(stmt_dir, "cash-flow-statement", symbol, [
-        {"fiscalYear": fy, "period": p, "filingDate": fd, "operatingCashFlow": cfo,
+        {"fiscalYear": fy, "period": p, "filingDate": fd, "date": _period_end(fd),
+         "operatingCashFlow": cfo,
          "freeCashFlow": fcf, "commonDividendsPaid": -div_paid}
         for fy, p, fd in qs
     ])
     _write(stmt_dir, "balance-sheet-statement", symbol, [
-        {"fiscalYear": fy, "period": p, "filingDate": fd, "totalAssets": assets,
+        {"fiscalYear": fy, "period": p, "filingDate": fd, "date": _period_end(fd),
+         "reportedCurrency": "USD", "totalAssets": assets,
          "totalStockholdersEquity": equity, "totalDebt": debt}
         for fy, p, fd in qs
     ])

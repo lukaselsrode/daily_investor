@@ -84,7 +84,9 @@ def build_feature_matrix(symbols: list[str], grid: np.ndarray) -> dict[str, np.n
     out["div_growth_1y"] = np.full((n_d, n_s), np.nan)
     out["div_streak_quarters"] = np.full((n_d, n_s), np.nan)
 
-    cache = FundamentalsCache()
+    from data.filing_availability import AVAILABILITY_RESEARCH
+
+    cache = FundamentalsCache(AVAILABILITY_RESEARCH)
     max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
     gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
     t0 = time.time()

@@ -44,12 +44,18 @@ def _seed_statements(stmt_dir, symbol: str, last_filing: str = "2025-07-15", n: 
     inc, cf, bal = [], [], []
     for d in dates:
         fy, q = int(d[:4]), f"Q{pd.Timestamp(d).quarter}"
-        inc.append({"fiscalYear": fy, "period": q, "filingDate": d, "netIncome": 100.0,
+        # Period end 30 days before the filing: research caches form a trailing year only
+        # from rows whose period ends are consecutive (D07).
+        end = (pd.Timestamp(d) - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+        inc.append({"fiscalYear": fy, "period": q, "filingDate": d, "date": end,
+                    "reportedCurrency": "USD", "netIncome": 100.0,
                     "revenue": 1000.0, "grossProfit": 400.0, "epsDiluted": 1.0,
                     "weightedAverageShsOutDil": 100.0})
-        cf.append({"fiscalYear": fy, "period": q, "filingDate": d, "operatingCashFlow": 120.0,
+        cf.append({"fiscalYear": fy, "period": q, "filingDate": d, "date": end,
+                   "operatingCashFlow": 120.0,
                    "freeCashFlow": 90.0, "commonDividendsPaid": -30.0})
-        bal.append({"fiscalYear": fy, "period": q, "filingDate": d, "totalAssets": 4000.0,
+        bal.append({"fiscalYear": fy, "period": q, "filingDate": d, "date": end,
+                    "reportedCurrency": "USD", "totalAssets": 4000.0,
                     "totalStockholdersEquity": 2000.0, "totalDebt": 800.0})
     for kind, rows in (("income-statement", inc), ("cash-flow-statement", cf),
                        ("balance-sheet-statement", bal)):

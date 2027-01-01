@@ -3,9 +3,20 @@
 Computes the peer-3 quality inputs (profitability, cash generation, accruals, margins,
 leverage, share-count discipline) and income sustainability inputs (dividend coverage,
 growth, streak) strictly as-of a given date: a statement row is usable only if its
-`filingDate` was public STRICTLY BEFORE the as-of date (no same-day look-ahead), with
-restatements deduped by (fiscalYear, period) keeping the latest filing. The same call
-therefore serves today's ETL (`asof=today`) and historical snapshot rescoring.
+availability date (`_fd`) is STRICTLY BEFORE the as-of date (no same-day look-ahead),
+with restatements deduped by (fiscalYear, period) keeping the latest filing.
+
+Two availability policies (data.filing_availability), chosen by the caller through
+`FundamentalsCache(availability=...)`:
+  live (default)  `_fd` = the vendor's `filingDate`, as is. Today's ETL: whatever is in
+                  the cache has already been published.
+  research        historical / point-in-time callers (simulator panels, fundamentals_asof,
+                  snapshot back-fill): `_fd` = max(filingDate, acceptedDate), and a stamp
+                  less than 10 days after the period end (a vendor placeholder) is
+                  replaced by period end + a reporting-lag floor. Ordering, fiscal runs,
+                  TTM windows and the staleness clock all run on that one date.
+                  A trailing-year (TTM) figure is formed only from CONSECUTIVE periods
+                  (_window_contiguity); otherwise the last consecutive state is held.
 
 Also reconstructs valuation ratios (pe/pb/dividend_yield/market_cap) for snapshot
 vintages that never stored them, filling ONLY missing cells so Robinhood-sourced
@@ -27,7 +38,29 @@ import pandas as pd
 
 from core.progress import observe
 
+from .filing_availability import (
+    AVAILABILITY_LIVE,
+    AVAILABILITY_RESEARCH,
+    check_policy,
+    research_availability,
+)
 from .fmp_client import _asof_iso, _price_path, statement
+from .price_levels import (
+    LEVEL_REASONS,
+    LEVEL_UNGROUNDED,
+    NO_DIVIDENDS,
+    UNGROUNDED,
+    LevelSeries,
+    level_asof,
+    level_series,
+)
+from .valuation_units import (
+    UNIT_OK,
+    UNIT_REASONS,
+    currency_ids,
+    reasons_or_unknown,
+    unit_reasons,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +95,15 @@ _DIV_COVERAGE_CLIP = 5.0
 COVERAGE_WARN_THRESHOLD = 0.60
 
 
-def _statement_events(symbol: str, kind: str) -> pd.DataFrame | None:
-    """Keep every vintage. Even an amended filing was once the public version."""
+def _statement_events(
+    symbol: str, kind: str, availability: str = AVAILABILITY_LIVE
+) -> pd.DataFrame | None:
+    """Keep every vintage. Even an amended filing was once the public version.
+
+    `_fd` is the date the row becomes usable: the vendor's filingDate under the live
+    policy, the data.filing_availability contract under the research policy (which
+    also stamps `_avail_basis`).
+    """
     try:
         df = statement(symbol, kind, allow_fetch=False)
     except Exception:
@@ -72,10 +112,24 @@ def _statement_events(symbol: str, kind: str) -> pd.DataFrame | None:
         return None
     df = df.copy()
     df["_fd"] = pd.to_datetime(df["filingDate"], errors="coerce", format="mixed")
+    df["_end"] = pd.to_datetime(df.get("date"), errors="coerce", format="mixed")
+    if availability == AVAILABILITY_RESEARCH:
+        accepted = (
+            pd.to_datetime(df["acceptedDate"], errors="coerce", format="mixed").dt.normalize()
+            if "acceptedDate" in df
+            else pd.Series(pd.NaT, index=df.index)
+        )
+        period = df["period"] if "period" in df else pd.Series("", index=df.index)
+        avail, df["_avail_basis"] = research_availability(df["_end"], df["_fd"], accepted, period)
+        # Same dtype as the live stamp, so an untouched row is the same timestamp.
+        df["_fd"] = pd.Series(avail, index=df.index).astype(df["_fd"].dtype)
     df = df[df["_fd"].notna()]
     if df.empty:
         return None
-    df["_end"] = pd.to_datetime(df.get("date"), errors="coerce", format="mixed")
+    # Reporting currency PER ROW: a filer can change it between vintages, and a
+    # missing code is unknown, never the listing currency (data.valuation_units).
+    codes = df["reportedCurrency"] if "reportedCurrency" in df else [None] * len(df)
+    df["_ccy"] = currency_ids(list(codes))
     return df.sort_values("_fd", kind="stable").reset_index(drop=True)
 
 
@@ -102,6 +156,63 @@ def _periods_per_year(df: pd.DataFrame) -> int:
     if "date" not in df:
         return 4
     return _cadence({d.toordinal() for d in pd.to_datetime(df["date"], errors="coerce").dropna()})
+
+
+# ── Trailing-year window contiguity (research caches only) ───────────────────────
+# A TTM figure is the sum of the rows of ONE trailing year: four consecutive fiscal
+# quarters, or two consecutive halves for a half-year filer. "Consecutive" is read off
+# the period ends, not the labels (the vendor files halves as Q2/Q4, so a skipped label
+# proves nothing): every step between neighbouring period ends inside the window must
+# be one cadence step. The bands hold 52/53-week calendars (12-, 13-, 14- and 16-week
+# quarters: 84-112 days) and reject a missing period (a quarter step of ~182 days), a
+# stub period after a change of fiscal year end, and two rows on one period end.
+# There is no annual fallback: the cache has no full-year rows (4 names with yearly
+# spacing carry Q4 labels and cannot be told from a filer missing three quarters).
+_STEP_BAND_DAYS = {4: (70, 115), 2: (150, 215)}
+
+TTM_CONSECUTIVE = 0
+TTM_GAP = 1  # a step longer than one cadence step: a period is missing or not yet filed
+TTM_OVERLAP = 2  # a step shorter than one cadence step: duplicate period end or stub period
+TTM_NO_PERIOD_END = 3  # a row in the window has no period end, so nothing can be checked
+TTM_REASONS = {
+    TTM_CONSECUTIVE: "consecutive",
+    TTM_GAP: "gap_in_window",
+    TTM_OVERLAP: "duplicate_or_stub_period",
+    TTM_NO_PERIOD_END: "no_period_end",
+}
+
+
+def _window_contiguity(ends: pd.Series, ppy: int) -> tuple[np.ndarray, np.ndarray]:
+    """(run, reason) per fiscal row for windows of `ppy` rows ending at that row.
+
+    run[p] = number of consecutive in-band period-end steps ending at row p. The window
+    at p is consecutive iff run[p] >= ppy - 1 and its oldest row is not itself reached by
+    a short step; a year-over-year comparison of row p with row p - ppy needs
+    run[p] >= ppy. reason[p] is a TTM_* code (TTM_CONSECUTIVE also for
+    rows that do not yet have ppy rows behind them: that is coverage, not a gap).
+    """
+    days = np.array([e.toordinal() if pd.notna(e) else np.nan for e in ends], dtype=float)
+    n = len(days)
+    step = np.full(n, np.nan)
+    step[1:] = days[1:] - days[:-1]
+    lo, hi = _STEP_BAND_DAYS[ppy]
+    run = np.zeros(n, dtype=int)
+    reason = np.zeros(n, dtype=np.int8)
+    for p in range(1, n):
+        run[p] = run[p - 1] + 1 if lo <= step[p] <= hi else 0
+        if p >= ppy - 1 and run[p] < ppy - 1:
+            window = step[p - ppy + 2 : p + 1]
+            if np.isnan(window).any():
+                reason[p] = TTM_NO_PERIOD_END
+            elif (window > hi).any():
+                reason[p] = TTM_GAP
+            else:
+                reason[p] = TTM_OVERLAP
+        elif p >= ppy and step[p - ppy + 1] < lo:
+            # The step INTO the window's oldest row is short: that row is a stub period
+            # or a second copy of a period end, not one full cadence step of flows.
+            reason[p] = TTM_OVERLAP
+    return run, reason
 
 
 def _fiscal_runs(df: pd.DataFrame):
@@ -131,22 +242,45 @@ def _fiscal_runs(df: pd.DataFrame):
     yield df.iloc[[latest[k] for k in sorted(latest)]], start, len(df)
 
 
-def _history(df: pd.DataFrame, columns: list[str], *, income=False, balance=False) -> pd.DataFrame:
-    """At each filing, retain the latest *fiscal* period and both possible TTM windows."""
+def _history(
+    df: pd.DataFrame, columns: list[str], *, income=False, balance=False, contiguous=False
+) -> pd.DataFrame:
+    """At each filing, retain the latest *fiscal* period and both possible TTM windows.
+
+    contiguous=True (research caches) forms a trailing-year sum only over consecutive
+    periods (_window_contiguity). An INCOME event whose window is not consecutive
+    publishes nothing new: the last consecutive state stays in force (and keeps ageing
+    under the staleness clock), with `_ttm_gap` naming why. Other streams blank the sums
+    of a non-consecutive window and record the reason in `_cf_gap_<ppy>`.
+    """
     parts = []
     numeric = df.reindex(columns=columns).apply(pd.to_numeric, errors="coerce")
     for rows, start, stop in _fiscal_runs(df):
         values = numeric.loc[rows.index]
         out = values.copy()
         if not balance:
+            gap_reason = {}
             for ppy in (2, 4):
                 sums = values.rolling(ppy).sum()
+                if contiguous:
+                    run, gap_reason[ppy] = _window_contiguity(rows["_end"], ppy)
+                    sums[gap_reason[ppy] != TTM_CONSECUTIVE] = np.nan
                 if income:
                     gm = sums["grossProfit"] / sums["revenue"].where(sums["revenue"] > 0)
                     sums["gm_trend_yoy"] = gm - gm.shift(ppy)
                     shares = values["weightedAverageShsOutDil"]
                     prev = shares.shift(ppy)
                     sums["share_count_shrink_yoy"] = -(shares - prev) / prev.where(prev > 0)
+                    # Every currency inside the TTM window, not just the newest row's.
+                    sums["_ccy_lo"] = values["_ccy"].rolling(ppy).min()
+                    sums["_ccy_hi"] = values["_ccy"].rolling(ppy).max()
+                    if contiguous:
+                        # The comparison row must sit exactly one year back, and for the
+                        # margin trend its own window must be consecutive too.
+                        sums.loc[run < 2 * ppy - 1, "gm_trend_yoy"] = np.nan
+                        sums.loc[run < ppy, "share_count_shrink_yoy"] = np.nan
+                elif contiguous:
+                    sums["_cf_gap"] = gap_reason[ppy]
                 out = pd.concat([out, sums.add_suffix(f"_{ppy}")], axis=1)
         if income:
             ends = set()
@@ -157,41 +291,76 @@ def _history(df: pd.DataFrame, columns: list[str], *, income=False, balance=Fals
                 cadence.append(_cadence(ends))
             out["_ppy"] = cadence
             out["_covered"] = np.arange(1, len(rows) + 1) >= cadence
+            if contiguous:
+                out["_ttm_gap"] = np.where(np.array(cadence) == 2, gap_reason[2], gap_reason[4])
             out["_income_fd"] = rows["_fd"]
+            if "_avail_basis" in rows:
+                out["_income_basis"] = rows["_avail_basis"]
         # The first event in a run may revise an older period. Its TTM ends
         # at the newest fiscal row, NOT at the amended quarter.
         part = out.iloc[-(stop - start) :].copy()
         part.index = df["_fd"].iloc[start:stop]
         parts.append(part)
     events = pd.concat(parts)
-    return events[~events.index.duplicated(keep="last")]
+    events = events[~events.index.duplicated(keep="last")]
+    if income and contiguous and (events["_ttm_gap"] != TTM_CONSECUTIVE).any():
+        # Hold the last consecutive state through events that cannot close a trailing year.
+        reason = events["_ttm_gap"].to_numpy()
+        good = np.where(reason == TTM_CONSECUTIVE, np.arange(len(events)), -1)
+        source = np.maximum.accumulate(good)
+        held = events.iloc[np.clip(source, 0, None)].copy()
+        held.index = events.index
+        held["_ttm_gap"] = reason
+        held.loc[source < 0, "_covered"] = False  # no consecutive year seen yet
+        events = held
+    return events
 
 
-def _feature_timeline(symbol: str) -> pd.DataFrame | None:
-    """Per-filing PIT feature rows for one symbol, ascending by filing date (_fd).
+def _feature_timeline(symbol: str, availability: str = AVAILABILITY_LIVE) -> pd.DataFrame | None:
+    """Per-filing PIT feature rows for one symbol, ascending by availability date (_fd).
+
+    `availability` picks the data.filing_availability policy for all three statement
+    streams; under the research policy `_income_basis` names how the newest income
+    period's date was obtained.
 
     Carries the eight statement-derived FUND_FEATURE_COLS plus ttm_eps/shares/book
-    for valuation reconstruction. None when less than one year of distinct periods
+    for valuation reconstruction. ttm_eps and book stay in the statement's own
+    reporting currency; _pe_unit/_pb_unit (data.valuation_units reason codes) say
+    whether a listing-price ratio over them is grounded. None when less than one year of distinct periods
     exists (4 quarters, or 2 halves for a semiannual filer).
     """
-    inc = _statement_events(symbol, "income-statement")
+    inc = _statement_events(symbol, "income-statement", availability)
     if inc is None:
         return None
+    # Research caches also require consecutive periods inside every trailing-year window.
+    contiguous = availability == AVAILABILITY_RESEARCH
     history = _history(
         inc,
-        ["netIncome", "revenue", "grossProfit", "epsDiluted", "weightedAverageShsOutDil"],
+        ["netIncome", "revenue", "grossProfit", "epsDiluted", "weightedAverageShsOutDil", "_ccy"],
         income=True,
+        contiguous=contiguous,
     )
     if not history["_covered"].any():
-        return None
+        # A filer that never closes one consecutive year keeps an (unserved) research
+        # timeline, so the panel builder can count its cells by reason.
+        if not (contiguous and (history["_ttm_gap"] != TTM_CONSECUTIVE).any()):
+            return None
     streams = [history]
-    cf = _statement_events(symbol, "cash-flow-statement")
+    cf = _statement_events(symbol, "cash-flow-statement", availability)
     if cf is not None:
-        streams.append(_history(cf, ["operatingCashFlow", "freeCashFlow", "commonDividendsPaid"]))
-    bal = _statement_events(symbol, "balance-sheet-statement")
+        streams.append(
+            _history(
+                cf,
+                ["operatingCashFlow", "freeCashFlow", "commonDividendsPaid"],
+                contiguous=contiguous,
+            )
+        )
+    bal = _statement_events(symbol, "balance-sheet-statement", availability)
     if bal is not None:
         streams.append(
-            _history(bal, ["totalAssets", "totalStockholdersEquity", "totalDebt"], balance=True)
+            _history(
+                bal, ["totalAssets", "totalStockholdersEquity", "totalDebt", "_ccy"], balance=True
+            ).rename(columns={"_ccy": "_bal_ccy"})
         )
 
     # Reindex whole rows, not cells: a newly reported NaN must supersede the old value.
@@ -201,6 +370,10 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     events = events[events >= history.index[0]]
     data = pd.concat([s.reindex(events, method="ffill") for s in streams], axis=1)
     out = data[["_income_fd", "_covered"]].copy()
+    if "_income_basis" in data:
+        out["_income_basis"] = data["_income_basis"]
+    if contiguous and "_ttm_gap" in data:
+        out["_ttm_gap"] = data["_ttm_gap"]
 
     def annual(name: str) -> np.ndarray:
         # Cash flows follow income cadence even when their own history has gaps.
@@ -218,9 +391,14 @@ def _feature_timeline(symbol: str) -> pd.DataFrame | None:
     out["ttm_cfo"] = annual("operatingCashFlow")
     out["ttm_fcf"] = annual("freeCashFlow")
     out["ttm_divpaid"] = -annual("commonDividendsPaid")
+    if contiguous and "_cf_gap_4" in data:
+        out["_cf_gap"] = annual("_cf_gap")
     out["assets"] = data.get("totalAssets", np.nan)
     out["book"] = data.get("totalStockholdersEquity", np.nan)
     out["debt"] = data.get("totalDebt", np.nan)
+    out["_pe_unit"] = unit_reasons(annual("_ccy_lo"), annual("_ccy_hi"))
+    bal_ccy = data.get("_bal_ccy", pd.Series(np.nan, index=data.index))
+    out["_pb_unit"] = unit_reasons(bal_ccy, bal_ccy)
 
     assets = out["assets"].where(out["assets"] > 0)
     book = out["book"].where(out["book"] > 0)
@@ -239,18 +417,28 @@ class FundamentalsCache:
 
     One instance should be shared across a whole migration run — repeated
     construction rereads thousands of statement JSONs.
+
+    `availability` is the statement availability policy (data.filing_availability).
+    The default is the live one; every historical / point-in-time caller must pass
+    AVAILABILITY_RESEARCH. One cache holds one policy.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, availability: str = AVAILABILITY_LIVE) -> None:
+        self.availability = check_policy(availability)
         self._timelines: dict[str, pd.DataFrame | None] = {}
         self._dividends: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
         self._closes: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
+        self._levels: dict[str, LevelSeries] = {}
 
     def timeline(self, symbol: str) -> pd.DataFrame | None:
         if not symbol or not isinstance(symbol, str):
             return None
         if symbol not in self._timelines:
-            self._timelines[symbol] = _feature_timeline(symbol)
+            self._timelines[symbol] = (
+                _feature_timeline(symbol)
+                if self.availability == AVAILABILITY_LIVE
+                else _feature_timeline(symbol, self.availability)
+            )
         return self._timelines[symbol]
 
     def dividends(self, symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -284,17 +472,53 @@ class FundamentalsCache:
         return d["_d"].to_numpy(), d["_amt"].to_numpy()
 
     def close_asof(self, symbol: str, asof_iso: str) -> float:
-        """Last cached close dated <= asof, NaN when uncached/empty."""
+        """Last cached close dated <= asof, NaN when uncached/empty.
+
+        This is the vendor's split+dividend-adjusted close: right for returns, NOT a
+        price level. Ratios against statement values use level_close_asof.
+        """
+        return self._close_bar_asof(symbol, asof_iso)[1]
+
+    def _close_bar_asof(self, symbol: str, asof_iso: str) -> tuple[str | None, float]:
         if not symbol or not isinstance(symbol, str):
-            return float("nan")
+            return None, float("nan")
         if symbol not in self._closes:
             self._closes[symbol] = self._load_closes(symbol)
         loaded = self._closes[symbol]
         if loaded is None:
-            return float("nan")
+            return None, float("nan")
         dates, close = loaded
         end = int(np.searchsorted(dates, asof_iso, side="right"))
-        return float(close[end - 1]) if end > 0 else float("nan")
+        return (str(dates[end - 1]), float(close[end - 1])) if end > 0 else (None, float("nan"))
+
+    def level(self, symbol: str) -> LevelSeries:
+        """As-traded ÷ cached close as a step function of the date (data.price_levels)."""
+        if not symbol or not isinstance(symbol, str):
+            return UNGROUNDED
+        if symbol not in self._levels:
+            self._levels[symbol] = _level_series_for(symbol, self._cached_closes)
+        return self._levels[symbol]
+
+    def _cached_closes(self, symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
+        if symbol not in self._closes:
+            self._closes[symbol] = self._load_closes(symbol)
+        return self._closes[symbol]
+
+    def level_multiplier_asof(self, symbol: str, date_iso: str) -> tuple[float, int]:
+        """(multiplier, LEVEL_* basis) for a cached close dated `date_iso`."""
+        mult, basis = level_asof(self.level(symbol), np.array([date_iso], dtype="datetime64[D]"))
+        return float(mult[0]), int(basis[0])
+
+    def level_close_asof(self, symbol: str, asof_iso: str) -> tuple[float, int]:
+        """(split-adjusted, dividend-UNadjusted close of the last bar <= asof, LEVEL_* basis).
+
+        NaN when uncached or when the dividend basis of that bar is ungrounded.
+        """
+        bar, close = self._close_bar_asof(symbol, asof_iso)
+        if bar is None:
+            return float("nan"), LEVEL_UNGROUNDED
+        mult, basis = self.level_multiplier_asof(symbol, bar)
+        return close * mult, basis
 
     @staticmethod
     def _load_closes(symbol: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -308,6 +532,43 @@ class FundamentalsCache:
         if df.empty:
             return None
         return df.index.to_numpy(dtype=str), df["close"].to_numpy(dtype=float)
+
+
+def _level_series_for(symbol: str, load_closes) -> LevelSeries:
+    """Level steps of one symbol from its cached dividend records and closes.
+
+    Payments on one ex-date are summed (a regular dividend plus a special); only rows
+    identical in date, amount AND frequency label are treated as vendor repeats.
+    The price file is read only for a symbol that has a cash dividend on record.
+    """
+    try:
+        dv = statement(symbol, "dividends", allow_fetch=False)
+    except Exception:
+        return UNGROUNDED
+    if dv is None or "date" not in dv:
+        return NO_DIVIDENDS  # no dividend history in cache: the cached close is the level
+    d = dv.copy()
+    d["_d"] = pd.to_datetime(d["date"], errors="coerce")
+    d = d.dropna(subset=["_d"])
+    amt_col = "adjDividend" if "adjDividend" in d.columns else "dividend"
+    if d.empty or amt_col not in d:
+        return NO_DIVIDENDS
+    d["_amt"] = pd.to_numeric(d[amt_col], errors="coerce").fillna(0.0)
+    d["_yld"] = pd.to_numeric(d["yield"], errors="coerce") if "yield" in d else np.nan
+    d["_freq"] = d["frequency"].astype(str) if "frequency" in d else ""
+    d = d.drop_duplicates(subset=["_d", "_amt", "_freq"], keep="last")
+    if not (d["_amt"] > 0).any():
+        return NO_DIVIDENDS
+    per_date = d.groupby("_d", sort=True).agg(amt=("_amt", "sum"), yld=("_yld", "max"))
+    closes = load_closes(symbol)
+    dates, close = closes if closes is not None else (np.array([], dtype=str), np.array([]))
+    return level_series(
+        np.asarray(dates, dtype="datetime64[D]"),
+        close,
+        per_date.index.to_numpy(dtype="datetime64[D]"),
+        per_date["amt"].to_numpy(dtype=float),
+        per_date["yld"].to_numpy(dtype=float),
+    )
 
 
 def dividend_streak_at_ex(ex_dates: np.ndarray) -> np.ndarray:
@@ -361,7 +622,11 @@ def _dividend_history_features(
 def _timeline_row_asof(
     tl: pd.DataFrame | None, a_ts: pd.Timestamp, max_age_days: int = _MAX_FILING_AGE_DAYS
 ) -> pd.Series | None:
-    """Latest timeline row filed STRICTLY before a_ts and not staler than max_age_days."""
+    """Latest timeline row available STRICTLY before a_ts and not staler than max_age_days.
+
+    Staleness is measured from the availability date of the newest income period
+    (`_income_fd`), under whichever policy built the timeline.
+    """
     if tl is None or tl.empty:
         return None
     fd = tl["_fd"].to_numpy()
@@ -579,18 +844,32 @@ def add_valuation_ratios_asof(
     asof: _dt.date | str,
     cache: FundamentalsCache | None = None,
     fill_missing_only: bool = True,
+    unit_report: dict | None = None,
 ) -> float:
     """Reconstruct pe_ratio/pb_ratio/dividend_yield/market_cap from FMP statements + closes.
 
     For snapshot vintages that never stored broker ratios. With fill_missing_only=True
     (default) only NaN cells are written, so Robinhood-sourced values on healthy
-    vintages are never overwritten. Price = the frame's current_price when positive,
-    else the cached close as-of. Returns the post-fill pe_ratio coverage fraction.
+    vintages are never overwritten. Price = the frame's current_price when positive (a
+    broker quote, as traded), else the LEVEL close as-of: the cached split+dividend-
+    adjusted close × the symbol's level multiplier (data.price_levels). A payer whose
+    dividend basis is ungrounded gets no reconstructed cell at all; rows priced from the
+    cache are counted by level basis into `unit_report["price_level"]`.
+    Returns the post-fill pe_ratio coverage fraction.
+
+    Unit contract (data.valuation_units): PE/PB are reconstructed only when the
+    statement rows behind them are in the listing currency; otherwise the cell stays
+    missing (no FX or ADR share-basis data exists locally) and the reason is counted
+    into `unit_report` ({"pe_ratio": {reason: n}, "pb_ratio": {...}}) and the log.
+    Broker-sourced cells already present are never touched by fill_missing_only.
+
+    Historical by purpose: the default cache uses the research availability policy
+    (data.filing_availability), so a statement is not read before it could be public.
     """
     if "symbol" not in df.columns or df.empty:
         return 0.0
 
-    cache = cache if cache is not None else FundamentalsCache()
+    cache = cache if cache is not None else FundamentalsCache(AVAILABILITY_RESEARCH)
     iso = _asof_iso(asof)
     a_ts = pd.Timestamp(iso)
 
@@ -607,14 +886,19 @@ def add_valuation_ratios_asof(
     )
 
     new_vals: dict[str, list[float]] = {col: [] for col in VALUATION_COLS}
+    units: dict[str, dict[str, int]] = {
+        col: dict.fromkeys(UNIT_REASONS.values(), 0) for col in ("pe_ratio", "pb_ratio")
+    }
+    levels = dict.fromkeys(LEVEL_REASONS.values(), 0)
     for i in df.index:
         sym = df.at[i, "symbol"]
         sym = "" if pd.isna(sym) else str(sym)
-        price = (
-            float(px_frame.at[i])
-            if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0
-            else (cache.close_asof(sym, iso))
-        )
+        if pd.notna(px_frame.at[i]) and px_frame.at[i] > 0:
+            price = float(px_frame.at[i])
+        else:
+            price, level_basis = cache.level_close_asof(sym, iso)
+            if np.isfinite(cache.close_asof(sym, iso)):
+                levels[LEVEL_REASONS[level_basis]] += 1
         pe = pb = mcap = dy = np.nan
         if np.isfinite(price) and price > 0:
             row = _timeline_row_asof(cache.timeline(sym), a_ts)
@@ -622,12 +906,18 @@ def add_valuation_ratios_asof(
                 ttm_eps = float(row["ttm_eps"]) if pd.notna(row["ttm_eps"]) else np.nan
                 shares = float(row["shares"]) if pd.notna(row["shares"]) else np.nan
                 book = float(row["book"]) if pd.notna(row["book"]) else np.nan
+                pe_unit = int(reasons_or_unknown(row.get("_pe_unit"), 1)[0])
+                pb_unit = int(reasons_or_unknown(row.get("_pb_unit"), 1)[0])
                 if np.isfinite(ttm_eps) and ttm_eps > 0:
-                    pe = price / ttm_eps
+                    units["pe_ratio"][UNIT_REASONS[pe_unit]] += 1
+                    if pe_unit == UNIT_OK:
+                        pe = price / ttm_eps
                 if np.isfinite(shares) and shares > 0:
                     mcap = price * shares
                     if np.isfinite(book) and book > 0:
-                        pb = mcap / book
+                        units["pb_ratio"][UNIT_REASONS[pb_unit]] += 1
+                        if pb_unit == UNIT_OK:
+                            pb = mcap / book
             records = cache.dividends(sym)
             if records is not None:
                 ex, amt = records
@@ -649,11 +939,18 @@ def add_valuation_ratios_asof(
             df[col] = computed
 
     coverage = float(df["pe_ratio"].notna().mean())
+    if unit_report is not None:
+        unit_report.update(units)
+        unit_report["price_level"] = levels
     logger.info(
-        "valuation_ratios: asof=%s pe coverage=%.1f%% (n=%d, fill_missing_only=%s)",
+        "valuation_ratios: asof=%s pe coverage=%.1f%% (n=%d, fill_missing_only=%s) "
+        "reconstructable units pe=%s pb=%s cache-priced rows by level basis=%s",
         iso,
         coverage * 100,
         len(df),
         fill_missing_only,
+        units["pe_ratio"],
+        units["pb_ratio"],
+        levels,
     )
     return coverage

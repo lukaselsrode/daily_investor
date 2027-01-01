@@ -3,8 +3,13 @@ backtesting/pit_precompute.py — Point-in-time factor panels for the survivorsh
 
 Builds per-day 2D arrays (n_days × n_symbols) of pe_comp / pb_comp / value_penalty /
 quality_score / income_score scored CAUSALLY: at each rebalance date the value/quality/
-income factors are computed from fundamentals filed STRICTLY BEFORE that date
-(data.fundamental_features timelines) and the as-of price, ranked cross-sectionally over
+income factors are computed from fundamentals AVAILABLE STRICTLY BEFORE that date
+(data.fundamental_features timelines under the research availability policy of
+data.filing_availability: a vendor placeholder filing date is never read as a
+publication date, and a trailing-year figure is formed only from consecutive fiscal
+periods) and the as-of LEVEL price (data.price_levels: the cached close is
+split+dividend-adjusted, right for returns only; PE, PB, market cap and dividend yield
+are formed on the split-adjusted, dividend-UNadjusted close), ranked cross-sectionally over
 the names tradeable that day using the production peer scorers (strategy.scoring) — never
 the current ratios.yaml sector baselines. Results are forward-filled to every day until
 the next rebalance.
@@ -168,6 +173,10 @@ def _score_rebalance(frame, *, scoring_cfg):
     apply_quality(fr, scoring_cfg)
     apply_income(fr, scoring_cfg)
     traps = fr["yield_trap_flag"].to_numpy() if "yield_trap_flag" in fr else False
+    if "_trap_upper_bound" in fr:
+        # A payer with no grounded price level has no yield to rank, but its
+        # cached-close yield is an UPPER bound: at or above the trap line it may be one.
+        traps = traps | fr["_trap_upper_bound"].to_numpy()
     return idx, pe_c, pb_c, pen, fr["quality_score"].to_numpy(), fr["income_score"].to_numpy(), traps
 
 
@@ -229,12 +238,30 @@ def _build_panels(
     tradeable_mask_daily,
     ordered_map,
 ):
+    from data.filing_availability import BASIS_FILED, BASIS_NAMES, BASIS_ORDER_CAP
     from data.fundamental_features import (
         _DIV_STREAK_MAX_GAP_DAYS,
         _MAX_FILING_AGE_DAYS,
+        TTM_CONSECUTIVE,
+        TTM_REASONS,
         dividend_streak_at_ex,
     )
     from data.pit_fundamentals import panel_history
+    from data.price_levels import (
+        LEVEL_NO_DIVIDENDS,
+        LEVEL_UNGROUNDED,
+        NO_DIVIDENDS,
+        level_asof,
+        level_counts,
+    )
+    from data.valuation_units import (
+        NEGATIVE_EPS_PE,
+        UNIT_UNKNOWN_CURRENCY,
+        grounded,
+        loss_marker,
+        reason_counts,
+        reasons_or_unknown,
+    )
 
     n_days, n_sym = prices.shape
     # Coerce the calendar to datetime64 (the loader's index may be object/string dtype) so
@@ -248,14 +275,26 @@ def _build_panels(
     ttm_eps_panel = np.full((n_rebal, n_sym), np.nan)  # TTM EPS as-of each rebalance
     shares_panel = np.full((n_rebal, n_sym), np.nan)
     book_panel = np.full((n_rebal, n_sym), np.nan)
+    # Unit reason of the statement rows behind each EPS/book cell (data.valuation_units).
+    pe_unit_panel = np.full((n_rebal, n_sym), UNIT_UNKNOWN_CURRENCY, dtype=np.int8)
+    pb_unit_panel = np.full((n_rebal, n_sym), UNIT_UNKNOWN_CURRENCY, dtype=np.int8)
     feat_panels = {col: np.full((n_rebal, n_sym), np.nan) for col in _TL_FEATURES}
     div_panel = np.zeros((n_rebal, n_sym))  # TTM cash dividends as-of each rebalance
     div_growth_panel = np.full((n_rebal, n_sym), np.nan)
     div_streak_panel = np.full((n_rebal, n_sym), np.nan)
+    # Price-basis contract (data.price_levels): as-traded ÷ cached close per cell.
+    level_panel = np.ones((n_rebal, n_sym))
+    level_basis_panel = np.full((n_rebal, n_sym), LEVEL_NO_DIVIDENDS, dtype=np.int8)
     max_age = np.timedelta64(_MAX_FILING_AGE_DAYS, "D")
     streak_gap = np.timedelta64(_DIV_STREAK_MAX_GAP_DAYS, "D")
 
     n_with_fund = 0
+    # Served cells by how the newest income period behind them was dated.
+    basis_cells = np.zeros(len(BASIS_NAMES), dtype=np.int64)
+    # Cells whose newest income period cannot close a consecutive trailing year: served
+    # on the last consecutive state ("held") or not served at all, by TTM_* reason.
+    ttm_held = np.zeros(len(TTM_REASONS), dtype=np.int64)
+    ttm_unserved = np.zeros(len(TTM_REASONS), dtype=np.int64)
     columns = {}
     for j, sym in enumerate(symbols):
         columns.setdefault(sym, []).append(j)
@@ -263,11 +302,15 @@ def _build_panels(
     if progress.observation_scope() is not None:
         progress.stage("Fundamentals", "Point-in-time filings and dividends")
         histories = progress.tracked(histories, "Filing history", total=len(columns), unit="stocks")
-    for indices, (tl, records) in zip(columns.values(), histories, strict=True):
+    for indices, (tl, records, *level) in zip(columns.values(), histories, strict=True):
         j = indices[0]
+        # A history without a level series is a non-payer only if it has no dividends.
+        steps = level[0] if level else (NO_DIVIDENDS if records is None else None)
+        level_panel[:, j], level_basis_panel[:, j] = level_asof(steps, rebal_ts)
         if tl is not None:
             fd = tl["_fd"]
-            # index of the LATEST filing strictly before each rebalance date (side="left")
+            # index of the LATEST filing available strictly before each rebalance date
+            # (side="left"); `_fd` is the research availability date, not the raw stamp
             pos = np.searchsorted(fd, rebal_ts, side="left") - 1
             valid = pos >= 0
             safe_pos = np.clip(pos, 0, len(fd) - 1)
@@ -280,8 +323,24 @@ def _build_panels(
             fresh = valid & ((rebal_ts - income_fd[safe_pos]) <= max_age)
             if "_covered" in tl:
                 fresh &= tl["_covered"][safe_pos]
+            gap = tl.get("_ttm_gap")
+            if gap is not None:
+                reason = np.nan_to_num(gap[safe_pos], nan=TTM_CONSECUTIVE).astype(int)
+                broken = valid & (reason != TTM_CONSECUTIVE)
+                n_reasons = len(TTM_REASONS)
+                ttm_held += len(indices) * np.bincount(reason[broken & fresh], minlength=n_reasons)
+                ttm_unserved += len(indices) * np.bincount(
+                    reason[broken & ~fresh], minlength=n_reasons
+                )
             if fresh.any():
                 n_with_fund += len(indices)
+                basis = tl.get("_income_basis")
+                served = (
+                    np.full(int(fresh.sum()), BASIS_FILED)
+                    if basis is None
+                    else np.nan_to_num(basis[safe_pos[fresh]], nan=BASIS_FILED).astype(int)
+                )
+                basis_cells += len(indices) * np.bincount(served, minlength=len(BASIS_NAMES))
             for col, panel in (
                 ("ttm_eps", ttm_eps_panel),
                 ("shares", shares_panel),
@@ -289,6 +348,9 @@ def _build_panels(
             ):
                 if col in tl:
                     panel[fresh, j] = tl[col][safe_pos[fresh]]
+            for col, panel in (("_pe_unit", pe_unit_panel), ("_pb_unit", pb_unit_panel)):
+                # A timeline without the column is unknown, never assumed USD.
+                panel[fresh, j] = reasons_or_unknown(tl.get(col), len(fd))[safe_pos[fresh]]
             for col in _TL_FEATURES:
                 if col in tl:
                     feat_panels[col][fresh, j] = tl[col][safe_pos[fresh]]
@@ -319,10 +381,14 @@ def _build_panels(
                 ttm_eps_panel,
                 shares_panel,
                 book_panel,
+                pe_unit_panel,
+                pb_unit_panel,
                 *feat_panels.values(),
                 div_panel,
                 div_growth_panel,
                 div_streak_panel,
+                level_panel,
+                level_basis_panel,
             ):
                 panel[:, duplicate] = panel[:, j]
 
@@ -333,20 +399,43 @@ def _build_panels(
         )
 
     # ── PE / PB / dividend-yield at each rebalance date (daily price × step fundamentals) ──
-    px_rebal = prices[rebal, :]  # (n_rebal, n_sym)
+    px_rebal = prices[rebal, :]  # (n_rebal, n_sym) cached close: split+dividend-adjusted
+    # LEVEL close: as traded on today's split basis. NaN where a payer's dividend basis
+    # is ungrounded, which leaves PE, PB, market cap and yield unavailable for the cell.
+    px_level = px_rebal * level_panel
+    priced = np.isfinite(px_rebal) & (px_rebal > 0)
+    level_missing = priced & (level_basis_panel == LEVEL_UNGROUNDED)
+    # Unit contract: the price is USD per listed unit, EPS and book are in the filer's
+    # reporting currency. Only listing-currency cells may be divided; the rest are
+    # unavailable (no local FX / ADR share-basis data), counted by reason below.
+    eps_usd = grounded(ttm_eps_panel, pe_unit_panel)
+    book_usd = grounded(book_panel, pb_unit_panel)
     with np.errstate(divide="ignore", invalid="ignore"):
         # PE keeps its SIGN: live scores a negative-EPS name on PB alone MINUS
         # negative_eps_penalty, keyed off pe_ratio < 0. Mapping negative EPS to NaN
         # here made that name indistinguishable from "no PE" downstream, so the
         # penalty never fired in backtests (sim tail ≠ live tail).
         pe_rebal = np.where(
-            np.isfinite(ttm_eps_panel) & (ttm_eps_panel != 0.0),
-            px_rebal / ttm_eps_panel,
+            np.isfinite(eps_usd) & (eps_usd != 0.0),
+            px_level / eps_usd,
             np.nan,
         )
-        mcap = px_rebal * shares_panel
-        pb_rebal = np.where((shares_panel > 0) & (book_panel > 0), mcap / book_panel, np.nan)
-        dy_rebal = np.where(px_rebal > 0, div_panel / px_rebal, 0.0)
+        # A loss is a loss in any single currency: keep the negative-EPS marker so the
+        # penalty still fires for an ungrounded filer. The magnitude is not carried.
+        pe_rebal = np.where(
+            (loss_marker(ttm_eps_panel, pe_unit_panel) & priced)
+            # The sign of a loss needs no price level either.
+            | (level_missing & np.isfinite(eps_usd) & (eps_usd < 0.0)),
+            NEGATIVE_EPS_PE,
+            pe_rebal,
+        )
+        mcap = px_level * shares_panel
+        pb_rebal = np.where((shares_panel > 0) & (book_usd > 0), mcap / book_usd, np.nan)
+        dy_rebal = np.where(px_level > 0, div_panel / px_level, 0.0)
+        # Ungrounded payer: no yield (scored as a non-payer, never as a high yielder).
+        # Its cached-close yield overstates the true one, so it bounds the trap test.
+        trap_line = float(scoring_cfg.get("income_inputs", {}).get("yield_trap_threshold", 0.10))
+        trap_upper_bound = level_missing & (div_panel / px_rebal >= trap_line)
 
     sectors = list(sectors)
     industries = list(industries)
@@ -392,6 +481,8 @@ def _build_panels(
         )
         for col in _TL_FEATURES:
             fr[col] = feat_panels[col][ri, idx]
+        if trap_upper_bound[ri, idx].any():
+            fr["_trap_upper_bound"] = trap_upper_bound[ri, idx]
         return idx, fr
 
     scores = ordered_map(
@@ -426,6 +517,28 @@ def _build_panels(
         n_with_fund,
         n_sym,
         n_rebal,
+    )
+    logger.info(
+        "PIT filing availability (served rebalance cells by basis of the newest income period): %s",
+        # A capped row is never the newest period: its evidence arrives with it.
+        {n: int(basis_cells[c]) for c, n in BASIS_NAMES.items() if c != BASIS_ORDER_CAP},
+    )
+    logger.info(
+        "PIT TTM windows (rebalance cells whose newest income period cannot close a consecutive "
+        "trailing year): held on the last consecutive state=%s unserved=%s",
+        {n: int(ttm_held[c]) for c, n in TTM_REASONS.items() if c != TTM_CONSECUTIVE},
+        {n: int(ttm_unserved[c]) for c, n in TTM_REASONS.items() if c != TTM_CONSECUTIVE},
+    )
+    logger.info(
+        "PIT valuation units (rebalance cells with the statement input present): pe=%s pb=%s",
+        reason_counts(pe_unit_panel, np.isfinite(ttm_eps_panel) & (ttm_eps_panel != 0.0)),
+        reason_counts(pb_unit_panel, (shares_panel > 0) & (book_panel > 0)),
+    )
+    logger.info(
+        "PIT price levels (priced rebalance cells by dividend basis of the level close): %s; "
+        "dividend-paying cells left without a yield: %d",
+        level_counts(level_basis_panel, priced),
+        int((level_missing & (div_panel > 0)).sum()),
     )
     return {
         "pe_comp_daily": _ffill_daily(pe_comp_r),

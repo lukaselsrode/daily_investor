@@ -24,7 +24,7 @@ def filings(monkeypatch):
         rows.append(dict(
             date=str(end.date()), fiscalYear=end.year, period=f"Q{end.quarter}",
             filingDate=str((end + pd.Timedelta(days=30)).date()),
-            netIncome=10, epsDiluted=1, revenue=100, grossProfit=50,
+            reportedCurrency="USD", netIncome=10, epsDiluted=1, revenue=100, grossProfit=50,
             weightedAverageShsOutDil=100 + i, totalAssets=500,
             totalStockholdersEquity=200 + i, totalDebt=20,
             operatingCashFlow=30, freeCashFlow=20, commonDividendsPaid=-5,
@@ -189,11 +189,20 @@ def local_history(monkeypatch, tmp_path, filings):
     return agg, series, frame
 
 
-def test_loader_uses_historical_liquidity_not_snapshot(local_history, filings):
+def test_loader_uses_historical_liquidity_not_snapshot(local_history, filings, monkeypatch, tmp_path):
     agg, series, frame = local_history
     dates = frame.index
     series["B"].loc[dates[:16], "volume"] = 100
     filings["dividends"] = [{"date": dates[15], "adjDividend": 8.0}]
+    # Price-level contract (data.price_levels): a payer's cached close needs a dividend
+    # basis. The cached bars run 400+ days past the single ex-date with no further
+    # dividend, so from dates[15] on the cached close is the as-traded close.
+    monkeypatch.setattr(fmp_client, "_PRICE_DIR", str(tmp_path / "prices"))
+    bars = pd.bdate_range("2023-06-01", "2025-06-30").strftime("%Y-%m-%d")
+    for symbol in ("A", "B"):
+        pd.DataFrame({"close": 40.0, "volume": 1e6}, index=bars).to_parquet(
+            tmp_path / "prices" / f"{symbol}.parquet"
+        )
     first = data_loader.load_and_precompute(len(dates), survivorship_free=True, min_volume=500_000)
     agg["volume"] = [1e7, 1]
     agg["market_cap"] = 1

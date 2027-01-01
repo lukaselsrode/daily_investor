@@ -22,6 +22,7 @@ def _seed(root, symbol, months):
                 "filingDate": str((end + pd.Timedelta(days=32)).date()),
                 "fiscalYear": str(end.year),
                 "period": f"Q{end.quarter}",
+                "reportedCurrency": "USD",
                 "netIncome": 100 - i,
                 "revenue": 700 + i,
                 "grossProfit": 280 - i,
@@ -53,12 +54,21 @@ def _seed(root, symbol, months):
         directory = root / "statements" / kind
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{symbol}.json").write_text(json.dumps(records))
+    # Price-level contract (data.price_levels): the cached close of a payer needs a
+    # dividend basis. These bars run 400+ days past the last ex-date with no further
+    # dividend, so from 2021-02-10 on the cached close is the as-traded close.
+    bars = pd.bdate_range("2019-06-03", "2022-06-30").strftime("%Y-%m-%d")
+    (root / "prices").mkdir(exist_ok=True)
+    pd.DataFrame({"close": 12.0, "volume": 1e6}, index=bars).to_parquet(
+        root / "prices" / f"{symbol}.parquet"
+    )
 
 
 def test_spawn_matches_serial_panels(tmp_path, monkeypatch):
     monkeypatch.setenv("FMP_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(fmp, "_STMT_DIR", str(tmp_path / "statements"))
     monkeypatch.setattr(fmp, "_META_DIR", str(tmp_path / "meta"))
+    monkeypatch.setattr(fmp, "_PRICE_DIR", str(tmp_path / "prices"))
     _seed(tmp_path, "QTR", 3)
     _seed(tmp_path, "HALF", 6)
     symbols = ["QTR", "HALF", *[f"MISS{i}" for i in range(18)], "QTR"]
