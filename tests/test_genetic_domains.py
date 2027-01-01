@@ -79,8 +79,9 @@ ONE_SIDED = {
     "candidate_selection.top_percentile",
     "backtest.rebalance_frequency_days",
 }
-WITHOUT_A_SLOT = {  # D27
+WITHOUT_A_SLOT = {  # D27, D29
     MODE, FLOOR, VALUE, "candidate_selection.allow_income_defensive_exception",
+    "exit_decision.trim_requires_positive_momentum",
 }
 
 
@@ -145,7 +146,11 @@ def test_the_freezes_take_only_the_retired_settings_from_the_v4_and_v5_domains(m
     assert GENERAL_LEVELS <= genes(SCOPE).keys()
     before = domains()
     assert all("candidate_selection.max_candidates" in row for row in before)
-    assert retired - {"candidate_selection.allow_income_defensive_exception"} <= before[1].keys()
+    never_recorded = {
+        "candidate_selection.allow_income_defensive_exception",
+        "exit_decision.trim_requires_positive_momentum",
+    }
+    assert retired - never_recorded <= before[1].keys()
     assert domains(without=retired) == now
 
 

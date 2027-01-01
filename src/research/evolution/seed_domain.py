@@ -75,11 +75,19 @@ def retired() -> dict:
     A record naming one is still readable: at today's value it is dropped, a move is refused."""
     from tuning import constants as tc
     from tuning.genetic.ladder import FIELDS
-    from util import CANDIDATE_SELECTION_PARAMS as CS
+    from util import CANDIDATE_SELECTION_PARAMS, EXIT_DECISION_PARAMS
 
     frozen = tc.one_sided_frozen_paths()
+    today = {
+        f"{section}.{key}": value
+        for section, settings in (
+            ("candidate_selection", CANDIDATE_SELECTION_PARAMS),
+            ("exit_decision", EXIT_DECISION_PARAMS),
+        )
+        for key, value in settings.items()
+    }
     return {
-        name: CS[name.rsplit(".", 1)[1]]
+        name: today[name]
         for name in dict.fromkeys([*FIELDS, *_REVIEWED, *tc._ONE_SIDED_SETTINGS])
         if name in frozen
     }

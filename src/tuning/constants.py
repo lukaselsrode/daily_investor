@@ -550,12 +550,13 @@ _RETIRED_SLOTS = {
 }
 
 
-# Entry rules of the simulator without a slot. Live reads none of them (D27).
+# Simulator rules without a slot. Live reads none of them (entry D27, the trim veto D29).
 _ONE_SIDED_SETTINGS = (
     "candidate_selection.mode",
     "candidate_selection.use_absolute_score_floor",
     "candidate_selection.absolute_score_floor",
     "candidate_selection.allow_income_defensive_exception",
+    "exit_decision.trim_requires_positive_momentum",
 )
 
 

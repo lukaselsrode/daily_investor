@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import tuning.constants as tc
+import util
 from backtesting import simulator as sim
 from tests.test_sim_live_buy_passes import (
     _first,
@@ -263,7 +264,6 @@ class _Watched(dict):
 
 def test_live_does_not_read_the_settings_without_a_slot(world, monkeypatch):
     import portfolio.manager as live
-    import util
     from data import news
 
     case = _plain([1.0 - 0.01 * i for i in range(8)], 5000.0, index_pct=0.5)
@@ -281,15 +281,16 @@ def test_live_does_not_read_the_settings_without_a_slot(world, monkeypatch):
         watched.get("mode")
 
 
-@pytest.mark.parametrize("key", WITHOUT_A_SLOT)
+@pytest.mark.parametrize("key", [*WITHOUT_A_SLOT, "exit_decision.trim_requires_positive_momentum"])
 def test_recorded_settings_without_a_slot_load_only_at_today_s_value(key):
     from research.evolution import seeding
 
-    now = CANDIDATE_SELECTION_PARAMS[key.split(".")[1]]
+    section, name = key.split(".")
+    now = getattr(util, f"{section.upper()}_PARAMS")[name]
     floor = "candidate_selection.min_quality_score"
     assert key not in {row["name"] for row in seeding.registry()}
     assert seeding.canonical({key: now, floor: 0.1}, {}) == seeding.canonical({floor: 0.1}, {})
-    for bad in (WITHOUT_A_SLOT[key], int(now) if isinstance(now, bool) else False):
+    for bad in (WITHOUT_A_SLOT.get(key, True), int(now) if isinstance(now, bool) else False):
         with pytest.raises(ValueError, match="frozen: no effect"):
             seeding.canonical({key: bad, floor: 0.1}, {})
     with pytest.raises(ValueError, match="frozen: no effect"):
