@@ -403,7 +403,8 @@ class TestMultiSourcePool:
         import tuning.constants as tc
         inc0 = float(tc._current_params()[0])
         LEAD0 = 0.77
-        vec = np.zeros(len(tc.PARAM_NAMES))
+        # A real lead: the incumbent with one change (one that moves a hold needs its unit).
+        vec = tc._current_params()
         vec[0] = LEAD0
         lead_path = tmp_path / "round_f_candidate.npy"
         np.save(lead_path, vec)

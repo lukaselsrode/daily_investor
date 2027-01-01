@@ -43,6 +43,8 @@ def market(monkeypatch):
     monkeypatch.setattr(sim, "ARCHETYPE_PARAMS", {"enabled": False})
     monkeypatch.setattr(sim, "CONTRIBUTION_TIMING_PARAMS", {"enabled": False})
     monkeypatch.setattr(sim, "ETF_ALLOCATION_PARAMS", {"enabled": False})
+    # The name stopped out on day 5 is bought back on day 6, which the wash-sale rule blocks.
+    monkeypatch.setitem(sim.DIVIDEND_PARAMS, "block_rebuy_on_wash_sale_risk", False)
     monkeypatch.setattr(
         sim,
         "BACKTEST_PARAMS",

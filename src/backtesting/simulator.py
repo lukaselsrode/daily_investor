@@ -15,7 +15,9 @@ from util import (
     ARCHETYPE_PARAMS,
     BACKTEST_PARAMS,
     CANDIDATE_SELECTION_PARAMS,
+    CONTRARIAN_PENALTY_PARAMS,
     CONTRIBUTION_TIMING_PARAMS,
+    DIVIDEND_PARAMS,
     ETF_ALLOCATION_PARAMS,
     EXIT_DECISION_PARAMS,
     HARVEST_PARAMS,
@@ -79,6 +81,8 @@ _THESIS_CONFIRM_EVALS = int(SELL_RULES.get("thesis_exit_confirm_evals", 2))
 _TRAIL_ARM_GAIN = float(SELL_RULES.get("trailing_stop_arm_gain", 0.0))
 _MIN_DAYS_HELD_BEFORE_VALUE_EXIT = SELL_RULES.get("min_days_held_before_value_exit", 21)
 _MIN_HOLD_DAYS = RISK_LIMITS.get("minimum_hold_days", 0)
+# portfolio.manager._check_wash_sale_risk: a literal there, no config key.
+_WASH_SALE_DAYS = 30
 # NOTE: sell_rules.minimum_days_before_take_profit is intentionally NOT enforced in
 # the exit masks — the live SellDecisionEngine applies NO day gate to take-profit
 # (the key is consumed by config/UI tooling only), so the simulator mirrors live.
@@ -936,6 +940,32 @@ def _detect_regime(
 # ---------------------------------------------------------------------------
 
 
+def _below_200dma(precomp: PrecomputedData, day: int) -> np.ndarray | None:
+    """Live's `contrarian_watchlist` bucket: a close at or under the name's own 200-day mean.
+
+    Live leaves a name with fewer than 200 closes alone, and the panel's False cannot tell it
+    from a name below. A name without a six-month return is therefore left alone; one listed
+    6 to 9 months ago is the remaining difference. None: no panel, or no mean yet that day.
+    """
+    above, six_months = precomp.above_200dma_daily, precomp.rs_6m_daily
+    if above is None or six_months is None or not above[day].any():
+        return None
+    prices = precomp.prices[day]
+    return ~above[day].astype(bool) & np.isfinite(six_months[day]) & np.isfinite(prices)
+
+
+def _calendar_days(precomp: PrecomputedData) -> np.ndarray:
+    """Calendar day number of each session. Without dates, five sessions are seven days."""
+    n_days = len(precomp.prices)
+    if precomp.dates is not None and len(precomp.dates) == n_days:
+        try:
+            return np.array(precomp.dates, dtype="datetime64[D]").astype(np.int64)
+        except ValueError:
+            logger.warning("Session labels are not dates: counting five sessions as seven days.")
+    sessions = np.arange(n_days, dtype=np.int64)
+    return sessions + 2 * (sessions // 5)
+
+
 def select_candidates(
     day: int,
     composite_scores: np.ndarray,
@@ -946,9 +976,13 @@ def select_candidates(
     mom_scores: np.ndarray | None = None,
     include_diagnostics: bool = True,
     real_print_row: np.ndarray | None = None,
+    entry_scores: np.ndarray | None = None,
 ) -> tuple[np.ndarray, CandidatePoolDiagnostics | None]:
     """
     Choose the buy-eligible candidate mask.
+    entry_scores: the scores to hold against the entry line and to rank by, where they differ
+    from the composite (live's penalty below the 200-day mean). The line itself stays a
+    percentile of the composite: live's is a fixed number, so a penalty does not move it.
     real_print_row (row `day` of real_print_panel) keeps vendor-padded rows out of the
     entry universe; None applies no such filter.
     Returns (candidate_mask, diagnostics). Rebalances can opt out of the
@@ -1002,12 +1036,13 @@ def select_candidates(
     else:
         cutoff = float(params[5])
 
-    score_mask = composite_scores >= cutoff
+    ranked = composite_scores if entry_scores is None else entry_scores
+    score_mask = ranked >= cutoff
 
     floor_excluded = 0
     if cs_params.get("use_absolute_score_floor", True):
         floor = cs_params["absolute_score_floor"]
-        floor_gate = composite_scores >= floor
+        floor_gate = ranked >= floor
         if include_diagnostics:
             floor_excluded = int((score_mask & ~floor_gate).sum())
         score_mask = score_mask & floor_gate
@@ -1053,7 +1088,7 @@ def select_candidates(
     if np.count_nonzero(final_mask) > max_cands:
         eligible = np.where(final_mask)[0]
         # Negate rather than reverse: equal scores retain ascending universe index.
-        order = np.argsort(-composite_scores[eligible], kind="stable")
+        order = np.argsort(-ranked[eligible], kind="stable")
         final_mask = np.zeros(n, dtype=bool)
         final_mask[eligible[order[:max_cands]]] = True
 
@@ -1482,6 +1517,11 @@ def run_simulation(
     type_value_score: bool = True,
     type_every_rebalance: bool = True,
     same_run_exit_scores: bool = True,
+    below_200dma_penalty: bool = True,
+    harvest_etfs_only: bool = True,
+    wash_sale_block: bool = True,
+    calendar_hold_days: bool = True,
+    any_weak_score_counts: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1509,6 +1549,19 @@ def run_simulation(
     previous rebalance's. Day d scores use rows up to d and filings before d, the same
     vintage the buys of day d always used. Exit checks between rebalances read the last
     rebalance's types and scores in either arm.
+
+    Five more live-faithful defaults (D23), each with False as its before arm. The first three
+    also follow the config switch live reads:
+    below_200dma_penalty: a name at or under its own 200-day mean enters with its score times
+    `contrarian_penalty.score_multiplier` and at most `max_position_multiplier` of an equal
+    share of the stock budget. Sell checks keep the plain score.
+    harvest_etfs_only: take-profit, harvest and trim proceeds buy `harvest.harvest_etfs`, no
+    leg under the minimum order, nothing under `min_harvest_amount`. Otherwise the ETF basket.
+    wash_sale_block: no buy of a name sold at a loss in the last 30 calendar days.
+    calendar_hold_days: holding periods are compared in calendar days, as live counts them.
+    Otherwise in sessions. `hold_days` in the trade log stays in sessions.
+    any_weak_score_counts: the second weak check counts every weak score past the minimum hold.
+    Otherwise only those the decision-adjustment floors would already sell.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -1939,6 +1992,17 @@ def run_simulation(
     # One raw momentum panel feeds composite, candidate gates and soft exits.
     # Any residual blend stays local to the composite.
     current_scores = score_stocks_at_day(precomp, params, 0, momentum_score=current_mom)
+    _below_penalty = below_200dma_penalty and bool(CONTRARIAN_PENALTY_PARAMS["enabled"])
+
+    def _entry_view(day: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """(scores a buy is gated, ranked and sized on, names under the penalty)."""
+        below = _below_200dma(precomp, day) if _below_penalty else None
+        if below is None:
+            return current_scores, None
+        factor = float(CONTRARIAN_PENALTY_PARAMS["score_multiplier"])
+        return np.where(below, current_scores * factor, current_scores), below
+
+    entry_scores, _below = _entry_view(0)
     candidate_mask, _init_diag = select_candidates(
         0,
         current_scores,
@@ -1947,6 +2011,7 @@ def run_simulation(
         _cs_params,
         mom_scores=current_mom,
         real_print_row=_entry_print_row(0),
+        entry_scores=entry_scores,
     )
     _rank01 = None
 
@@ -1965,6 +2030,16 @@ def run_simulation(
     stock_day_bought = np.full(n_stocks, -1, dtype=np.int32)
     stock_day_sold = np.full(n_stocks, -99, dtype=np.int32)
     stock_stopout = np.zeros(n_stocks, dtype=bool)
+    # Calendar day of the last full sale at a loss; live blocks a rebuy for 30 days after it.
+    _calendar = _calendar_days(precomp)
+    stock_loss_sale = np.full(n_stocks, np.iinfo(np.int64).min // 2, dtype=np.int64)
+    _wash_block = (
+        wash_sale_block
+        and bool(DIVIDEND_PARAMS.get("wash_sale_warning"))
+        and bool(DIVIDEND_PARAMS.get("block_rebuy_on_wash_sale_risk"))
+    )
+    # Bought back after an earlier sale: live then counts the hold from its own buy record.
+    stock_reopened = np.zeros(n_stocks, dtype=bool)
     # Day index of the last time each position made progress (fresh high or strong
     # momentum). Drives the opportunity-cost stall clock. -1 = not held / no record.
     stock_last_progress_day = np.full(n_stocks, -1, dtype=np.int32)
@@ -2205,7 +2280,7 @@ def run_simulation(
             ms = _arch_min_score_arr
             if ms is not None:
                 # NaN means "no min" → always pass; finite values gate on raw score.
-                min_gate = np.where(np.isfinite(ms), current_scores >= ms, True)
+                min_gate = np.where(np.isfinite(ms), entry_scores >= ms, True)
                 eligible = eligible & min_gate
 
         if not eligible.any():
@@ -2213,9 +2288,9 @@ def run_simulation(
 
         # Effective score (used for both ranking AND budget allocation)
         if _arch_score_mult_arr is not None:
-            eff_scores = current_scores * _arch_score_mult_arr
+            eff_scores = entry_scores * _arch_score_mult_arr
         else:
-            eff_scores = current_scores
+            eff_scores = entry_scores
 
         total_score = eff_scores[eligible].sum()
         if total_score <= 0:
@@ -2292,6 +2367,9 @@ def run_simulation(
             if days_since_sell < required_cd:
                 cooldown_skips += 1
                 continue
+            if _wash_block and _calendar[day] - stock_loss_sale[i] <= _WASH_SALE_DAYS:
+                skipped_buys += 1
+                continue
 
             # Live-parity sizing (manager.buy_cycle): the budget SHRINKS as buys
             # fill — each name gets (score / total) × the REMAINING stock budget,
@@ -2315,6 +2393,10 @@ def run_simulation(
                 alloc = min(max(alloc, min_order), remaining_budget)
                 if remaining_budget - alloc < min_order:
                     alloc = remaining_budget
+
+            if _below is not None and _below[i]:
+                _share = budget / max(n_cands_total, 1)
+                alloc = min(alloc, _share * float(CONTRARIAN_PENALTY_PARAMS["max_position_multiplier"]))
 
             # Cash cap, mirroring RiskManager.can_buy exactly: max_order_pct of the
             # remaining stock budget (live passes stock_amount - stock_deployed as
@@ -2474,6 +2556,7 @@ def run_simulation(
             else:
                 stock_avg_cost[i] = effective_price
                 stock_day_bought[i] = day
+                stock_reopened[i] = stock_day_sold[i] >= 0
                 # A freshly bought name is "making progress" by definition (just
                 # selected as a top candidate) — seed its stall clock at buy.
                 stock_last_progress_day[i] = day
@@ -2554,14 +2637,17 @@ def run_simulation(
     _etf_alloc_frac_sum = 0.0  # Σ etf_value/port_val (for avg allocation)
     _etf_alloc_frac_cnt = 0
 
-    def _etf_weight_arr(day: int, valid_mask: np.ndarray) -> np.ndarray:
+    def _etf_weight_arr(
+        day: int, valid_mask: np.ndarray, regime: str | None = None
+    ) -> np.ndarray:
         """Per-column ETF weights summing to 1 over price-valid ETFs. Equal weight
         when allocation is off — byte-identical to the historical per_etf split."""
         if not _etf_alloc_on:
             w = valid_mask.astype(np.float64)
             s = w.sum()
             return w / s if s > 0 else w
-        regime = _detect_regime(precomp, day)
+        if regime is None:  # live routes profit with its default, the bullish weights
+            regime = _detect_regime(precomp, day)
         valid_syms = [_etf_syms[j] for j in range(n_etfs) if valid_mask[j]]
         wd = _etf_tw(regime, valid_syms, params=_etf_alloc_p)
         arr = np.array([wd.get(_etf_syms[j], 0.0) for j in range(n_etfs)], dtype=np.float64)
@@ -2571,7 +2657,25 @@ def run_simulation(
         w = valid_mask.astype(np.float64)
         return w / w.sum() if w.sum() > 0 else w
 
-    def _etf_buy_weighted(day: int, budget: float, prices_row: np.ndarray) -> float:
+    # Live routes profit to its harvest ETFs (portfolio.harvest). A panel without any of them
+    # keeps the basket: the money has to go to an index fund in either case.
+    _harvest_cols = np.isin(_etf_syms, list(HARVEST_PARAMS.get("harvest_etfs") or []))
+    _harvest_only = harvest_etfs_only and len(_harvest_cols) == n_etfs and _harvest_cols.any()
+    _min_harvest = float(HARVEST_PARAMS.get("min_harvest_amount", 0.0))
+
+    def _route_profit(day: int, proceeds: float, share: float, prices_row: np.ndarray) -> float:
+        """Buy ETFs with `share` of realized profit-taking proceeds; returns dollars deployed."""
+        if not _harvest_only:
+            return _etf_buy_weighted(day, proceeds * share, prices_row)
+        if proceeds < _min_harvest:
+            return 0.0
+        return _etf_buy_weighted(
+            day, proceeds * share, np.where(_harvest_cols, prices_row, np.nan), regime="bullish"
+        )
+
+    def _etf_buy_weighted(
+        day: int, budget: float, prices_row: np.ndarray, regime: str | None = None
+    ) -> float:
         """Buy `budget` of ETFs split by target weights; returns dollars deployed.
         ETFs whose slice is below min_order are skipped (matches the old all-or-nothing
         skip when every equal slice was sub-min). Updates etf_shares; caller debits cash."""
@@ -2580,7 +2684,7 @@ def run_simulation(
         valid = np.isfinite(prices_row) & (prices_row > 0)
         if not valid.any():
             return 0.0
-        w = _etf_weight_arr(day, valid)
+        w = _etf_weight_arr(day, valid, regime)
         spent_ = 0.0
         for j in np.where(valid)[0]:
             amt = budget * w[j]
@@ -2710,6 +2814,17 @@ def run_simulation(
                 )
 
             days_held = np.where(stock_day_bought >= 0, d - stock_day_bought, 0)
+            # What the minimum holds are compared with. Live takes whole 24-hour days from the
+            # broker's opening time, and a run sells before it buys: on the same weekday the
+            # last day is not complete yet. A name bought back counts from its buy date.
+            if calendar_hold_days:
+                hold_clock = np.where(
+                    stock_day_bought >= 0,
+                    _calendar[d] - _calendar[stock_day_bought] - ~stock_reopened,
+                    0,
+                )
+            else:
+                hold_clock = days_held
             take_profit_ok = current_scores < metric_threshold * _TAKE_PROFIT_FLOOR_MULTIPLIER
             _eff_tp = _arch_take_profit_arr if _arch_take_profit_arr is not None else take_profit_pct
             _eff_stop = (
@@ -2731,7 +2846,7 @@ def run_simulation(
                     held
                     & ~progress_mask
                     & (stall_days >= _oc_stall_max_days)
-                    & (days_held >= _eff_minhold)
+                    & (hold_clock >= _eff_minhold)
                 )
             else:
                 oc_mask = np.zeros(len(held), dtype=bool)
@@ -2789,7 +2904,7 @@ def run_simulation(
             # (hard_exit_score_below, positive_momentum/strong_quality/thesis_intact
             # review floors) are load-bearing — a weak score alone never forces an exit.
             _weak_cand = (
-                held & (current_scores < sell_weak_below) & (days_held >= _eff_value_min_days)
+                held & (current_scores < sell_weak_below) & (hold_clock >= _eff_value_min_days)
             )
             if _weak_cand.any():
                 if _rank01 is None:
@@ -2810,7 +2925,8 @@ def run_simulation(
             # checks between rebalances may use the streak but never advance it.
             if _arch_confirm_arr is not None:
                 if _confirm_checkpoint:
-                    stock_weak_streak = np.where(weak_val_mask, stock_weak_streak + 1, 0)
+                    _counts = _weak_cand if any_weak_score_counts else weak_val_mask
+                    stock_weak_streak = np.where(_counts, stock_weak_streak + 1, 0)
                 _confirmed_exit = (~_arch_confirm_arr) | (stock_weak_streak >= _THESIS_CONFIRM_EVALS)
                 weak_val_mask = weak_val_mask & _confirmed_exit
             sell_mask = (
@@ -2843,6 +2959,8 @@ def run_simulation(
                 is_stopout = bool(stop_loss_mask[i] or trail_mask[i])
                 stock_day_sold[i] = d
                 stock_stopout[i] = is_stopout
+                if pct_from_avg[i] < 0:
+                    stock_loss_sale[i] = _calendar[d]
                 if is_stopout:
                     stopout_count += 1
                 cost_basis = float(stock_avg_cost[i] * stock_shares[i])
@@ -2894,9 +3012,8 @@ def run_simulation(
             # harvest_to_etfs_pct of them into ETFs (manager.py take-profit routing).
             # Same machinery + scope handling as the partial-harvest block below
             # (_harvest_to_etfs_pct is zeroed under active_sleeve_compounding).
-            etf_portion = tp_notional * _harvest_to_etfs_pct
-            if n_etfs > 0 and etf_portion > 0:
-                cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
+            if n_etfs > 0 and tp_notional * _harvest_to_etfs_pct > 0:
+                cash -= _route_profit(d, tp_notional, _harvest_to_etfs_pct, precomp.etf_prices[d])
 
         # ── Harvest exits (partial profit-taking — mirrors live HARVEST action) ─
         # Triggered when pct_from_avg >= harvest_profit_threshold AND the name is no
@@ -2915,7 +3032,7 @@ def run_simulation(
                 & ~sell_mask
                 & (pct_from_avg >= _eff_harvest)
                 & take_profit_ok
-                & (days_held >= _eff_minhold)
+                & (hold_clock >= _eff_minhold)
             )
         if _exits_today and harvest_mask.any():
             harv_prices = _mark_prices(prices, valid_price)
@@ -2979,9 +3096,8 @@ def run_simulation(
             total_traded_notional += harv_notional
             sells_made += int(harvest_mask.sum())
             # Route harvest proceeds to ETF sleeve (same as live HarvestManager)
-            etf_portion = harv_notional * _harvest_to_etfs_pct
-            if n_etfs > 0 and etf_portion > 0:
-                cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
+            if n_etfs > 0 and harv_notional * _harvest_to_etfs_pct > 0:
+                cash -= _route_profit(d, harv_notional, _harvest_to_etfs_pct, precomp.etf_prices[d])
 
         # ── Trim exits (partial position reduction) ──────────────────────────
         if _exits_today and _trim_enabled:
@@ -3069,9 +3185,8 @@ def run_simulation(
                 total_traded_notional += trim_notional
                 sells_made += int(trim_mask.sum())
                 # Route trim proceeds to ETF sleeve
-                etf_portion = trim_notional * _trim_to_etfs_pct
-                if n_etfs > 0 and etf_portion > 0:
-                    cash -= _etf_buy_weighted(d, etf_portion, precomp.etf_prices[d])
+                if n_etfs > 0 and trim_notional * _trim_to_etfs_pct > 0:
+                    cash -= _route_profit(d, trim_notional, _trim_to_etfs_pct, precomp.etf_prices[d])
 
         if _resplit and _full_exit_today:
             # Live `_exit_proceeds`: the cash the sell phase added, net of harvest
@@ -3158,6 +3273,7 @@ def run_simulation(
         if is_contrib_day:
             if not same_run_exit_scores:
                 current_mom, current_scores, _rank01 = _mom_d, _scores_d, None
+            entry_scores, _below = _entry_view(d)
             candidate_mask, _ = select_candidates(
                 d,
                 current_scores,
@@ -3167,6 +3283,7 @@ def run_simulation(
                 mom_scores=current_mom,
                 include_diagnostics=False,
                 real_print_row=_entry_print_row(d),
+                entry_scores=entry_scores,
             )
             cash += contrib_today
             total_contributions += contrib_today

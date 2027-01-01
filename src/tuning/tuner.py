@@ -29,6 +29,7 @@ from util import BACKTEST_PARAMS
 from . import telemetry
 from .checkpoint import code_fingerprint
 from .constants import (
+    _CONFIG_PATH_TO_PARAM_IDX,
     _NON_PROMOTABLE_SLOTS,
     PARAM_NAMES,
     _current_params,
@@ -609,19 +610,50 @@ def _source_random_candidates(
     return out
 
 
-def _load_lead_vectors(paths: list[str]) -> dict[str, np.ndarray]:
+def _load_lead_vectors(
+    paths: list[str], incumbent: np.ndarray | None = None
+) -> dict[str, np.ndarray]:
     """Load saved .npy lead vectors (e.g. prior research candidates); unreadable
-    files are skipped with a warning, never fatal."""
+    files are skipped with a warning, never fatal.
+
+    Given the incumbent, a lead that moves a minimum hold is refused unless its sidecar says
+    the hold was searched in calendar days: before D23 the same number meant sessions."""
     import os
 
     out: dict[str, np.ndarray] = {}
     for p in paths or []:
         try:
             name = f"lead:{os.path.splitext(os.path.basename(p))[0]}"
-            out[name] = np.load(p)
+            vector = np.load(p)
         except Exception as exc:
             logger.warning("Could not load lead vector %s: %s", p, exc)
+            continue
+        if incumbent is not None and _hold_unit(p) != _HOLD_UNIT:
+            moved = [
+                field
+                for field, i in _CONFIG_PATH_TO_PARAM_IDX.items()
+                if field.endswith(".minimum_hold_days")
+                and i < min(len(vector), len(incumbent))
+                and vector[i] != incumbent[i]
+            ]
+            if moved:
+                raise ValueError(
+                    f"{os.path.basename(p)} moves {', '.join(moved)} and does not say that these "
+                    "are calendar days. Before D23 the simulator read them as sessions. "
+                    "Search again, or set these slots to the incumbent's values."
+                )
+        out[name] = vector
     return out
+
+
+_HOLD_UNIT = "calendar_days"
+
+
+def _hold_unit(path: str) -> str | None:
+    try:
+        return json.loads(Path(path).with_suffix(".json").read_text()).get("hold_unit")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _selected_lead_path(n_days: int) -> Path:
@@ -641,7 +673,11 @@ def _panel_dates(precomp: PrecomputedData) -> tuple[date, ...]:
 
 def _lead_metadata(payload: bytes, selection_end: date) -> dict[str, str]:
     """Bind the entire .npy (including dtype and shape) to its selection context."""
-    meta = {"selection_end": selection_end.isoformat(), "slot_layout": code_fingerprint()}
+    meta = {
+        "selection_end": selection_end.isoformat(),
+        "slot_layout": code_fingerprint(),
+        "hold_unit": _HOLD_UNIT,
+    }
     context = json.dumps(meta, sort_keys=True).encode()
     return {**meta, "sha256": hashlib.sha256(context + payload).hexdigest()}
 
@@ -1070,6 +1106,9 @@ def run_auto_tune(
     print(f"scipy differential_evolution: popsize={popsize}, maxiter={maxiter}")
     _preset_label = f", preset={preset}" if preset else ""
 
+    # Before the searches: a refused lead must not cost hours first.
+    lead_vectors = _load_lead_vectors(lead_vector_paths or [], _current_params())
+
     training_cache = {}
     with reuse_ranks():
         print(f"\n[1/2] Optimizing for Sharpe (scope={scope}{_preset_label}) …\n")
@@ -1141,7 +1180,6 @@ def run_auto_tune(
         train_days,
         oc_enabled_override=_oc_ov,
     )
-    lead_vectors = _load_lead_vectors(lead_vector_paths or [])
     candidate_pool = assemble_candidate_pool(
         sharpe_params,
         calmar_params,
