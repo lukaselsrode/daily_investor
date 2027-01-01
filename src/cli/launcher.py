@@ -10,7 +10,8 @@ from textual.widgets import Button, Input, Select, Static
 JOBS = {
     "backtest": "Backtest",
     "tune": "Tune · single objective",
-    "auto-tune": "Auto-tune · compare candidates (no apply)",
+    "workspace": "Auto-tune · Standard or Genetic",
+    "auto-tune": "Legacy comparison · explicit window (no apply)",
     "auto-tune-all": "Staged tuning · long run",
     "stability": "Stability · scan multiple windows",
     "data-status": "Data freshness",
@@ -74,6 +75,8 @@ class Launcher(App):
         job = self.query_one("#job", Select).value
         if job not in JOBS:
             return None
+        if job == "workspace":
+            return ["auto-tune"]
         if job == "auto-tune-all":
             return [job, "PROFILE=" + self.query_one("#profile", Select).value]
         if job not in ("backtest", "tune", "auto-tune"):

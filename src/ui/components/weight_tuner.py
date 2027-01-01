@@ -1054,7 +1054,7 @@ def _render_scipy_mode(
     optimize_over = st.radio(
         "Optimize over",
         [
-            "📈 Full History (Sharpe + Calmar, with validation gates)",
+            "Legacy custom window · explicit data modes and scope (not the training archive)",
             "🎲 Random Windows (robust_score objective — slower but more generalizable)",
         ],
         horizontal=False,
@@ -1626,12 +1626,16 @@ def _render_auto_tune_all() -> None:
 
 
 def render() -> None:
-    _render_auto_tune_all()
+    from ui.components.tune_workspace import render as render_tuning
+
+    render_tuning()
     st.divider()
+    if st.toggle("Advanced: staged optimization and window checks", key="staged-tools"):
+        _render_auto_tune_all()
     # Toggle (not an expander) so the advanced modes — which use their own expanders —
     # don't nest expanders (Streamlit forbids that).
     if st.toggle(
-        "⚙️ Show advanced tuning — manual preview / random search / scipy / per-preset",
+        "Other research tools: manual, random windows and legacy custom modes",
         value=False,
         key="wt_show_advanced",
     ):

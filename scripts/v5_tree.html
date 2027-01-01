@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src __CSP_CONNECT__; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Evolution · Cross-campaign ancestry</title>
+<style>
+:root{color-scheme:dark;background:#080f1e;color:#edf4ff;font:15px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}body{max-width:1720px;margin:auto;padding:clamp(12px,2vw,32px);font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0 0 8px}h1{font-size:clamp(23px,3vw,33px);letter-spacing:-.04em}h2{font-size:18px}h3{font-size:15px}
+header,footer{color:#a5b6ce;font-size:13px}header b{color:#67e5d2;letter-spacing:.12em;text-transform:uppercase}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(355px,31%);align-items:start;gap:14px;margin:16px auto}
+section,aside{padding:14px;background:#101c30;border:1px solid #293a52;border-radius:13px;min-width:0;overflow-wrap:anywhere}
+aside{max-height:calc(100vh - 24px);overflow:auto;position:sticky;top:12px}aside>*+*{margin-top:12px}
+button,select{font:inherit;font-size:13px;color:inherit;border:1px solid #354864;background:#182943;border-radius:7px;cursor:pointer;padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
+button:hover,select:hover,button[aria-pressed=true]{background:#203953;border-color:#29b9a3}
+summary{cursor:pointer;color:#84dbef}pre{white-space:pre-wrap;font-size:12px}table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}th,td{border-bottom:1px solid #293a52;padding:6px;vertical-align:top;min-width:72px}th{color:#a5b6ce;font-weight:550}
+@media(max-width:1000px){main{grid-template-columns:minmax(0,1fr)}aside{max-height:none;position:static}}
+</style>
+</head>
+<body>
+<header><b>V5 · Genetic archive</b> &nbsp; / &nbsp; Offline snapshot · Read only</header>
+<h1>Cross-campaign ancestry</h1>
+<header>Recorded ancestors, descendants and co-parent histories of the requested individual. Counts are scoped to this family, not the entire archive. Imports create new individuals, not necessarily new genomes.</header>
+<main>
+  <section id="tree" aria-label="Family graph"></section>
+  <aside id="inspect" aria-label="Individual inspector"></aside>
+</main>
+<footer>Retrospective evidence only. An inherited strategy can carry knowledge from later periods. Historical fitness is not a validation result. Missing measurements are shown as —.</footer>
+<script type="application/json" id="recorded">__BUNDLE__</script>
+<script>
+__TREE_JS__
+</script>
+<script>
+  window.v5Family.mount(JSON.parse(document.getElementById('recorded').textContent));
+</script>
+</body>
+</html>
