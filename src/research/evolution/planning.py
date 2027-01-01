@@ -15,8 +15,10 @@ from research.v4_base import token
 from tuning.genetic.run import key
 
 from . import worker
+from .choices import DEFAULT_HISTORY
+from .choices import PROFILES as PROFILE_CHOICES
 
-PROFILES = ("quick", "balanced", "continuity", "manual", "experimental", "custom")
+PROFILES = tuple(p[0] for p in PROFILE_CHOICES)
 
 
 def defaults(preset="quick"):
@@ -63,7 +65,7 @@ def defaults(preset="quick"):
         finalists=5,
         start="",
         end="",
-        dataset="corrected",
+        dataset=DEFAULT_HISTORY,
         interaction_budget=0,
     )
     if preset == "balanced":
@@ -211,7 +213,10 @@ def plan(home, changes):
         if db and db.execute("select 1 from campaigns where id=?", (o["id"],)).fetchone():
             raise ValueError("ID already archived; choose a fresh campaign ID")
     engine.validate(o)
-    meta = worker.describe(home / "datasets" / o["dataset"], o["start"], o["end"])
+    from .workspace import resolve
+
+    dataset = resolve(home, o["dataset"])
+    meta = worker.describe(home / "datasets" / dataset, o["start"], o["end"])
     ref, _, cid = seeding.canonical({}, {})
     context = dict(
         panel=meta,

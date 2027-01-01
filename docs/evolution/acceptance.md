@@ -54,3 +54,11 @@ The attached `verify_acceptance.py` is an evidence-specific, zero-simulation che
 `make test`: **2,587 passed, 17 skipped, 104 warnings**. `PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_evo*.py tests/test_genetic*.py tests/test_v4*.py`: **253 passed**. `make hygiene`: four contracts kept; existing deprecated import-linter option warning. The tests include restart, ordering, archive/provenance and deterministic fixtures. A stubbed launcher with no PID or writer is correctly `prepared`, not `starting`.
 
 These are product acceptance tests, not a claim every combination of terminal, platform and operator was exercised. Supported inputs are intentionally narrower than an arbitrary optimizer: current training only; no fresh validation engine, custom objective plug-ins, arbitrary topology or automatic approval. The historical evidence is read-only. Deployment, real-money usage and promotion are out of scope.
+
+## Shared Auto-tune interface follow-up
+
+Both Streamlit entry points were exercised with AppTest. Previews matched service signatures, and changing a generation count removed the prior confirmation. The CLI previews for both methods resolved identical panel metadata. Actual terminal captures show the 80×24 home, Standard setup, review, confirmation and Genetic review. The confirmation was cancelled in the recording. A regression test checks that the Standard review actually exposes the launch action.
+
+- Standard: `std-20270101-043904-1622ed`, CLI entry-filter small check during integration. All 909 sessions accounted for, 636 search / 273 comparison. Candidate and incumbent both recorded −4.04% excess vs SPY on comparison (rounded); gates failed. No application. The final code additionally checks for insufficient evidence at later gates, not reached in this run.
+- Genetic: `shared-ui-check`, real GUI launch through AppTest. Quick with seed 42, one generation, 40-call ceiling. CLI attached while running and after completion. 36 slots, 34 calls including one reference, 3 cache hits, zero failures. Operational check, not a performance comparison.
+- Final gates: 61 focused tests passed; `make test` 2,591 passed, 17 skipped, 104 warnings; hygiene passed. The original acceptance results above refer to the prior revision, not additional tests to sum with these.

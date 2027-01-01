@@ -244,6 +244,14 @@ def _api(action, **kw):
     root = home()
     ident = kw.pop("id", None)
     uid = kw.pop("uid", None)
+    from . import workspace
+
+    if action == "standard":
+        return workspace.standard(root, **kw)
+    if action == "standard-status":
+        return workspace.status(root, ident) if ident else dict(items=workspace.history(root))
+    if action == "datasets":
+        return workspace.catalog(root)
     if action == "fields":
         return {"items": seeding.registry()}
     if action == "history":
@@ -251,17 +259,17 @@ def _api(action, **kw):
     if action == "home":
         history = _history(root)
         last = next((r for r in history if r["status"] == "completed"), None)
-        panel = root / "datasets/corrected"
-        data = worker.describe(panel) if (panel / "panel.json").exists() else None
+        panels = workspace.catalog(root)
+        data = next(iter(panels["items"]), None)
         return dict(
             incumbent=str(CONFIG_FILE),
             last=last,
             running=[r["id"] for r in history if r["status"] == "running"],
             genomes=archive.storage(root)["genomes"],
             lineages=[x["lineages"] for x in last["summary"]] if last else [],
-            dataset=f"{data['symbols']} symbols · {data['sessions']} sessions · {data['end']}"
-            if data
-            else "No corrected snapshot registered",
+            dataset=workspace.coverage(data),
+            panels=panels,
+            standard=workspace.history(root),
             cpu=os.cpu_count(),
             home=str(root),
         )

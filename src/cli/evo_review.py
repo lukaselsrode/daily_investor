@@ -206,6 +206,10 @@ class Preview(Page):
     def __init__(self, plan):
         self.plan = plan
         opts = plan["options"]
+        from research.evolution.choices import coverage
+
+        panel = plan.get("context", {}).get("panel")
+        dates = coverage(panel) if panel else "Review dataset details under Context"
         forecast = plan["forecast"]
         self.cost = (
             f"{forecast['slots']} slots  ·  ≤{forecast['upper']} calls before retries  ·  cap {forecast['limit']} calls\n"
@@ -213,7 +217,7 @@ class Preview(Page):
         )
         warning = "\n".join(map(str, plan.get("warnings") or []))
         overview = (
-            f"{plan['id']}  /  Training only\nArms {show(opts['arms'])}   Seeds {show(opts['seeds'])}\n"
+            f"{plan['id']}  /  Training only\n{dates}\nArms {show(opts['arms'])}   Seeds {show(opts['seeds'])}\n"
             f"Reference: {forecast.get('reference', 1)}  ·  with retries: {show(forecast.get('withRetries'))} before cap.\n"
             "Reference, uncached evaluations and retries cost calls. Cache hits do not. "
             "Actual calls depend on duplicates and failures.\n\n"

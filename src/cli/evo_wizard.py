@@ -29,22 +29,9 @@ CHAPTERS = (
 
 
 def preset_choices():
-    return [
-        ("quick", "Quick", "Mixed mutation · F · seed 42 · three islands."),
-        ("balanced", "Balanced", "Matched D/F comparison · seeds 42, 7, 21 and 99."),
-        (
-            "continuity",
-            "Evolutionary continuity",
-            "Bring archived founders, variants and exploration together.",
-        ),
-        (
-            "manual",
-            "Manual strategy tournament",
-            "Compare selected YAML strategies and their relatives.",
-        ),
-        ("experimental", "Experimental", "Explore heterogeneous specialist islands."),
-        ("custom", "Custom", "Set all supported controls."),
-    ]
+    from research.evolution.choices import PROFILES
+
+    return list(PROFILES)
 
 
 # Labels, editor guidance. Types come from the service defaults, never from CLI strings.
@@ -60,7 +47,7 @@ CONTROLS = {
         (
             "dataset",
             "Dataset",
-            "Training dataset accepted by the service. Use corrected for the standard panel.",
+            "Maximum uses the longest eligible training history. Dates below can narrow it.",
         ),
         ("start", "First session", "YYYY-MM-DD · leave empty for the first training date."),
         ("end", "Last session", "YYYY-MM-DD · leave empty for the last training date."),
@@ -316,7 +303,7 @@ class Wizard(Page):
         self.overview = ""
         self.rows = [self.control(*args) for args in CONTROLS.get(self.chapter, ())]
         if self.chapter == "General":
-            self.overview = "TRAINING ONLY\nPenalized active Sharpe + Calmar. Independent incumbent comparator. Review the resolved context before launch."
+            self.overview = "GET STARTED\nPress P to review the defaults, or use → to customize. No simulations until you confirm.\n\nSearch rewards risk-adjusted active returns. Portfolio return is shown separately."
         elif self.chapter == "Seeds":
             self.seed_rows()
         elif self.chapter == "Population":
@@ -358,7 +345,11 @@ class Wizard(Page):
 
     def control(self, key, label, hint):
         value = self.options[key]
-        summary = initial_value(value) or "auto"
+        summary = (
+            "Maximum history"
+            if key == "dataset" and value == "max"
+            else initial_value(value) or "auto"
+        )
         if len(summary) > 36:
             summary = (
                 f"{len(value)} entries" if isinstance(value, (list, dict)) else summary[:33] + "…"
@@ -373,7 +364,14 @@ class Wizard(Page):
     def edit(self, key, label, hint):
         value = self.options[key]
         apply = partial(self.change, key)
-        if isinstance(value, bool):
+        if key == "dataset":
+            from research.evolution.choices import history_options
+
+            self.request(
+                "datasets",
+                lambda data: self.choose("Training history", history_options(data), apply),
+            )
+        elif isinstance(value, bool):
             apply(not value)
         elif key in CHOICES:
             self.choose(label, [(v, v, hint) for v in CHOICES[key]], apply)

@@ -61,7 +61,9 @@ def _campaign(p):
     base.add_argument("--clone", metavar="ID", help="start from another campaign's settings")
     p.add_argument("--id", help="new campaign ID; generated if omitted from settings")
     p.add_argument("--description")
-    p.add_argument("--dataset", help="registered training dataset, normally corrected")
+    p.add_argument(
+        "--dataset", help="registered training dataset; max picks the longest eligible history"
+    )
     p.add_argument("--start", metavar="YYYY-MM-DD")
     p.add_argument("--end", metavar="YYYY-MM-DD")
     p.add_argument("--arms", type=_csv, help="comma-separated; e.g. D,F for matched starts")
@@ -262,6 +264,13 @@ def _parser():
             p.add_argument("--detach", action="store_true")
         if name == "browser":
             p.add_argument("--port", type=int)
+    sub.add_parser("datasets", help="available training calendars, longest first")
+    standard = sub.add_parser(
+        "standard", help="Preview standard tuning; --expected SIGNATURE starts the reviewed plan"
+    )
+    for field in ("dataset", "start", "end", "profile", "effort", "expected"):
+        standard.add_argument("--" + field)
+    sub.add_parser("standard-status", help="Recent standard searches").add_argument("--id")
     sub.add_parser("home", help="show store and dataset status")
     sub.add_parser("history", help="list campaigns and summaries")
     sub.add_parser("fields", help="list eligible genome fields, bounds and dependencies")

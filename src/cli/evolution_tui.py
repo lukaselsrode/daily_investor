@@ -28,77 +28,69 @@ class Home(Page):
 
     def __init__(self):
         super().__init__(
-            "EVOLUTION     /     Training workspace",
-            subtitle="Retrospective research  ·  No promotion or trading",
+            "AUTO-TUNE     /     Choose a task",
+            subtitle="1 Standard   2 Genetic   3 Presets      Research only · No trading",
         )
         self.info = {}
         items = [
             (
-                "New Training Campaign",
-                self.new,
-                "Choose a starting profile, then edit every supported setting.",
+                "Standard tuning",
+                self.standard,
+                "Optimize one parameter group. Compare the result with your current settings on a later slice.",
             ),
             (
-                "Quick Genetic Search",
+                "Genetic search · Quick",
                 self.quick,
-                "Start with the Quick profile. Review cost before launch.",
+                "Evolve strategies across islands. Start with Quick, or choose a profile below.",
             ),
             (
-                "Load Training Preset",
+                "Choose a preset",
                 self.presets,
-                "Restore saved settings or choose a built-in profile.",
+                "Load saved settings or start from six genetic profiles.",
             ),
             (
-                "Population and Founder Management",
+                "Build a population",
                 self.founders,
-                "Build generation zero with YAML, archived strategies, variants and exploration.",
+                "Mix YAML files, past survivors and new strategies.",
             ),
             (
-                "Genetic Archive",
+                "Genetic archive",
                 self.browse,
-                "Inspect ancestry and add selected genomes to a new campaign.",
+                "Select founders, inspect family trees and export research YAML.",
             ),
             (
-                "Resume Campaign",
+                "Resume interrupted run",
                 partial(self.history, "resume"),
-                "Resume a checkpoint in a detached worker. Requires confirmation.",
+                "Continue a checkpoint after confirmation.",
             ),
             (
-                "Attach to Running Campaign",
+                "Watch a running search",
                 partial(self.history, "attach"),
-                "Read-only dashboard. Never starts workers.",
+                "Open the read-only genetic dashboard.",
             ),
             (
-                "Historical Campaigns",
+                "Genetic results",
                 partial(self.history, "history"),
-                "Inspect, clone or replay a campaign.",
+                "Inspect, clone or replay a genetic campaign.",
             ),
-            (
-                "Evolution Replay",
-                partial(self.history, "replay"),
-                "Create an offline replay and view its location.",
-            ),
+            ("Replay evolution", partial(self.history, "replay"), "Save an offline replay."),
             (
                 "Compare Configurations",
                 self.compare,
-                "Compare archived IDs, or choose records in the archive.",
+                "Compare archived individuals and the incumbent.",
             ),
-            (
-                "Parameter Interaction Analysis",
-                self.interactions,
-                "Plan at zero cost first. Bounded measurement is a separate action.",
-            ),
+            ("Interaction Analysis", self.interactions, "Measure how settings work together."),
             (
                 "Validation and Robustness",
                 partial(self.history, "validation"),
-                "Review evidence limits. Training is not validation.",
+                "Check the evidence available for a genetic run.",
             ),
             (
-                "Legacy Optimization",
-                self.legacy,
-                "Show the separate research-only command. No shell execution.",
+                "Standard results",
+                self.standard_history,
+                "See running and finished standard searches.",
             ),
-            ("Settings", self.settings, "Workspace, storage, import and display."),
+            ("Settings", self.settings, "Manage storage, imports and display."),
             ("Exit", self.back, "Detached workers continue."),
         ]
         self.rows = [
@@ -127,28 +119,20 @@ class Home(Page):
         running = data.get("running") or []
         if isinstance(running, list):
             running = ", ".join(str(r.get("id") if isinstance(r, dict) else r) for r in running)
+        standard = data.get("standard", [])
         self.overview = "\n".join(
             [
-                "RESEARCH  /  NOW",
-                f"Genomes   {show(data.get('genomes'))}    CPUs   {show(data.get('cpu'))}",
-                f"Running   {running or 'none'}",
-                f"Last      {show(title)}",
-                f"Surviving lineages   {show(data.get('lineages'))}",
-                f"Dataset   {show(data.get('dataset'))}",
-                f"Baseline  {show(data.get('incumbent'))}",
+                "TRAINING HISTORY",
+                show(data.get("dataset")),
+                "Maximum eligible by default",
+                "",
+                "WORKSPACE",
+                f"Genomes   {show(data.get('genomes'))}   CPUs {show(data.get('cpu'))}",
+                f"Genetic   {running or 'no active runs'}",
+                f"Last run  {show(title)}",
+                "Standard  " + (standard[0]["status"] if standard else "no runs"),
             ]
         )
-        if isinstance(last, dict):
-            if last.get("summary"):
-                self.overview += "\n\nLAST TRAINING  /  feasible best bp"
-                for row in last["summary"]:
-                    bp = row.get("bestFeasibleBp")
-                    value = "—" if bp is None else f"{bp:+.2f}"
-                    self.overview += (
-                        f"\n{row['arm']} · {row['seed']}   {value}   {row['survivors']} survivors"
-                    )
-            elif last.get("stats"):
-                self.overview += "\nLast stats   " + show(last["stats"])
         self.inspect_row()
 
     def shortcut(self, key):
@@ -162,10 +146,15 @@ class Home(Page):
     def back(self):
         self.app.exit()
 
-    def new(self):
-        self.choose(
-            "New campaign  /  Profile", preset_choices(), lambda p: self.push(Wizard(defaults(p)))
-        )
+    def standard(self):
+        from cli.standard_tui import Standard
+
+        self.push(Standard())
+
+    def standard_history(self):
+        from cli.standard_tui import Results
+
+        self.push(Results())
 
     def quick(self):
         self.push(Wizard(defaults()))
@@ -185,6 +174,7 @@ class Home(Page):
             saved = [
                 (("saved", k), "Saved  /  " + k, "Restore saved options for editing.")
                 for k in data["items"]
+                if not k.startswith("preview-")
             ]
             profiles = [(("built-in", k), label, hint) for k, label, hint in preset_choices()]
             self.choose("Load training preset", saved + profiles, load)
@@ -335,14 +325,6 @@ class Home(Page):
 
         self.ask(
             "Parameter interactions", "", "Enter one archived UID or genome ID. Plan only.", plan
-        )
-
-    def legacy(self):
-        self.report(
-            "Legacy optimization",
-            "Separate legacy research path (run outside this application):\n\n"
-            "PYTHONPATH=src .venv/bin/python -m cli auto-tune 180 --research-only\n\n"
-            "Review costs before starting a tune. Nothing was executed.",
         )
 
     def settings(self):

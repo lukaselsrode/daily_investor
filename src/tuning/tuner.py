@@ -216,6 +216,8 @@ def multi_horizon_confirm(
     mode: str | None = None,
     scope: BacktestScope = "overall_strategy",
     oc_enabled_override: bool | None = None,
+    *,
+    precomp=None,
 ) -> tuple[bool, list[str], list[dict]]:
     """
     Final confirmation tier — runs ONLY after the split, incumbent-relative,
@@ -253,10 +255,16 @@ def multi_horizon_confirm(
     turn_mult = float(backtest_cfg.get("max_turnover_multiple", 2.0))
 
     try:
-        full = load_and_precompute(max(windows), mode=mode, require_vix=True)
+        full = (
+            precomp
+            if precomp is not None
+            else load_and_precompute(max(windows), mode=mode, require_vix=True)
+        )
     except Exception as exc:
         return False, [f"multi-horizon confirm: could not load history ({exc})"], []
     n_full = full.prices.shape[0]
+    if precomp is not None and (not windows or max(windows) > n_full):
+        return False, ["Insufficient registered history for multi-horizon confirmation."], []
 
     rows: list[dict] = []
     reasons: list[str] = []
@@ -462,6 +470,8 @@ def _post_selection_gates(
     mode: str | None,
     scope: BacktestScope,
     oc_enabled_override: bool | None = None,
+    *,
+    precomp=None,
 ) -> tuple[bool, list[str]]:
     """The gate chain AFTER tournament selection: the candidate's own split-gate
     outcome, then the paired random-window gate, then multi-horizon confirmation.
@@ -472,10 +482,16 @@ def _post_selection_gates(
     if validation_passed:
         gw_cfg = backtest_cfg.get("random_window_gate", {}) or {}
         if gw_cfg.get("enabled", True):
+            required = int(gw_cfg.get("history_days", 730))
+            available = required if precomp is None else len(precomp.prices)
+            if available < required:
+                return False, [
+                    f"Insufficient registered history: {available} of {required} sessions."
+                ]
             print(
                 f"\nRandom-window gate: {gw_cfg.get('n_windows', 12)}x"
                 f"{gw_cfg.get('window_days', 120)}d paired windows over "
-                f"{gw_cfg.get('history_days', 730)}d history …"
+                f"{available}d history …"
             )
             rw_passed, rw_reasons, rw_stats = paired_random_window_gate(
                 selected_params,
@@ -484,6 +500,7 @@ def _post_selection_gates(
                 mode=mode,
                 scope=scope,
                 oc_enabled_override=oc_enabled_override,
+                **({"precomp": precomp} if precomp is not None else {}),
             )
             if rw_stats and not rw_stats.get("skipped"):
                 print(
@@ -494,6 +511,8 @@ def _post_selection_gates(
                     f"tuned {rw_stats['tuned_robust_score']:.4f} vs incumbent "
                     f"{rw_stats['incumbent_robust_score']:.4f}"
                 )
+            if precomp is not None and (not rw_stats or rw_stats.get("skipped")):
+                return False, ["No paired window evidence."]
             validation_passed = rw_passed
             reasons.extend(rw_reasons)
 
@@ -511,6 +530,7 @@ def _post_selection_gates(
                 mode=mode,
                 scope=scope,
                 oc_enabled_override=oc_enabled_override,
+                **({"precomp": precomp} if precomp is not None else {}),
             )
             _print_multi_horizon_table(mh_rows)
             validation_passed = mh_passed
@@ -530,10 +550,16 @@ def _post_selection_gates(
                 mode=mode,
                 scope=scope,
                 oc_enabled_override=oc_enabled_override,
+                **({"precomp": precomp} if precomp is not None else {}),
             )
             print_gauntlet_table(sg_rows)
             validation_passed = sg_passed
             reasons.extend(sg_reasons)
+            if precomp is not None and (
+                not sg_rows or any(row.get("status") != "ok" for row in sg_rows)
+            ):
+                validation_passed = False
+                reasons.append("Insufficient history for all stress episodes.")
 
     return validation_passed, reasons
 
@@ -654,7 +680,11 @@ def load_selected_lead_for_confirmation(
     if metadata != _lead_metadata(payload, selection_end):
         raise ValueError("Selected lead hash, selection date or slot layout mismatch")
     vector = np.load(BytesIO(payload), allow_pickle=False)
-    if vector.shape != (len(PARAM_NAMES),) or vector.dtype != float or not np.isfinite(vector).all():
+    if (
+        vector.shape != (len(PARAM_NAMES),)
+        or vector.dtype != float
+        or not np.isfinite(vector).all()
+    ):
         raise ValueError("Invalid selected lead vector")
 
     holdout_start = _panel_dates(precomp)[split]
@@ -982,6 +1012,8 @@ def run_auto_tune(
     random_topk: int = 0,
     lead_vector_paths: list[str] | None = None,
     extra_candidates: dict[str, np.ndarray] | None = None,
+    *,
+    research_panel: PrecomputedData | None = None,
 ) -> tuple:
     """
     Run Sharpe + Calmar optimizations, then a candidate TOURNAMENT (the optima,
@@ -1000,7 +1032,16 @@ def run_auto_tune(
     use_val = bp.get("use_out_of_sample_validation", True)
     train_pct = bp.get("train_pct", 0.70)
 
-    precomp, n_days = _load_tune_precomp(n_days, mode, preset, regime_scope)
+    if research_panel is None:
+        precomp, n_days = _load_tune_precomp(n_days, mode, preset, regime_scope)
+    else:
+        # The offline workspace supplies one sealed panel for search AND every gate.
+        # Avoid refreshing history, publishing leads, or consulting a remote reviewer.
+        if regime_scope != "all" or lead_vector_paths or llm_review or apply or force_apply:
+            raise ValueError("Incompatible option for sealed research")
+        precomp = research_panel
+        n_days = len(precomp.prices)
+        mode = precomp.mode
 
     from backtesting import simulator
 
@@ -1118,7 +1159,8 @@ def run_auto_tune(
     selected, _ = _select_tournament_winner(rows)
 
     selected_params = selected["params"]
-    _save_selected_lead(selected_params, n_days, precomp)
+    if research_panel is None:
+        _save_selected_lead(selected_params, n_days, precomp)
     train_report = selected["report"]
     # This tournament used the same precomp, train_sl, scope and OC override.
     # Reports use simulator config capital, not necessarily the caller's capital.
@@ -1162,6 +1204,7 @@ def run_auto_tune(
         mode,
         scope,
         oc_enabled_override=_oc_ov,
+        **({"precomp": precomp} if research_panel is not None else {}),
     )
 
     if reasons:
@@ -1188,7 +1231,7 @@ def run_auto_tune(
 
     use_llm = llm_review or bp.get("llm_review_enabled", False)
 
-    if use_llm:
+    if use_llm and research_panel is None:
         _llm_review_step(
             bp,
             selected,

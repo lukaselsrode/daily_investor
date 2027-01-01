@@ -22,7 +22,6 @@ def _build_command(
     n_days: int,
     bt_mode: str,
     objective: str,
-    llm_review: bool,
 ) -> list[str]:
     base = [sys.executable, "-m", "cli"]
 
@@ -41,11 +40,6 @@ def _build_command(
 
     elif run_type == "Tune":
         base += ["tune", str(n_days), "--objective", objective, "--mode", bt_mode]
-
-    elif run_type == "Auto-Tune":
-        base += ["auto-tune", str(n_days), "--mode", bt_mode]
-        if llm_review:
-            base.append("--llm-review")
 
     elif run_type == "Stability Scan":
         base.append("stability-scan")
@@ -88,6 +82,12 @@ def render() -> None:
         ],
     )
 
+    if run_type == "Auto-Tune":
+        from ui.components.tune_workspace import render as render_tuning
+
+        render_tuning("operations-tuning-")
+        return
+
     # ---- Fetch Data info ---------------------------------------------------
     if run_type == "Fetch Data":
         st.info(
@@ -120,9 +120,8 @@ def render() -> None:
 
     # ---- Backtest / tune settings -----------------------------------------
     n_days, bt_mode, objective = 90, BACKTEST_MODES[0], "sharpe"
-    llm_review = False
 
-    if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
+    if run_type in ("Backtest", "Tune", "Stability Scan"):
         st.subheader("C. Simulation settings")
         c1, c2, c3 = st.columns(3)
         with c1:
@@ -136,11 +135,6 @@ def render() -> None:
             if run_type == "Tune":
                 objective = st.selectbox("Objective", ["sharpe", "calmar"])
 
-        if run_type == "Auto-Tune":
-            st.subheader("D. Tune options")
-            st.caption("Research only. Production promotion requires separate paired evidence.")
-            llm_review = st.checkbox("LLM second-opinion review")
-
     # ---- Command preview --------------------------------------------------
     st.divider()
     st.subheader("Equivalent CLI command")
@@ -151,7 +145,6 @@ def render() -> None:
         n_days,
         bt_mode,
         objective,
-        llm_review,
     )
     st.code(_cmd_str(cmd), language="bash")
 
@@ -167,9 +160,7 @@ def render() -> None:
             if run_type == "Full Strategy Run":
                 st.markdown(f"- **Operating mode:** {mode_label}")
         with c2:
-            if run_type == "Auto-Tune":
-                st.markdown(f"- **LLM review:** {'yes' if llm_review else 'no'}")
-            if run_type in ("Backtest", "Tune", "Auto-Tune", "Stability Scan"):
+            if run_type in ("Backtest", "Tune", "Stability Scan"):
                 st.markdown(f"- **Days:** {n_days}  |  **Mode:** {bt_mode}")
 
     if bt_mode == "current_universe_stress_test":

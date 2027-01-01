@@ -2,6 +2,22 @@
 
 **Local retrospective training only.** This is an opt-in research path. It never runs approval, writes `cfg`, certifies a strategy, or submits orders. The old CLI and explicitly requested legacy Make targets remain separate; their pre-existing behavior is not a research sandbox.
 
+## One setup, two search methods
+
+In `make auto-tune` press **1** for Standard, **2** for Genetic Quick, or **3** to select another genetic preset. Use the arrows and Enter to edit, **P** to review, Esc to back out. In `make ui`, use **Validation → Tune** or **Operations → Run Control → Auto-Tune**. Pick Standard or Genetic, then **Review plan**. Review does not simulate anything. A separate confirmation starts a background worker. Check Activity in the GUI, or Standard results / Watch a running search in the terminal. The GUI can load terminal presets; use the terminal for detailed archive and genome editing.
+
+Both screens and the CLI call `research.evolution.service.api`. `choices` owns labels and defaults; `workspace` selects eligible registered calendars and runs the existing Standard tuner. `planning` builds Genetic manifests. **Maximum eligible history** ranks complete registered training snapshots by session count, then symbol count, latest permitted end and preference for `corrected`. It does not combine panels, fetch updates, use a smaller universe for speed or extend into excluded dates. An explicit dataset or date restriction is respected. Inspect the dates before starting. Input changes require a new review. Search effort changes how much work is done, not the history length.
+
+- **Standard** optimizes one parameter group under Sharpe and Calmar. The chronological comparison slice helps choose the result; it is not untouched validation. The research route passes the same panel to subsequent checks. Insufficient history cannot clear those checks. Search effort is not a hard simulator-call cap. Logs and results live in `standard/<id>` under the data home.
+- **Genetic** searches the chosen training panel with penalized active objectives. Use the call limit for a hard budget. Setup, archive and replay details follow below. Results from the two methods are not directly comparable scores.
+
+```sh
+make auto-tune ARGS="datasets"
+make auto-tune ARGS="standard --effort test"  # preview; use the printed signed command to start
+make auto-tune ARGS="standard-status"
+make auto-tune ARGS="plan --preset quick --dataset max"
+```
+
 ## Launch
 
 Use the repository environment (including Textual, declared in `pyproject.toml`). From the checkout root:
