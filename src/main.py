@@ -259,9 +259,8 @@ def _maybe_fill_outcomes() -> None:
         return
 
     try:
-        import yfinance as yf
-
         from portfolio.outcome_tracker import (
+            fetch_prices,
             fill_future_returns,
             load_outcomes,
             symbols_due_for_backfill,
@@ -276,47 +275,7 @@ def _maybe_fill_outcomes() -> None:
             logger.info("Outcome backfill: nothing due — skipping price download")
             return
 
-        fetch_syms = sorted(set(symbols) | {"SPY"})
-        # yfinance uses "-" for share classes where Robinhood uses "."
-        # (PBR.A -> PBR-A); fetch under the yf alias, key results back to ours.
-        yf_alias = {s: s.replace(".", "-") for s in fetch_syms}
-        today = datetime.date.today()
-        start = (today - datetime.timedelta(days=125)).isoformat()
-        hist = yf.download(
-            sorted(set(yf_alias.values())),
-            start=start,
-            auto_adjust=True,
-            progress=False,
-            timeout=10,
-        )
-        close = hist["Close"] if "Close" in hist.columns else hist
-
-        current_prices: dict[str, float] = {}
-        price_history: dict[str, dict[str, float]] = {}
-        spy_price_history: dict[str, float] = {}
-        spy_current_price: float | None = None
-
-        for sym in fetch_syms:
-            alias = yf_alias[sym]
-            col = close[alias] if alias in close.columns else None
-            if col is not None:
-                series = col.dropna()
-                if not series.empty:
-                    current_prices[sym] = float(series.iloc[-1])
-                    price_history[sym] = {str(ts)[:10]: float(px) for ts, px in series.items()}
-
-        if "SPY" in close.columns:
-            spy_series = close["SPY"].dropna()
-            spy_current_price = float(spy_series.iloc[-1])
-            for ts, px in spy_series.items():
-                spy_price_history[str(ts)[:10]] = float(px)
-
-        n = fill_future_returns(
-            current_prices=current_prices,
-            spy_current_price=spy_current_price,
-            spy_price_history=spy_price_history,
-            price_history=price_history,
-        )
+        n = fill_future_returns(fetch_prices(symbols))
         if n:
             logger.info("Outcome backfill: %d cells updated", n)
     except Exception as exc:

@@ -29,6 +29,14 @@ def test_symbols_due_for_outcome_backfill_skips_fully_resolved_rows() -> None:
                 "future_90d_return": None,
             },
             {
+                "decision_date": "2026-03-01",
+                "symbol": "GIVEN_UP",
+                "price": 20.0,
+                "future_7d_return": None,
+                "future_30d_return": None,
+                "future_90d_return": None,
+            },
+            {
                 "decision_date": "2026-08-10",
                 "symbol": "TOO_NEW",
                 "price": 30.0,

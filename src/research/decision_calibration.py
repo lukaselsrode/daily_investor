@@ -172,6 +172,10 @@ def compute_calibration(min_outcomes: int = _MIN_SAMPLE) -> CalibrationResult:
     exit_30d = pd.to_numeric(exits["future_30d_return"], errors="coerce").fillna(0.0)
     exit_accuracy = _safe_mean(exit_30d, lambda x: x < 0.0)
     premature_exit_rate = _safe_mean(exit_30d, lambda x: x > 0.02)
+    # The ledger has no such column: with enough resolved rows this raises KeyError, so the page
+    # offers no "Save Calibration" and no calibration_state.json is written. Do not repair it in
+    # passing: that opens a path from these returns to live selling (the decision engine reads
+    # the file before every weak-score sale) and needs the owner's decision.
     false_exit_rate_raw = exits["outperformed_spy_30d"].dropna()
     false_exit_rate = (
         round(float(false_exit_rate_raw.mean()), 4) if not false_exit_rate_raw.empty else 0.0

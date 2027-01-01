@@ -786,11 +786,7 @@ def cmd_update_outcomes() -> None:
     Only fills rows where enough calendar time has elapsed.
     NEVER modifies live factor weights or decision logic.
     """
-    import datetime
-
-    import yfinance as yf
-
-    from portfolio.outcome_tracker import fill_future_returns, load_outcomes
+    from portfolio.outcome_tracker import fetch_prices, fill_future_returns, load_outcomes
 
     logger.info("=== update-outcomes: backfilling realized outcomes ===")
 
@@ -799,53 +795,19 @@ def cmd_update_outcomes() -> None:
         print("No recorded decisions to update. Nothing was changed.")
         return
 
-    # Collect unique symbols that need outcome backfill
-    sym_col = "symbol" if "symbol" in df.columns else "ticker"
-    symbols = [s for s in df[sym_col].dropna().unique() if str(s).strip()]
+    symbols = [s for s in df["symbol"].dropna().unique() if str(s).strip()]
     if not symbols:
         print("No symbols found in outcome log.")
         return
 
-    # Add SPY for benchmark comparison
-    fetch_syms = sorted(set(symbols) | {"SPY"})
-    print(f"Fetching prices for {len(fetch_syms):,} symbols...")
-
-    # Download last 120 days of history to cover all horizons
-    today = datetime.date.today()
-    start = (today - datetime.timedelta(days=125)).isoformat()
+    print(f"Fetching prices for {len({*symbols, 'SPY'}):,} symbols...")
     try:
-        hist = yf.download(fetch_syms, start=start, auto_adjust=True, progress=False)
-        close = hist["Close"] if "Close" in hist.columns else hist
+        prices = fetch_prices(symbols)
     except Exception as exc:
         print(f"Price download failed: {exc}")
         return
 
-    current_prices: dict[str, float] = {}
-    spy_price_history: dict[str, float] = {}
-    spy_current_price: float | None = None
-
-    for sym in fetch_syms:
-        try:
-            col = close[sym] if sym in close.columns else None
-            if col is None or col.dropna().empty:
-                continue
-            current_prices[sym] = float(col.dropna().iloc[-1])
-        except Exception:
-            continue
-
-    # Build SPY daily history dict for VS-SPY computation
-    if "SPY" in close.columns:
-        spy_series = close["SPY"].dropna()
-        spy_current_price = float(spy_series.iloc[-1])
-        for ts, px in spy_series.items():
-            date_str = str(ts)[:10]  # YYYY-MM-DD
-            spy_price_history[date_str] = float(px)
-
-    n_updated = fill_future_returns(
-        current_prices=current_prices,
-        spy_current_price=spy_current_price,
-        spy_price_history=spy_price_history,
-    )
+    n_updated = fill_future_returns(prices)
 
     print(f"Filled {n_updated:,} missing returns across {len(df):,} recorded decisions.")
     logger.info("update-outcomes: %d cells updated", n_updated)

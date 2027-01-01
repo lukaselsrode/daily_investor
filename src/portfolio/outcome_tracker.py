@@ -29,6 +29,9 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import math
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -150,7 +153,7 @@ def symbols_due_for_backfill(
     *,
     today: datetime.date | None = None,
 ) -> list[str]:
-    """Return symbols with at least one elapsed, unresolved return horizon.
+    """Return symbols with a return horizon that elapsed in the last _RETRY_DAYS, unresolved.
 
     Compute this before requesting market data: a fully resolved ledger should
     not trigger a hundreds-of-symbol download on every routine fetch-data run.
@@ -168,7 +171,9 @@ def symbols_due_for_backfill(
         if return_col not in df.columns:
             continue
         elapsed = decision_dates.map(
-            lambda value, days=horizon: (as_of - value).days >= days if pd.notna(value) else False
+            lambda value, days=horizon: (
+                pd.notna(value) and days <= (as_of - value).days <= days + _RETRY_DAYS
+            )
         )
         due |= eligible & elapsed & df[return_col].isna()
 
@@ -511,29 +516,104 @@ def _price_at(
 
 
 # A backfill that runs this many days past a horizon may still approximate the
-# horizon return with today's price; beyond it, the row waits for real history.
+# horizon return with the last price; beyond it, the row waits for real history.
 _HORIZON_SLOP_DAYS = 14
 
+# The daily run asks for a missing return this many days past its horizon and then gives up, so
+# a row that cannot be filled does not cause a download for ever. 90 + 35 days is the history.
+_RETRY_DAYS = 35
+_HISTORY_DAYS = 125
 
-def fill_future_returns(
-    current_prices: dict[str, float],
-    spy_current_price: float | None = None,
-    spy_price_history: dict[str, float] | None = None,
-    price_history: dict[str, dict[str, float]] | None = None,
-) -> int:
+# The stored price was seen on the decision day, the vendor's close is the end of that day. A
+# larger factor than one day's move between them means a split the vendor did not record or a
+# wrong price. 1.15 is about the middle between no split and 4:3.
+_PRICE_TOLERANCE = 1.15
+
+
+@dataclass(frozen=True)
+class VendorPrices:
+    """One symbol, by ISO date. `close` is adjusted for splits, `adjusted` for dividends too."""
+
+    close: dict[str, float]
+    adjusted: dict[str, float]
+    splits: dict[str, float]  # new shares per old share, on the first day at the new price
+
+
+def read_prices(table, symbols: dict[str, str]) -> dict[str, VendorPrices]:
+    """{symbol: prices} from a yfinance table; `symbols` maps ours to the vendor's.
+
+    A symbol without all three columns, or with anything else unexpected, is left out.
     """
-    Fill in realized outcome columns for past decisions.
+    out: dict[str, VendorPrices] = {}
+    for symbol, alias in symbols.items():
+        try:
+            close, adjusted, split = (
+                pd.to_numeric(table[name][alias], errors="coerce")
+                for name in ("Close", "Adj Close", "Stock Splits")
+            )
+            days = [day.date().isoformat() for day in table.index]
+            splits = {day: float(x) for day, x in zip(days, split) if pd.notna(x) and x != 0}
+            good = close.gt(0) & adjusted.gt(0) & close.lt(math.inf) & adjusted.lt(math.inf)
+            prices = VendorPrices(
+                {day: float(x) for day, x, ok in zip(days, close, good) if ok},
+                {day: float(x) for day, x, ok in zip(days, adjusted, good) if ok},
+                splits,
+            )
+            if prices.close and len(set(days)) == len(days):
+                out[symbol] = prices
+        except Exception as exc:
+            logger.debug("Outcome backfill: no usable prices for %s: %s", symbol, exc)
+    return out
 
-    current_prices       : {ticker: current_price}  — read from yfinance by caller
-    spy_current_price    : today's SPY price
-    spy_price_history    : {date_str: spy_price}  — for SPY vs-comparison
-    price_history        : {ticker: {date_str: price}} — used to measure each
-                           horizon at its actual date. Without it, a late
-                           backfill would write the return-to-TODAY into a
-                           horizon column (a 30d column holding a 90d return);
-                           with it, `future_Nd_return` is entry→(decision+N).
-                           Today's price is only used as a fallback within
-                           _HORIZON_SLOP_DAYS of the horizon.
+
+def fetch_prices(symbols) -> dict[str, VendorPrices]:
+    """Prices for the backfill of these symbols and SPY. Raises what the vendor call raises."""
+    import yfinance as yf
+
+    # yfinance uses "-" for share classes where Robinhood uses "." (PBR.A -> PBR-A)
+    alias = {s: s.replace(".", "-") for s in sorted({*symbols, "SPY"})}
+    start = datetime.date.today() - datetime.timedelta(days=_HISTORY_DAYS)
+    table = yf.download(
+        sorted(set(alias.values())),
+        start=start.isoformat(),
+        auto_adjust=False,
+        actions=True,
+        progress=False,
+        timeout=10,
+    )
+    return read_prices(table, alias)
+
+
+def _entry_price(price: float, day: datetime.date, prices: VendorPrices) -> float | str:
+    """The price stored on the decision day, in the units of `prices.adjusted`; or why not."""
+    back = ((day - datetime.timedelta(days=i)).isoformat() for i in range(8))
+    session = next((d for d in back if d in prices.close), None)
+    if session is None:
+        return "no close for the decision day"
+    later = math.prod(ratio for d, ratio in prices.splits.items() if d > session)
+    traded = prices.close[session] * later
+    if not 1 / _PRICE_TOLERANCE <= price / traded <= _PRICE_TOLERANCE:
+        return "stored price far from that day's close"
+    return price * (prices.adjusted[session] / traded)
+
+
+def _last_price(prices: VendorPrices, target: datetime.date) -> float | None:
+    """The newest price, unless the series ended more than a week before `target`."""
+    day = max(prices.adjusted)
+    if (target - datetime.date.fromisoformat(day)).days > 7:
+        return None
+    return prices.adjusted[day]
+
+
+def fill_future_returns(prices: dict[str, VendorPrices]) -> int:
+    """
+    Fill in realized outcome columns for past decisions; `prices` comes from fetch_prices().
+
+    A return is a TOTAL return, splits and dividends included, from the price at the decision
+    to the close N days later; SPY is measured the same way. The stored price is as traded and
+    is brought to the basis of the adjusted series with that series' own figures for the day.
+    A row stays empty where this cannot be done. The last price stands in only within
+    _HORIZON_SLOP_DAYS of the horizon.
 
     Returns number of rows updated.
 
@@ -543,9 +623,14 @@ def fill_future_returns(
     df = load_outcomes()
     if df.empty:
         return 0
+    spy = prices.get("SPY")
+    if spy is None:
+        logger.warning("Outcome backfill: no usable SPY prices, nothing filled")
+        return 0
 
     today = datetime.date.today()
     n_updated = 0
+    left_empty: Counter[str] = Counter()
 
     for idx, row in df.iterrows():
         decision_date_str = str(row.get("decision_date", ""))
@@ -562,38 +647,43 @@ def fill_future_returns(
         if not ticker or entry_px is None or entry_px <= 0:
             continue
 
-        current_px = current_prices.get(ticker)
-        if current_px is None:
+        own = prices.get(ticker)
+        if own is None:
             continue
+        entry = _entry_price(entry_px, decision_date, own)
 
         # ── Per-horizon return + SPY comparison ──────────────────────────────
         for horizon, (ret_col, spy_col) in _SPY_HORIZON_COLS.items():
             if days_ago >= horizon and pd.isna(row.get(ret_col)):
+                if isinstance(entry, str):
+                    left_empty[entry] += 1
+                    continue
                 target_date = decision_date + datetime.timedelta(days=horizon)
-                horizon_px = _price_at((price_history or {}).get(ticker), target_date)
+                horizon_px = _price_at(own.adjusted, target_date)
                 used_today = False
                 if horizon_px is None:
                     if days_ago > horizon + _HORIZON_SLOP_DAYS:
-                        # Too far past the horizon to approximate with today's
+                        # Too far past the horizon to approximate with the last
                         # price — leave NaN rather than poison the column.
                         continue
-                    horizon_px = current_px
+                    horizon_px = _last_price(own, target_date)
+                    if horizon_px is None:
+                        continue
                     used_today = True
-                ret = (horizon_px / entry_px) - 1.0
+                ret = (horizon_px / entry) - 1.0
                 df.at[idx, ret_col] = round(ret, 5)
                 n_updated += 1
 
                 # VS-SPY comparison over the SAME window as `ret`
-                if spy_price_history:
-                    spy_entry = _price_at(spy_price_history, decision_date)
-                    spy_exit = (
-                        spy_current_price
-                        if used_today
-                        else _price_at(spy_price_history, target_date)
-                    )
-                    if spy_entry and spy_exit and float(spy_entry) > 0:
-                        spy_ret = (float(spy_exit) / float(spy_entry)) - 1.0
-                        df.at[idx, spy_col] = round(ret - spy_ret, 5)
+                spy_entry = _price_at(spy.adjusted, decision_date)
+                spy_exit = (
+                    _last_price(spy, target_date)
+                    if used_today
+                    else _price_at(spy.adjusted, target_date)
+                )
+                if spy_entry and spy_exit:
+                    spy_ret = (spy_exit / spy_entry) - 1.0
+                    df.at[idx, spy_col] = round(ret - spy_ret, 5)
 
         # ── Summary outcome booleans (need 30d) ───────────────────────────────
         if days_ago >= 30:
@@ -629,6 +719,8 @@ def fill_future_returns(
                 df.at[idx, "good_exit"] = ret_30d < 0.0 and (spy_30d_vs is None or spy_30d_vs < 0)
                 n_updated += 1
 
+    if left_empty:
+        logger.warning("Outcome backfill: returns left empty: %s", dict(left_empty))
     if n_updated > 0:
         _save_outcomes(df)
 
