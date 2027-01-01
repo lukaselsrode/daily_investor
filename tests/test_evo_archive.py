@@ -228,7 +228,9 @@ def test_reference_only_and_variant_provenance(tmp_path):
         result["seconds"] = 0.5
     archive.ingest(tmp_path, m, b, res)
     original = archive.inspect(tmp_path, "warm/F/42/A01")
-    assert original["selection"]["criterion"] == "survivors"
+    assert (
+        original["selection"]["criterion"] == "explicit archive selection"
+    )  # ignore editable description
     assert original["knowledgeIncomplete"]
     assert len(original["evaluationHistory"]) == 1
     assert len(original["evaluationHistory"][0]["instances"]) == 2

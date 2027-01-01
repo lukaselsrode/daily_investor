@@ -58,18 +58,51 @@ def _journal(path):
             experiment=1,
             candidates={c["id"]: c for c in starts},
             roles=["Mixed"] * 4,
-            founders=[dict(c, key="original" if not i else str(i), file="private-path") for i,c in enumerate(starts)],
+            founders=[
+                dict(c, key="original" if not i else str(i), file="private-path")
+                for i, c in enumerate(starts)
+            ],
             frames=[],
         )
         j.emit("run", run, payload=run)
         j.finished = 4
-        j.emit("frame", run, frame=dict(generation=0,phase="initial",members=[[c["id"]] for c in starts],frontier=["A01"]))
-        child = _birth("D10003", 5, ["D01","A01"], born=1,inheritance={"cap":"A01"},mutation={"effective":["cap"],"attempted":["cap"],"steps":{"cap":4}})
-        j.emit("births",run,1,children=[child | {"status":"queued"}])
+        j.emit(
+            "frame",
+            run,
+            frame=dict(
+                generation=0, phase="initial", members=[[c["id"]] for c in starts], frontier=["A01"]
+            ),
+        )
+        child = _birth(
+            "D10003",
+            5,
+            ["D01", "A01"],
+            born=1,
+            inheritance={"cap": "A01"},
+            mutation={"effective": ["cap"], "attempted": ["cap"], "steps": {"cap": 4}},
+        )
+        j.emit("births", run, 1, children=[child | {"status": "queued"}])
         j.finished = 5
-        j.emit("progress",run,1,id=child["id"],result={"bp":5,"heldRuns":["do-not-export"]},status="cached")
-        j.emit("frame",run,1,frame=dict(generation=1,phase="selected",members=[["A01"],["B01"],["C01"],[child["id"]]],frontier=[child["id"]]))
-        j.emit("status",status="completed")
+        j.emit(
+            "progress",
+            run,
+            1,
+            id=child["id"],
+            result={"bp": 5, "heldRuns": ["do-not-export"]},
+            status="cached",
+        )
+        j.emit(
+            "frame",
+            run,
+            1,
+            frame=dict(
+                generation=1,
+                phase="selected",
+                members=[["A01"], ["B01"], ["C01"], [child["id"]]],
+                frontier=[child["id"]],
+            ),
+        )
+        j.emit("status", status="completed")
     finally:
         j.close()
 
@@ -79,17 +112,17 @@ def _embedded(file):
     assert "connect-src 'none'" in page
     assert "__BUNDLE__" not in page and "__TREE_JS__" not in page
     assert _NAME not in page and "bad()" in page
-    return json.loads(re.search(r'id="recorded">(.*?)</script>',page).group(1))
+    return json.loads(re.search(r'id="recorded">(.*?)</script>', page).group(1))
 
 
 def _request(handler, route, headers="Host: 127.0.0.1:1234"):
     # Exercise the HTTP handler over a local socket pair, without network I/O.
     client, server = socket.socketpair()
-    with client,server:
+    with client, server:
         client.sendall(f"GET {route} HTTP/1.0\r\n{headers}\r\n\r\n".encode())
-        handler(server, ("127.0.0.1",1234), SimpleNamespace(server_port=1234))
+        handler(server, ("127.0.0.1", 1234), SimpleNamespace(server_port=1234))
         server.shutdown(socket.SHUT_WR)
-        return client.makefile("rb").read().split(b"\r\n\r\n",1)
+        return client.makefile("rb").read().split(b"\r\n\r\n", 1)
 
 
 def test_observer_incremental_replay_and_privacy(tmp_path):
@@ -102,65 +135,85 @@ def test_observer_incremental_replay_and_privacy(tmp_path):
     assert data["runs"][0]["seed"] == str(_SEED)
     assert data["runs"][0]["frames"] == project(events(tmp_path))["runs"][0]["frames"]
     handler = visual._handler(tmp_path)
-    head, raw = _request(handler,"/events?after=3")
+    head, raw = _request(handler, "/events?after=3")
     assert b"200 OK" in head and b"no-store" in head
-    delta=json.loads(raw)
-    assert [e["seq"] for e in delta["events"]] == [4,5,6,7]
-    assert json.loads(_request(handler,"/events?after=7")[1])["events"] == []
-    for body in (page.read_bytes(),_request(handler,"/events")[1]):
-        assert not any(s in body for s in (b"private-path",b"not-for-browser",b"do-not-export"))
-    assert b"403" in _request(handler,"/events","Host: other")[0]
-    assert b"403" in _request(handler,"/events","Host: 127.0.0.1:1234\r\nOrigin: https://other")[0]
-    assert b"400" in _request(handler,"/events?after=-1")[0]
-    assert b"404" in _request(handler,"/manifest.json")[0]
+    delta = json.loads(raw)
+    assert [e["seq"] for e in delta["events"]] == [4, 5, 6, 7]
+    assert json.loads(_request(handler, "/events?after=7")[1])["events"] == []
+    for body in (page.read_bytes(), _request(handler, "/events")[1]):
+        assert not any(s in body for s in (b"private-path", b"not-for-browser", b"do-not-export"))
+    assert b"403" in _request(handler, "/events", "Host: other")[0]
+    assert (
+        b"403" in _request(handler, "/events", "Host: 127.0.0.1:1234\r\nOrigin: https://other")[0]
+    )
+    assert b"400" in _request(handler, "/events?after=-1")[0]
+    assert b"404" in _request(handler, "/manifest.json")[0]
     assert before == events(tmp_path)
     with pytest.raises(ValueError):
-        visual.serve(tmp_path,65536)
+        visual.serve(tmp_path, 65536)
     with pytest.raises(ValueError):
         visual.replay(tmp_path / "missing")
 
 
 def _archive(home):
     source = None
-    for i,name in enumerate(("one","two","three")):
-        start = _birth("A01", 1, sourceUid=source,source="archive" if source else "manual",name=_NAME)
-        other = _birth("B01", 2, source="random")
-        child = _birth("A02",1,["B01","A01"],1,inheritance={"cap":"A01"})
-        run = dict(
-            arm="F",seed=42,candidates={c["id"]:c for c in [start,other,child]},
-            frames=[dict(generation=0,members=[["A01"],["B01"]]),
-                dict(generation=1,members=[["A02"],["A02"]],frontier=["A02"],
-                    moves=[dict(id="A02",status="accepted",**{"from":0,"to":1})])],
+    for i, name in enumerate(("one", "two", "three")):
+        start = _birth(
+            "A01", 1, sourceUid=source, source="archive" if source else "manual", name=_NAME
         )
-        manifest = dict(id=name,context={"digest":token(i)},options={})
-        results = {c["configId"]:dict(portfolio=c["portfolio"],heldRuns=[]) for c in (start,other)}
-        archive.ingest(home,manifest,dict(campaign=name,runs=[run]),results)
+        other = _birth("B01", 2, source="random")
+        child = _birth("A02", 1, ["B01", "A01"], 1, inheritance={"cap": "A01"})
+        run = dict(
+            arm="F",
+            seed=42,
+            candidates={c["id"]: c for c in [start, other, child]},
+            frames=[
+                dict(generation=0, members=[["A01"], ["B01"]]),
+                dict(
+                    generation=1,
+                    members=[["A02"], ["A02"]],
+                    frontier=["A02"],
+                    moves=[dict(id="A02", status="accepted", **{"from": 0, "to": 1})],
+                ),
+            ],
+        )
+        manifest = dict(id=name, context={"digest": token(i)}, options={})
+        results = {
+            c["configId"]: dict(portfolio=c["portfolio"], heldRuns=[]) for c in (start, other)
+        }
+        archive.ingest(home, manifest, dict(campaign=name, runs=[run]), results)
         source = f"{name}/F/42/A02"
 
 
 def test_archive_family_across_campaigns(tmp_path):
     _archive(tmp_path)
-    before=(tmp_path/"archive.sqlite").read_bytes()
-    graph=_embedded(visual.tree(tmp_path,"one/F/42/A01"))
+    before = (tmp_path / "archive.sqlite").read_bytes()
+    graph = _embedded(visual.tree(tmp_path, "one/F/42/A01"))
     assert len(graph["nodes"]) == 9 and len(graph["edges"]) == 8
     assert len({n["uid"] for n in graph["nodes"]}) == 9
     assert len({n["genome"] for n in graph["nodes"]}) == 2
-    assert {e["source"] for e in graph["edges"] if e["kind"]=="import"} == {"one/F/42/A02","two/F/42/A02"}
-    assert (tmp_path/"archive.sqlite").read_bytes() == before
+    assert {e["source"] for e in graph["edges"] if e["kind"] == "import"} == {
+        "one/F/42/A02",
+        "two/F/42/A02",
+    }
+    assert (tmp_path / "archive.sqlite").read_bytes() == before
     with pytest.raises(ValueError):
-        visual.tree(tmp_path,"unknown")
+        visual.tree(tmp_path, "unknown")
 
 
 def _node(script, payload):
     if not shutil.which("node"):
         pytest.skip("Node.js needed to execute embedded browser scripts")
-    subprocess.run(["node","-e",script],input=json.dumps(payload),text=True,check=True,timeout=20)
+    subprocess.run(
+        ["node", "-e", script], input=json.dumps(payload), text=True, check=True, timeout=20
+    )
 
 
 def test_family_filters_and_retained_alleles(tmp_path):
     _archive(tmp_path)
-    data = _embedded(visual.tree(tmp_path,"one/F/42/A01"))
-    _node(r"""
+    data = _embedded(visual.tree(tmp_path, "one/F/42/A01"))
+    _node(
+        r"""
 const assert=require('node:assert/strict'), v=require('./scripts/v5_tree.js');
 const data=JSON.parse(require('fs').readFileSync(0,'utf8')),g=v.buildGraph(data),focus=data.focus;
 const tail=g.nodes.get('three/F/42/A02'),keys=g.order;
@@ -178,7 +231,9 @@ assert.deepEqual(v.visible(g,focus,{mode:'all',campaign:'three',founder:focus,is
 assert.equal(v.visible(g,focus,{mode:'descendants',survival:'pareto'}).length,3);
 tail.mutation={effective:['cap']}; assert.match(v.provenance(g,tail,'cap'),/edited/);
 assert.throws(()=>v.buildGraph({...data,edges:[...data.edges,{source:tail.uid,target:focus,kind:'parent'}]}),/Cycle/);
-""",data)
+""",
+        data,
+    )
 
 
 # Minimal DOM adapter for Node. Executes the actual embedded controllers, not
@@ -225,7 +280,9 @@ for(const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1]
 def test_embedded_replay_and_tree_controls(tmp_path):
     _journal(tmp_path)
     _archive(tmp_path)
-    _node(_DOM + r"""
+    _node(
+        _DOM
+        + r"""
 assert.equal(v5State().frame,0);
 assert.equal(v5State().seed,'-1152921504606846977');
 assert.equal(el('board').childNodes.length,4);
@@ -240,8 +297,12 @@ tab('genetics');assert.match(el('genetics').textContent,/4.0000/);
 tab('tree');assert.match(el('tree').textContent,/5 individuals/);
 el('prev').onclick();assert.match(el('tree').textContent,/4 individuals/);
 assert.ok(!el('tree').textContent.includes('D10003'));
-""",{"html":visual.replay(tmp_path).read_text()})
-    _node(_DOM + r"""
+""",
+        {"html": visual.replay(tmp_path).read_text()},
+    )
+    _node(
+        _DOM
+        + r"""
 assert.match(el('tree').textContent,/9 individuals/);
 assert.match(el('tree').textContent,/5 recorded descendants/);
 assert.match(el('inspect').textContent,/Surviving descendants in 3 campaign/);
@@ -249,14 +310,24 @@ const bar=main.childNodes.at(-1),select=bar.childNodes[0];
 select.value='three/F/42/A01';select.onchange();
 assert.match(el('inspect').textContent,/Historical import/);
 assert.match(el('inspect').textContent,/No fitness or behavior delta/);
-""",{"html":visual.tree(tmp_path,"one/F/42/A01").read_text()})
+""",
+        {"html": visual.tree(tmp_path, "one/F/42/A01").read_text()},
+    )
 
 
 def test_live_pause_rewind_and_catch_up(tmp_path):
     _journal(tmp_path)
-    history=visual._history(tmp_path)
-    batches=[history | dict(after=start,seq=end,events=history["events"][start:end],plan=visual._plan(tmp_path)) for start,end in [(0,3),(3,5),(5,7)]]
-    _node(_DOM + r"""
+    history = visual._history(tmp_path)
+    batches = [
+        history
+        | dict(
+            after=start, seq=end, events=history["events"][start:end], plan=visual._plan(tmp_path)
+        )
+        for start, end in [(0, 3), (3, 5), (5, 7)]
+    ]
+    _node(
+        _DOM
+        + r"""
 setImmediate(async()=>{
   assert.equal(v5State().seq,3);assert.equal(v5State().live,true);
   assert.match(el('stats').textContent,/4 \/ 5/);assert.match(el('stats').textContent,/0 \/ 19/);
@@ -270,4 +341,6 @@ setImmediate(async()=>{
   el('jump').onclick();assert.equal(v5State().frame,1);
   assert.match(el('status').textContent,/completed/);
 });
-""",{"html":visual._render("v5_view.html",None),"batches":batches})
+""",
+        {"html": visual._render("v5_view.html", None), "batches": batches},
+    )

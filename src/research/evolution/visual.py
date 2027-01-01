@@ -48,7 +48,16 @@ def _history(path: Path, after: int = 0) -> dict:
         event = {k: v for k, v in record.items() if k in _EVENT_FIELDS}
         history["events"][i] = event
         if "run" in event:
-            fields = ("runId", "experiment", "arm", "seed", "roles", "frames", "founders", "candidates")
+            fields = (
+                "runId",
+                "experiment",
+                "arm",
+                "seed",
+                "roles",
+                "frames",
+                "founders",
+                "candidates",
+            )
             run = {k: v for k, v in event["run"].items() if k in fields}
             event["run"] = run
             run["founders"] = [_row(f) for f in run.get("founders", [])]
@@ -83,7 +92,8 @@ def _json(data) -> str:
 
 def _render(template: str, data: dict | None) -> str:
     return (
-        (_ASSETS / template).read_text(encoding="utf-8")
+        (_ASSETS / template)
+        .read_text(encoding="utf-8")
         .replace("__CSP_CONNECT__", "'self'" if data is None else "'none'")
         .replace("__TREE_JS__", (_ASSETS / "v5_tree.js").read_text(encoding="utf-8"))
         .replace("__BUNDLE__", _json(data))

@@ -51,8 +51,16 @@ def _manifest(p):
 def _read(p):
     _manifest(p)
     if not (p / "ledger.sqlite").exists():
+        state = _status(p)
         return dict(
-            version=1, campaign=p.name, status="starting", stats={}, runs=[], seq=0, kind="training"
+            version=1,
+            campaign=p.name,
+            status=state["status"],
+            problem=state.get("problem"),
+            stats={},
+            runs=[],
+            seq=0,
+            kind="training",
         )
     result = project(events(p))
     if result["status"] == "running":
@@ -63,6 +71,19 @@ def _read(p):
 def _status(p):
     m = _manifest(p)
     status = "prepared"
+    problem = None
+    lock = p / ".startup"
+    if lock.exists():
+        with lock.open("rb") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                status = "starting"
+            else:
+                status = "interrupted"
+                if (p / "startup-error.json").is_file():
+                    status = "failed"
+                    problem = json.loads((p / "startup-error.json").read_bytes())["problem"]
     stats = {}
     if (p / "ledger.sqlite").is_file():
         with closing(sqlite3.connect((p / "ledger.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -82,6 +103,7 @@ def _status(p):
     summary = p / "summary.json"
     return dict(
         id=p.name,
+        problem=problem,
         status=status,
         stats=stats,
         options=m["options"],
@@ -143,6 +165,21 @@ def _summary(bundle):
 
 
 def _execute(p, resume):
+    with (p / ".startup").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Campaign already starting or running") from exc
+        failure = p / "startup-error.json"
+        failure.unlink(missing_ok=True)
+        try:
+            return _guarded_execute(p, resume)
+        except Exception as exc:
+            atomic_write_text(failure, key(dict(problem=str(exc)[:350])))
+            raise
+
+
+def _guarded_execute(p, resume):
     from .runner import execute
 
     m = _manifest(p)
@@ -159,7 +196,7 @@ def _execute(p, resume):
 def _launch(p, resume, detach):
     if resume:
         state = _status(p)
-        if state["status"] == "running":
+        if state["status"] in ("running", "starting"):
             raise ValueError("Already running; use attach")
         if state["status"] == "completed":
             if not state["summary"]:

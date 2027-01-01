@@ -55,6 +55,7 @@ def defaults(preset="quick"):
         files=[],
         project=False,
         archive=[],
+        criteria={},
         assignment="balanced",
         placements={},
         allocation={},
@@ -108,15 +109,24 @@ def options(home, changes):
         if not field:
             raise ValueError("Choose survivors, pareto, champions or distinct")
         seen = set()
-        take = []
-        for r in archive.list_rows(home, {"campaign": changes["from_campaign"]}, limit=100000):
-            if r.get(field) and r["genome"] not in seen:
-                take.append(r["uid"])
+        offset = 0
+        filters = {"campaign": changes["from_campaign"], field: True}
+        opt["criteria"] = dict(opt["criteria"])
+        while page := archive.list_rows(home, filters, limit=500, offset=offset):
+            offset += len(page)
+            for r in page:
+                if r["genome"] in seen:
+                    continue
                 seen.add(r["genome"])
-        if not take:
+                if r["uid"] not in opt["archive"]:
+                    opt["archive"].append(r["uid"])
+                    opt["criteria"][r["uid"]] = source
+                if len(opt["archive"]) > opt["capacity"] * opt["islands"]:
+                    raise ValueError(
+                        "Historical selection exceeds capacity; increase it or select fewer individuals"
+                    )
+        if not seen:
             raise ValueError("No matching archived individuals")
-        opt["archive"] += take
-        opt["description"] += f" [selected {source} of {changes['from_campaign']}]"
     elif changes.get("source"):
         raise ValueError("source requires from_campaign")
     if not opt["id"]:
@@ -195,6 +205,11 @@ def plan(home, changes):
     from . import archive, engine, seeding
 
     o = options(home, changes)
+    from .archive_store import database
+
+    with database(home) as db:
+        if db and db.execute("select 1 from campaigns where id=?", (o["id"],)).fetchone():
+            raise ValueError("ID already archived; choose a fresh campaign ID")
     engine.validate(o)
     meta = worker.describe(home / "datasets" / o["dataset"], o["start"], o["end"])
     ref, _, cid = seeding.canonical({}, {})
@@ -212,6 +227,20 @@ def plan(home, changes):
     context["digest"] = token(context)
     sources = [archive.inspect(home, x) for x in o["archive"]]
     o["archive"] = [s["uid"] for s in sources]
+    o["criteria"] = {
+        s["uid"]: o["criteria"][s["uid"]] for s in sources if s["uid"] in o["criteria"]
+    }
+    for s in sources:
+        rule = o["criteria"].get(s["uid"])
+        if rule is not None and not s.get(
+            {
+                "survivors": "survivor",
+                "champions": "champion",
+                "pareto": "pareto",
+                "distinct": "distinct",
+            }.get(rule)
+        ):
+            raise ValueError("Unverified historical selection rule")
     warnings = [
         "Training only; no unseen evaluation or promotion. Incumbent and research choices are retrospective.",
         "Some historical selection gates have no live equivalent. See fields.live.",

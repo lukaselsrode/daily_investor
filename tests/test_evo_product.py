@@ -65,6 +65,14 @@ def test_continuity(tmp_path, monkeypatch):
     api("save", name="pair", options=opts)
     test = api("run", options=api("load", name="pair")["options"], expected=preview["signature"])
     assert test["status"] == "completed"
+    stats = test["stats"]
+    assert stats["reserved"] == stats["submitted"] == stats["completedCalls"] > 0
+    with pytest.raises(ValueError, match="already archived"):
+        api("plan", options=opts)
+    automatic = api(
+        "plan", options=dict(id="bulk", from_campaign="first", source="survivors", capacity=12)
+    )
+    assert set(automatic["options"]["criteria"].values()) == {"survivors"}
     bundle = api("attach", id="first")
     d, f = bundle["runs"]
     assert d["founders"] == f["founders"]
@@ -95,3 +103,13 @@ def test_continuity(tmp_path, monkeypatch):
     cfg = yaml.safe_load(Path(saved["path"]).read_bytes())
     assert cfg["auto_approve"] is False and cfg["ui"]["allow_config_writes"] is False
     assert Path(CONFIG_FILE).read_bytes() == orig
+
+    def stop(_):
+        raise ValueError("missing VIX")
+
+    monkeypatch.setattr(worker, "load", stop)
+    with pytest.raises(ValueError, match="VIX"):
+        api("run", options=opts | dict(id="preflight"))
+    assert api("attach", id="preflight")["status"] == "failed"
+    assert api("history")["items"][0]["problem"] == "missing VIX"
+    assert not (tmp_path / "campaigns/preflight/ledger.sqlite").exists()

@@ -66,7 +66,7 @@ def _progress(bundle, options):
         eta = round(max(0, total - done) * elapsed / done)
     return (
         f"Campaign • evaluated {done} • cache {stats.get('hits', 0)} • failures {stats.get('failures', 0)} • workers {busy}/{display(maximum)}\n"
-        f"Calls {calls} • remaining {display(remaining)} • {display(rate)}/min • ETA {display(eta)}s • elapsed {round(elapsed)}s"
+        f"Reserved {calls} / sent {stats.get('submitted', '?')} / complete {stats.get('completedCalls', '?')} • remaining {display(remaining)} • {display(rate)}/min • ETA {display(eta)}s • elapsed {round(elapsed)}s"
     )
 
 

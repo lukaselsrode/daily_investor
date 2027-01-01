@@ -36,6 +36,11 @@ class _Journal(Journal):
         self.attempts = dict(
             self.db.execute("select identity,count(*) from attempts group by identity")
         )
+        self.db.execute("create table if not exists submissions(attempt integer primary key)")
+        self.submitted = self.db.execute("select count(*) from submissions").fetchone()[0]
+        self.completed_calls = self.db.execute(
+            "select count(*) from attempts where status='complete'"
+        ).fetchone()[0]
         self.archive_hits = self.db.execute(
             "select count(*) from results where attempt is null"
         ).fetchone()[0]
@@ -59,6 +64,10 @@ class _Journal(Journal):
         stats = dict(
             elapsed=time.monotonic() - self.start + self.previous,
             calls=self.calls,
+            reserved=self.calls,
+            submitted=self.submitted,
+            completedCalls=self.completed_calls,
+            unconfirmed=self.calls - self.completed_calls,
             hits=self.hits,
             failures=self.failures,
             finished=self.finished,
@@ -224,6 +233,9 @@ def _dispatch(j, workers, queue, run, g, finish):
             _progress(j, run, g, name, "retrying" if attempt > 1 else "running", attempt)
             j.remaining_time()
             pending[pool.submit(evaluate, task)] = (num, cid, name, task, attempt)
+            with j.db:
+                j.db.execute("insert into submissions values(?)", (num,))
+            j.submitted += 1
         if not pending:
             raise ValueError("call ceiling reached")
         done, _ = wait(pending, timeout=j.remaining_time(), return_when=FIRST_COMPLETED)
@@ -247,6 +259,7 @@ def _dispatch(j, workers, queue, run, g, finish):
                 queue.appendleft((cid, name, task))
                 continue
             j.done(num, cid, result)
+            j.completed_calls += 1
             finish(cid, result, name, num)
 
 

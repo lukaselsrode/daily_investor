@@ -256,26 +256,19 @@ def records(db, manifest, run, version):
                 raise ValueError(f"Unknown historical source: {source}")
             previous = json.loads(entry[0])
             ancestors.append(previous)
-            # The planner resolves CLI campaign selectors into concrete UIDs
-            # and retains the selection annotation in the frozen description.
-            selectors = re.findall(
-                r"\[selected (survivors|pareto|champions|distinct) of ([^\]]+)\]",
-                options.get("description", ""),
-            )
-            criterion = next(
-                (
-                    criterion
-                    for criterion, campaign_id in selectors
-                    if campaign_id == previous["campaign"]
-                ),
-                None,
-            )
+            criterion = options.get("criteria", {}).get(source)
+            if criterion and not previous.get(
+                {
+                    "survivors": "survivor",
+                    "champions": "champion",
+                    "pareto": "pareto",
+                    "distinct": "distinct",
+                }.get(criterion)
+            ):
+                raise ValueError("Archived source does not satisfy selection criterion")
             r["selection"] = dict(
                 source=source,
-                criterion=r.get("criterion")
-                or options.get("source")
-                or criterion
-                or "explicit archive selection",
+                criterion=criterion or "explicit archive selection",
                 context=previous["context"],
                 start=previous["start"],
                 end=previous["end"],
