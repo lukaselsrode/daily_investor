@@ -16,7 +16,9 @@ def test_lazy_policy_classifies_each_candidate_once_and_matches_eager(monkeypatc
     pc = _make_precomp(15, 64, prices=np.random.default_rng(1).uniform(50, 100, (15, 64)))
     params = _current_params()[:16].copy()
     params[:4] = [0, 1, 0, 0]
-    cs = dict(_permissive_cs(), max_candidates=3)
+    cs = _permissive_cs()
+    monkeypatch.setitem(sim.RISK_LIMITS, "max_sentiment_candidates", 3)
+    monkeypatch.setattr(sim, "MAX_ITERATIONS", 1)  # a later pass draws three more names
     args = dict(archetype_aware=True, cs_params=cs, weekly_contribution=500)
     original = ar.classify_archetype_full_from_scores
     calls = []
@@ -31,7 +33,7 @@ def test_lazy_policy_classifies_each_candidate_once_and_matches_eager(monkeypatc
     assert new.trades_made > 0
     calls.clear()
     sim.run_simulation(pc, params, 10000, type_every_rebalance=False, **args)
-    assert 0 < len(calls) <= 3
+    assert 0 < len(calls) <= 3 * 3  # three rebalances
     build = sim._build_archetype_thresholds
 
     def eager(*a, **kw):

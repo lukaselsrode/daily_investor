@@ -64,7 +64,7 @@ def test_bare_make_in_pipe_is_help_and_no_work(isolated):
 
 def test_make_preserves_quoted_arguments_and_json(isolated):
     description = "Lukas' test; not shell syntax | spaces"
-    fields = {"candidate_selection.max_candidates": [10, 12]}
+    fields = {"candidate_selection.min_quality_score": [0.1, 0.2]}
     args = [
         "save",
         "--name",
@@ -183,9 +183,9 @@ def test_balanced_launch_and_stale_preview_guard(invoke, capsys, monkeypatch, is
 
 def test_reproduction_command_fails_closed_if_founder_changed(invoke, capsys, isolated, tmp_path):
     file = tmp_path / "founder.yaml"
-    file.write_text("candidate_selection:\n  max_candidates: 11\n")
+    file.write_text("candidate_selection:\n  min_quality_score: 0.11\n")
     plan = invoke("plan", "--founder", str(file))
-    file.write_text("candidate_selection:\n  max_candidates: 10\n")
+    file.write_text("candidate_selection:\n  min_quality_score: 0.1\n")
     with pytest.raises(SystemExit):
         evolution.main(["--make-args", shlex.split(plan["command"])[2].removeprefix("ARGS=")])
     assert "Preview changed" in capsys.readouterr().err
@@ -204,9 +204,9 @@ def test_experimental_and_custom_presets(invoke):
 def test_saved_manual_preset_with_directory_and_typed_overrides(invoke, tmp_path):
     folder = tmp_path / "my strategies"
     folder.mkdir()
-    (folder / "alpha.yaml").write_text("candidate_selection:\n  max_candidates: 11\n")
+    (folder / "alpha.yaml").write_text("candidate_selection:\n  min_quality_score: 0.11\n")
     beta = tmp_path / "beta.yaml"
-    beta.write_text("candidate_selection:\n  max_candidates: 10\n")
+    beta.write_text("candidate_selection:\n  min_quality_score: 0.1\n")
     settings = {
         "candidate_selection.use_absolute_score_floor": False,
         "exit_decision.positive_pnl_exit_downgrade": "evolve",
@@ -245,8 +245,8 @@ def test_archive_fixture_to_continuity_plan(invoke, tmp_path):
     with path.open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["candidate_id", "train_portfolio_bp"])
-        for cap in (10, 11):
-            writer.writerow([json.dumps({"candidate_selection.max_candidates": cap}), 0])
+        for floor in (0.1, 0.11):
+            writer.writerow([json.dumps({"candidate_selection.min_quality_score": floor}), 0])
     assert invoke("archive", "import", "--version", "v3", "--path", str(path))["added"] == 2
     a, b = invoke("archive", "list")["items"]
     assert invoke("archive", "inspect", "--genome", a["genome"])["uid"] == a["uid"]

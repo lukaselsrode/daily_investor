@@ -84,12 +84,14 @@ def test_a_name_below_gets_at_most_its_part_of_an_equal_share():
     assert "S0" in _buys(_run(pre, capital=160.0, below_200dma_penalty=False))
 
 
-def test_the_penalty_reorders_the_candidates_but_not_the_sell_checks():
+def test_the_penalty_reorders_the_candidates_but_not_the_sell_checks(monkeypatch):
     quality = np.tile([0.60, 0.58, 0.30], (6, 1))  # S2 keeps the entry line low
-    one = dict(LOOSE, max_candidates=1)
     pre = _pre(quality, below=[0])
-    assert set(_buys(_run(pre, cs=one))) == {"S1"}
-    assert set(_buys(_run(pre, cs=one, below_200dma_penalty=False))) == {"S0"}
+    with monkeypatch.context() as patch:
+        patch.setitem(sim.RISK_LIMITS, "max_sentiment_candidates", 1)
+        patch.setattr(sim, "MAX_ITERATIONS", 1)
+        assert set(_buys(_run(pre))) == {"S1"}
+        assert set(_buys(_run(pre, below_200dma_penalty=False))) == {"S0"}
     # 0.60 x 0.9 = 0.54 is under this weak line and would sell a trap; live sells on 0.60.
     traps = np.tile([True, False, False], (6, 1))
     held = _run(pre._replace(yield_trap_mask_daily=traps), params=_params(sell_weak=0.57),

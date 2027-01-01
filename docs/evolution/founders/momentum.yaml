@@ -2,4 +2,3 @@ name: Momentum filter
 tags: [example, momentum]
 candidate_selection:
   min_momentum_score: 0.19
-  max_candidates: 10

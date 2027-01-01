@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .seed_domain import Space, canonical, domain, registry
+from .seed_domain import Space, canonical, domain, registry, retired, split_retired
 from .seed_imports import manual
 from .seed_layout import allocation_preset, assign, counts
 
@@ -40,8 +40,8 @@ def _archive(row):
 
 def _original(space, item, project):
     name = item["name"]
-    genes = item["genes"]
     try:
+        genes, moved = split_retired(item["genes"], project)
         original, _, original_id = space.effective(genes, original=True)
         if any(value is None and original[k] is not None for k, value in genes.items()):
             raise ValueError("Active gene cannot be null")
@@ -49,7 +49,7 @@ def _original(space, item, project):
     except ValueError as exc:
         raise ValueError(f"{name}: {exc}") from exc
     changed = [k for k in original if full[k] != original[k]]
-    outside = item.get("outside", [])
+    outside = [*item.get("outside", []), *moved]
     if (changed or outside) and not project:
         raise ValueError(
             f"{name}: outside search space or incompatible with pins, freeze or range: "
@@ -94,7 +94,7 @@ def founders(options: dict, seed: int, sources: list[dict]) -> list[dict]:
     space = Space(options)
     base, _, base_id = space.effective({}, original=True)
     start, _, _ = space.effective({})
-    files = manual(options.get("files", []), space.space)
+    files = manual(options.get("files", []), space.space.keys() | retired().keys())
     explicit = [_original(space, row, project) for row in [*files, *map(_archive, sources)]]
     preset = options.get("allocation")
     if preset in ("survivor", "pareto"):

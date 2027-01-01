@@ -35,8 +35,7 @@ def test_active_position_sizing_active_indices():
     assert active == {
         constants._PS_SLOT_OFFSET,
         constants._PS_SLOT_OFFSET + 1,
-        constants._PS_SLOT_OFFSET + 2,
-    }
+    }  # slot 45, max_candidates, has no effect (D25)
     # weights / exits / factor internals must stay frozen
     assert not (active & set(range(0, 16)))
 
@@ -114,6 +113,6 @@ def test_run_simulation_accepts_extended_and_legacy_vectors():
 
     extended = constants._current_params().copy()   # 46-element
     extended[:15] = legacy
-    extended[constants._PS_SLOT_OFFSET + 2] = 50.0   # loose max_candidates
+    extended[constants._PS_SLOT_OFFSET + 2] = 50.0   # max_candidates, no effect
     res_ext = _run(precomp, extended)
     assert res_ext is not None

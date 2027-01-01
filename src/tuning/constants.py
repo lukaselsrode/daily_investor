@@ -518,8 +518,32 @@ BOUNDS.append((0.0, 0.60))
 _CONFIG_PATH_TO_PARAM_IDX["scoring.factors.value.benchmark_blend"] = _VALUE_BENCH_SLOT
 
 # Keep these slots in the vector for config fidelity and offline experiments, but
-# never promote a difference that only the simulator (47/49) or live (103) sees.
-_NON_PROMOTABLE_SLOTS = frozenset({_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT})
+# never promote a difference that only the simulator (47/49), only live (103) or, since D25,
+# neither of them (45, max_candidates) sees: both take the pool size from
+# risk.max_sentiment_candidates.
+_MAX_CANDIDATES_PATH = "candidate_selection.max_candidates"
+_MAX_CANDIDATES_SLOT = _CONFIG_PATH_TO_PARAM_IDX[_MAX_CANDIDATES_PATH]  # 45
+_NON_PROMOTABLE_SLOTS = frozenset(
+    {_MEANREV_SLOT, _RESIDMOM_SLOT, _VALUE_BENCH_SLOT, _MAX_CANDIDATES_SLOT}
+)
+
+
+def one_sided_frozen_paths() -> tuple[str, ...]:
+    """Settings no search, lead or promotion may move, whatever the operator's list says."""
+    return tuple(p for p, i in _CONFIG_PATH_TO_PARAM_IDX.items() if i in _NON_PROMOTABLE_SLOTS)
+
+
+def refuse_moved_max_candidates(vector, incumbent, label: str) -> None:
+    """Raise when a saved or supplied vector moves slot 45: it was chosen for a pool size
+    live never used, and today the move would change nothing."""
+    i = _MAX_CANDIDATES_SLOT
+    if min(len(vector), len(incumbent)) > i and vector[i] != incumbent[i]:
+        raise ValueError(
+            f"{label} moves {_MAX_CANDIDATES_PATH} ({incumbent[i]:g} to {vector[i]:g}). Neither "
+            "live nor the simulator reads it since D25; the pool size is "
+            "risk.max_sentiment_candidates. Search again, or set slot "
+            f"{i} to the incumbent's value."
+        )
 
 
 # General exit levels that a holding's type replaces (D18): while archetype_management is
@@ -720,6 +744,16 @@ def _get_active_indices(scope: str = "overall_strategy", preset: str | None = No
             [p for p in _TYPED_EXIT_LEVEL_PATHS if _CONFIG_PATH_TO_PARAM_IDX[p] in dead],
         )
         frozen |= dead
+    if any(
+        _CONFIG_PATH_TO_PARAM_IDX[path] not in frozen
+        for _name, path, _bounds in _PS_FIELDS
+        if path != _MAX_CANDIDATES_PATH
+    ):
+        logger.warning(
+            "FROZEN for this run: %s. Neither live nor the simulator reads it (D25); the pool "
+            "size is risk.max_sentiment_candidates, which no search moves.",
+            [_MAX_CANDIDATES_PATH],
+        )
     active = [i for i in range(len(PARAM_NAMES)) if i not in frozen]
     _warn_dead_active_dimensions(active)
     return active

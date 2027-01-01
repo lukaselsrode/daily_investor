@@ -19,16 +19,16 @@ def test_domains_and_inheritance():
     assert "index_pct" not in g and "index_pct" in genes("overall_strategy")
     assert "scoring.momentum_residual_blend" not in g
     assert "backtest.slippage_bps" not in g
-    v, e = resolve({"candidate_selection.max_candidates": 13, MODE: "absolute"}, SCOPE)
+    v, e = resolve({"risk.max_buys_per_rebalance": 5, MODE: "absolute"}, SCOPE)
     expected = _current_params().copy()
-    expected[45] = 13
+    expected[44] = 5
     np.testing.assert_array_equal(v, expected)
     assert e == {MODE: "absolute"}
     for bad in (
         {FLOOR: 0},
         {MODE: "other"},
         {VALUE: 0.2, FLOOR: False},
-        {"candidate_selection.max_candidates": 5.5},
+        {"risk.max_buys_per_rebalance": 5.5},
         {"exit_decision.hard_exit_score_below": 0.35},
         {"index_pct": 0.77},
     ):
@@ -73,6 +73,7 @@ ONE_SIDED = {
     "regime.defensive.mean_reversion_blend",
     "scoring.momentum_residual_blend",
     "scoring.factors.value.benchmark_blend",
+    "candidate_selection.max_candidates",
 }
 
 
@@ -92,7 +93,7 @@ def test_levels_the_simulator_ignores_are_not_genes(monkeypatch, scope):
 
 @pytest.mark.parametrize("scope", SCOPES)
 def test_one_sided_knobs_are_never_genes(monkeypatch, scope):
-    """Only the simulator or only live reads them; the operator's list is not the only guard."""
+    """Live and the simulator do not both read them; the operator's list is not the only guard."""
     from tuning import constants as tc
 
     assert {tc._CONFIG_PATH_TO_PARAM_IDX[n] for n in ONE_SIDED} == tc._NON_PROMOTABLE_SLOTS
@@ -100,23 +101,29 @@ def test_one_sided_knobs_are_never_genes(monkeypatch, scope):
     assert not ONE_SIDED & genes(scope).keys()
 
 
-def test_the_freezes_leave_the_v4_and_v5_domains_alone(monkeypatch):
+def test_the_freezes_take_only_max_candidates_from_the_v4_and_v5_domains(monkeypatch):
     """Saved founders, manifests and archives name these domains; they must read the same."""
     from dataclasses import asdict
 
     from research.evolution import seeding
-    from research.v4_base import policy, token
+    from research.v4_base import policy
     from tuning import constants as tc
 
-    def domains():
-        v4 = {k: asdict(g) for k, g in policy().genes.items()}
-        return token(v4), token(seeding.registry()), token(list(seeding.domain({})))
+    def domains(without=()):
+        rows = [
+            {k: asdict(g) for k, g in policy().genes.items()},
+            {r["name"]: r for r in seeding.registry()},
+            dict.fromkeys(seeding.domain({})),
+        ]
+        return [{k: v for k, v in row.items() if k not in without} for row in rows]
 
     now = domains()
+    cap = "candidate_selection.max_candidates"
+    assert not any(cap in row for row in now)
     monkeypatch.setattr(tc, "typed_exit_level_frozen_paths", lambda: ())
     monkeypatch.setattr(tc, "_NON_PROMOTABLE_SLOTS", frozenset())
     assert GENERAL_LEVELS <= genes(SCOPE).keys()
-    assert domains() == now
+    assert all(cap in row for row in domains()) and domains(without=[cap]) == now
 
 
 def test_a_recorded_domain_with_the_frozen_levels_still_replays():

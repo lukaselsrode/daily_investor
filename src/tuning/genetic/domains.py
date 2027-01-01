@@ -37,13 +37,9 @@ def genes(scope):
     if scope == "active_sleeve_compounding":
         blocked.update(tc.ACTIVE_SLEEVE_FROZEN)
     # The same freezes as the standard tuner: levels the per-type exits replace, and knobs
-    # that only the simulator or only live reads, whatever the operator's list says.
+    # that the simulator and live do not both read, whatever the operator's list says.
     blocked.update(tc.typed_exit_level_frozen_paths())
-    blocked.update(
-        name
-        for name, idx in tc._CONFIG_PATH_TO_PARAM_IDX.items()
-        if idx in tc._NON_PROMOTABLE_SLOTS
-    )
+    blocked.update(tc.one_sided_frozen_paths())
     bounds = tc._effective_bounds(scope)
     base = tc._current_params()
     space = {}
@@ -128,6 +124,4 @@ def resolve(candidate, scope):
     trim = EX.get("trim_score_below", vector[5] * (1 + EX.get("trim_score_delta_threshold", -0.15)))
     if not hard < vector[7] < trim <= vector[5]:
         raise ValueError("Inverted exit ladder")
-    if vector[45] < CS.get("min_candidates", 1):
-        raise ValueError("Candidate cap below required minimum")
     return vector, extras

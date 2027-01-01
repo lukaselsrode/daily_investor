@@ -15,7 +15,8 @@ def _legacy_top(eligible, scores, cap):
 
 
 @pytest.mark.parametrize("cap", [0, 1, 7, 100])
-def test_capped_mask_and_diagnostics_match_index_order(cap):
+def test_capped_mask_and_diagnostics_match_index_order(cap, monkeypatch):
+    monkeypatch.setitem(sim.RISK_LIMITS, "max_sentiment_candidates", cap)
     # Non-contiguous ties across the cut, with the highest score late in the array.
     scores = np.array([0.8, 0.7, 0.8, 0.9, 0.8, 0.6] * 8 + [1.0, np.nan])
     n = len(scores)
@@ -28,7 +29,6 @@ def test_capped_mask_and_diagnostics_match_index_order(cap):
     mom[[21, 27]] = [0.1, 0.4]
     cs = dict(
         LOOSE,
-        max_candidates=cap,
         use_absolute_score_floor=True,
         absolute_score_floor=0.7,
         min_quality_score=0.3,
@@ -66,6 +66,8 @@ def test_rebalances_keep_purchase_order_but_only_build_initial_diagnostics(monke
     monkeypatch.setitem(util.CONCENTRATION_LIMIT_PARAMS, "enabled", False)
     monkeypatch.setitem(sim.RISK_LIMITS, "min_dollar_volume", 100.0)
     monkeypatch.setitem(sim.RISK_LIMITS, "max_buys_per_rebalance", 3)
+    monkeypatch.setitem(sim.RISK_LIMITS, "max_sentiment_candidates", 3)
+    monkeypatch.setattr(sim, "MAX_ITERATIONS", 1)  # a later pass draws three more names
     monkeypatch.setitem(sim.RISK_LIMITS, "max_single_position_pct", 1.0)
     monkeypatch.setitem(sim.RISK_LIMITS, "max_sector_pct", 1.0)
     scores = np.array([0.8, 1.0, 0.8, 0.9, 0.8, 0.8])
@@ -82,7 +84,7 @@ def test_rebalances_keep_purchase_order_but_only_build_initial_diagnostics(monke
     result = sim.run_simulation(
         pc,
         _params(),
-        cs_params=dict(LOOSE, max_candidates=3),
+        cs_params=LOOSE,
         archetype_aware=False,
         starting_capital=5000.0,
         weekly_contribution=5000.0,

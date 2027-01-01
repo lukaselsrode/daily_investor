@@ -239,7 +239,11 @@ def prepare(params, precomp: PrecomputedData, *, etf=False, provenance=None,
     bounds = tc._effective_bounds(scope)
     _require(all(lo <= a <= b <= hi for (lo, hi), (a, b) in zip(tc.BOUNDS, bounds, strict=True)),
              "invalid configured bounds")
-    frozen = (*before["tuning"]["frozen_parameters"], *tc.typed_exit_level_frozen_paths())
+    frozen = (
+        *before["tuning"]["frozen_parameters"],
+        *tc.typed_exit_level_frozen_paths(),
+        *tc.one_sided_frozen_paths(),
+    )
     scope_frozen = tc.ACTIVE_SLEEVE_FROZEN if scope == "active_sleeve_compounding" else frozenset()
     for path, idx in tc._CONFIG_PATH_TO_PARAM_IDX.items():
         lo, hi = bounds[idx]

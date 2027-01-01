@@ -5,6 +5,7 @@ import random
 from dataclasses import asdict
 
 from research.v3_records import SCOPE
+from tuning.constants import one_sided_frozen_paths
 from tuning.genetic.domains import genes
 from tuning.genetic.ladder import FIELDS
 from tuning.genetic.run import Policy, key
@@ -22,7 +23,8 @@ def stream(seed, *parts):
 
 
 def policy():
-    return Policy(genes(SCOPE), FIELDS, {})
+    frozen = one_sided_frozen_paths()
+    return Policy(genes(SCOPE), [f for f in FIELDS if f not in frozen], {})
 
 
 def effective(p, genes):

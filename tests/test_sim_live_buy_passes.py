@@ -123,6 +123,9 @@ def world(monkeypatch, tmp_path):
             monkeypatch.setitem(util.RISK_LIMITS, key, case[key])
         for key in ("max_cluster_weight", "max_sector_weight"):
             monkeypatch.setitem(util.CONCENTRATION_LIMIT_PARAMS, key, case[key])
+        monkeypatch.setitem(util.RISK_LIMITS, "max_sentiment_candidates", case.get("pool", 20))
+        for key in ("cooldown_days_after_sell", "cooldown_days_after_stopout"):
+            monkeypatch.setitem(util.BACKTEST_PARAMS, key, case.get("cooldown", 3))
         monkeypatch.setattr(live, "MAX_ITERATIONS", case.get("max_iterations", 10))
         monkeypatch.setattr(sim, "MAX_ITERATIONS", case.get("max_iterations", 10))
 
@@ -132,6 +135,7 @@ def world(monkeypatch, tmp_path):
 def make_case(rng, **given):
     """One invented account: names, scores, caps, sales and regimes over four weekly runs."""
     n, days = int(rng.integers(4, 18)), 16
+    n = given.pop("names", n)
     spread = rng.choice([0.05, 0.4, 1.0])
     scores = np.repeat(0.5 + spread * rng.random((4, n)), 5, axis=0)[:days]
     scores[:, -1] = 0.01  # keeps the percentile entry line under every other name

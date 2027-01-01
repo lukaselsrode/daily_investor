@@ -68,7 +68,9 @@ def _compute_pool(
     if not cs.get("allow_income_defensive_exception", False):
         mask = mask & ~income_trap
 
-    max_cands = cs["max_candidates"]
+    from util import RISK_LIMITS
+
+    max_cands = int(RISK_LIMITS["max_sentiment_candidates"])  # live's pool; max_candidates is unread
     if mask.sum() > max_cands:
         top_idx = df.loc[mask, "_composite"].nlargest(max_cands).index
         final = pd.Series(False, index=df.index)
@@ -259,7 +261,6 @@ def render() -> None:
             "A — absolute threshold": {
                 **cs,
                 "mode": "absolute",
-                "max_candidates": 9999,
                 "use_absolute_score_floor": False,
                 "absolute_score_floor": _GATE_OFF,
                 "min_quality_score": _GATE_OFF,

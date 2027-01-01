@@ -19,6 +19,7 @@ from tuning.genetic.domains import FLOOR, MODE, resolve
 from tuning.genetic.ladder import FIELDS
 from util import CANDIDATE_SELECTION_PARAMS, EXIT_DECISION_PARAMS
 
+pytestmark = pytest.mark.usefixtures("recorded_domain")
 CAP = "candidate_selection.max_candidates"
 QUALITY = "candidate_selection.min_quality_score"
 ABS = "candidate_selection.absolute_score_floor"

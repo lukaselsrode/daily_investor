@@ -969,6 +969,18 @@ def _calendar_days(precomp: PrecomputedData) -> np.ndarray:
     return sessions + 2 * (sessions // 5)
 
 
+def _best_ranked(mask: np.ndarray, scores: np.ndarray, size: int) -> np.ndarray:
+    """The `size` best-scored names of `mask`; the mask itself when it holds no more."""
+    if np.count_nonzero(mask) <= size:
+        return mask
+    names = np.where(mask)[0]
+    # Negate rather than reverse: equal scores retain ascending universe index.
+    order = np.argsort(-scores[names], kind="stable")
+    best = np.zeros(len(mask), dtype=bool)
+    best[names[order[:size]]] = True
+    return best
+
+
 def select_candidates(
     day: int,
     composite_scores: np.ndarray,
@@ -980,6 +992,8 @@ def select_candidates(
     include_diagnostics: bool = True,
     real_print_row: np.ndarray | None = None,
     entry_scores: np.ndarray | None = None,
+    live_pool: bool = True,
+    cut: bool = True,
 ) -> tuple[np.ndarray, CandidatePoolDiagnostics | None]:
     """
     Choose the buy-eligible candidate mask.
@@ -988,6 +1002,10 @@ def select_candidates(
     percentile of the composite: live's is a fixed number, so a penalty does not move it.
     real_print_row (row `day` of real_print_panel) keeps vendor-padded rows out of the
     entry universe; None applies no such filter.
+    live_pool: the pool holds `risk.max_sentiment_candidates` names, the key live reads (D25).
+    False reads `candidate_selection.max_candidates` or vector slot 45, which live never does.
+    cut=False returns every name that passes the gates, for a caller that cuts after the
+    cooldown as live does; the diagnostics still describe the best-ranked pool.
     Returns (candidate_mask, diagnostics). Rebalances can opt out of the
     day-zero report and receive None in the second slot.
     """
@@ -1011,7 +1029,9 @@ def select_candidates(
 
     n = len(composite_scores)
     mode = cs_params["mode"]
-    max_cands = cs_params["max_candidates"]
+    max_cands = (
+        int(RISK_LIMITS["max_sentiment_candidates"]) if live_pool else cs_params["max_candidates"]
+    )
     min_qual = cs_params["min_quality_score"]
     min_mom = cs_params["min_momentum_score"]
     min_cond_mom = cs_params["min_conditional_momentum_score"]
@@ -1088,15 +1108,14 @@ def select_candidates(
         score_mask & quality_gate & mom_gate & income_trap_gate & disc_gate & entry_universe & liq_gate
     )
 
-    if np.count_nonzero(final_mask) > max_cands:
-        eligible = np.where(final_mask)[0]
-        # Negate rather than reverse: equal scores retain ascending universe index.
-        order = np.argsort(-ranked[eligible], kind="stable")
-        final_mask = np.zeros(n, dtype=bool)
-        final_mask[eligible[order[:max_cands]]] = True
+    gated_mask = final_mask
+    if cut or include_diagnostics:
+        final_mask = _best_ranked(final_mask, ranked, max_cands)
+    if cut:
+        gated_mask = final_mask
 
     if not include_diagnostics:
-        return final_mask, None
+        return gated_mask, None
 
     # Keep reductions and sector insertion in index order, not score order.
     selected = np.where(final_mask)[0]
@@ -1142,7 +1161,7 @@ def select_candidates(
         n_floor_excluded=floor_excluded,
         excluded_high_income_low_momentum=excl_names,
     )
-    return final_mask, diag
+    return gated_mask, diag
 
 
 # ---------------------------------------------------------------------------
@@ -1526,6 +1545,7 @@ def run_simulation(
     calendar_hold_days: bool = True,
     any_weak_score_counts: bool = True,
     live_buy_passes: bool = True,
+    live_candidate_pool: bool = True,
 ) -> SimResult:
     """
     Simulate the strategy over the precomputed price history.
@@ -1574,6 +1594,13 @@ def run_simulation(
     not reached yet; the run ends at the first pass that neither bought nor followed a sale.
     Names cool down before the ranking, which ignores the type's score multiplier. False
     reproduces the single pass down all ranks.
+
+    live_candidate_pool=True (default, live-faithful, D25): every buy pass takes the
+    `risk.max_sentiment_candidates` best-ranked names that pass the gates, are not cooling
+    down after a sale and are not out for this run, so the pool refills on each pass. Names
+    their type keeps out still use a place. `candidate_selection.max_candidates` (vector slot
+    45) has no effect. False cuts once per rebalance to that setting, which live never reads,
+    before the cooldown.
 
     regime_max_buys=True (default, live-faithful): the per-rebalance buy cap is replaced
     by `regime.<label>.max_buys_override` on a session with that label, as live
@@ -2024,6 +2051,8 @@ def run_simulation(
         mom_scores=current_mom,
         real_print_row=_entry_print_row(0),
         entry_scores=entry_scores,
+        live_pool=live_candidate_pool,
+        cut=not live_candidate_pool,
     )
     _rank01 = None
 
@@ -2299,13 +2328,19 @@ def run_simulation(
             eligible &= precomp.share_adv_mask_daily[day]
         if terminal_liquidation:
             eligible &= _real_print[day]
-        if done is not None:
+        if done is not None or live_candidate_pool:
             # Live drops recently sold names before it ranks: they take no seat and no share.
             cooling = day - stock_day_sold < np.where(stock_stopout, cooldown_stop, cooldown_sell)
-            eligible &= ~done
+            if done is not None:
+                eligible &= ~done
+                done |= cooling
             cooldown_skips += int((eligible & cooling).sum())
-            done |= cooling
             eligible &= ~cooling
+        if live_candidate_pool:
+            # Before the type gates below: a name they drop has used a place, as in live.
+            eligible = _best_ranked(
+                eligible, entry_scores, int(RISK_LIMITS["max_sentiment_candidates"])
+            )
 
         # Apply per-archetype enabled-flag and min_score_to_buy filter
         if _arch_enabled_arr is not None and _arch_labels:
@@ -3345,6 +3380,8 @@ def run_simulation(
                 include_diagnostics=False,
                 real_print_row=_entry_print_row(d),
                 entry_scores=entry_scores,
+                live_pool=live_candidate_pool,
+                cut=not live_candidate_pool,
             )
             cash += contrib_today
             total_contributions += contrib_today
@@ -4187,7 +4224,6 @@ def compare_candidate_selection_modes(
         "A_absolute": {
             "mode": "absolute",
             "top_percentile": cs_base["top_percentile"],
-            "max_candidates": 999,
             "min_candidates": 0,
             "use_absolute_score_floor": False,
             "absolute_score_floor": _GATE_OFF,
@@ -4199,7 +4235,6 @@ def compare_candidate_selection_modes(
         "B_percentile": {
             "mode": "percentile",
             "top_percentile": cs_base["top_percentile"],
-            "max_candidates": cs_base["max_candidates"],
             "min_candidates": cs_base["min_candidates"],
             "use_absolute_score_floor": cs_base["use_absolute_score_floor"],
             "absolute_score_floor": cs_base["absolute_score_floor"],

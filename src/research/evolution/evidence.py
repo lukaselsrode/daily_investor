@@ -11,7 +11,7 @@ from tuning.genetic.run import key
 
 from . import archive, worker
 from .planning import generate
-from .seed_domain import Space
+from .seed_domain import Space, retired
 
 
 def compare(root, uid=None, ids=()):
@@ -20,7 +20,7 @@ def compare(root, uid=None, ids=()):
     names = list(dict.fromkeys(([uid] if uid else []) + list(ids)))
     if not names:
         raise ValueError("Select an archived individual")
-    base = Space({}).effective({}, original=True)[0]
+    base = Space({}).effective({}, original=True)[0] | retired()
     rows = [archive.inspect(root, i) for i in names]
     for r in rows:
         r["versusIncumbent"] = {

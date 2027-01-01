@@ -35,6 +35,7 @@ from .constants import (
     _current_params,
     _get_active_indices,
     oc_force_enable_for,
+    refuse_moved_max_candidates,
     typed_exit_level_frozen_slots,
 )
 from .gauntlet import print_gauntlet_table, stress_gauntlet
@@ -430,6 +431,8 @@ def assemble_candidate_pool(
             fitted = _coerce_vector(vec, incumbent_params, cid)
             if fitted is None:
                 continue
+            if source != "random_search":
+                refuse_moved_max_candidates(fitted, incumbent_params, cid)
             if cid in pool:
                 cid = f"{source}:{cid}"
             pool[cid] = {"params": fitted, "source": source}
@@ -617,7 +620,8 @@ def _load_lead_vectors(
     files are skipped with a warning, never fatal.
 
     Given the incumbent, a lead that moves a minimum hold is refused unless its sidecar says
-    the hold was searched in calendar days: before D23 the same number meant sessions."""
+    the hold was searched in calendar days: before D23 the same number meant sessions. A lead
+    that moves max_candidates is refused outright (D25)."""
     import os
 
     out: dict[str, np.ndarray] = {}
@@ -628,6 +632,8 @@ def _load_lead_vectors(
         except Exception as exc:
             logger.warning("Could not load lead vector %s: %s", p, exc)
             continue
+        if incumbent is not None:
+            refuse_moved_max_candidates(vector, incumbent, os.path.basename(p))
         if incumbent is not None and _hold_unit(p) != _HOLD_UNIT:
             moved = [
                 field
@@ -1108,6 +1114,8 @@ def run_auto_tune(
 
     # Before the searches: a refused lead must not cost hours first.
     lead_vectors = _load_lead_vectors(lead_vector_paths or [], _current_params())
+    for name, vector in (extra_candidates or {}).items():
+        refuse_moved_max_candidates(np.ravel(vector), _current_params(), name)
 
     training_cache = {}
     with reuse_ranks():

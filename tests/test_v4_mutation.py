@@ -13,6 +13,7 @@ from tuning.genetic.ladder import FIELDS
 from tuning.genetic.run import Policy
 from tuning.genetic.types import Point
 
+pytestmark = pytest.mark.usefixtures("recorded_domain")
 SWITCH, FLOOR, QUALITY, MOMENTUM, EXIT, CAP = FIELDS
 SEEDS = (42, 7, 21, 99)
 SCALES = {"refine": "small", "combine": "joint", "explore": "large"}

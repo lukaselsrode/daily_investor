@@ -105,7 +105,7 @@ def _read(path, baseline, space):
         genes = data["genes"]
         outside = []
         disabled = []
-        if not isinstance(genes, dict) or genes.keys() - space.keys():
+        if not isinstance(genes, dict) or genes.keys() - space:
             raise ValueError("Unknown or invalid genome fields")
     else:
         if data.keys() == {"config"}:

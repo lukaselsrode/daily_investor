@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 
 # simulator.select_candidates (vector and scoped decisions) vs portfolio.manager's
 # live factor floors and independent entry ladder. The latter does NOT consume the
-# simulator's rank/cap/absolute gates. Expose that mismatch, including on V4 genes.
+# simulator's rank/absolute gates. Expose that mismatch, including on V4 genes.
 _SIM_ONLY = {
-    "candidate_selection.max_candidates": "Maximum candidates retained after filtering.",
+    "candidate_selection.max_candidates": "Recorded campaigns only: frozen since D25, no effect.",
     "candidate_selection.use_absolute_score_floor": "Require an additional absolute score floor.",
     "candidate_selection.absolute_score_floor": "Minimum composite score when the floor is enabled.",
     "candidate_selection.mode": "Select by cross-sectional percentile or absolute threshold.",
@@ -55,7 +55,6 @@ def _space():
     from research.v3_records import SCOPE
     from tuning.genetic.domains import genes
     from tuning.genetic.ladder import FIELDS
-    from util import CANDIDATE_SELECTION_PARAMS
 
     native = genes(SCOPE)
     result = {}
@@ -63,13 +62,41 @@ def _space():
         if name not in native or name not in _REVIEWED:
             continue
         g = native[name]
-        if name == "candidate_selection.max_candidates":
-            g = replace(g, low=max(g.low, CANDIDATE_SELECTION_PARAMS["min_candidates"]))
         if g.when and g.when[0] not in _REVIEWED:
             raise ValueError(f"Unregistered dependency: {name}")
         _checked(g, g.default)
         result[name] = g
     return result
+
+
+def retired() -> dict:
+    """Fields recorded campaigns searched that are frozen now, with today's config value.
+
+    A record naming one is still readable: at today's value it is dropped, a move is refused."""
+    from tuning import constants as tc
+    from tuning.genetic.ladder import FIELDS
+
+    frozen = tc.one_sided_frozen_paths()
+    params = tc._current_params()
+    return {
+        name: round(float(params[tc._CONFIG_PATH_TO_PARAM_IDX[name]]))
+        for name in FIELDS
+        if name in frozen
+    }
+
+
+def split_retired(genes: dict, project=True) -> tuple[dict, list[str]]:
+    """(genes without the retired fields, retired fields that differ from today's value).
+
+    Without `project` a field that differs raises."""
+    now = retired()
+    moved = [k for k, v in genes.items() if k in now and (type(v) is bool or v != now[k])]
+    if moved and not project:
+        raise ValueError(
+            f"{moved} frozen: no effect in live or the simulator since D25, and the record "
+            f"differs from today's config ({', '.join(f'{k}={now[k]}' for k in moved)})"
+        )
+    return {k: v for k, v in genes.items() if k not in now}, moved
 
 
 def registry() -> list[dict]:
@@ -106,6 +133,8 @@ class Space:
         if not isinstance(fields, dict):
             raise ValueError("fields must map registered names to search controls")
         unknown = fields.keys() - self.space.keys()
+        if gone := sorted(unknown & retired().keys()):
+            raise ValueError(f"{gone} frozen: no effect in live or the simulator since D25")
         if unknown:
             raise ValueError(f"Unknown or operator-frozen fields: {sorted(map(str, unknown))}")
         self.genes: dict[str, Gene] = {}
@@ -147,7 +176,10 @@ class Space:
         """Return full, sparse, ID. Original bypasses search controls, not native validation."""
         from research.v4_base import token
 
-        if not isinstance(genes, dict) or genes.keys() - self.space.keys():
+        if not isinstance(genes, dict):
+            raise ValueError("Expected a mapping of genes")
+        genes, _ = split_retired(genes, project=False)
+        if genes.keys() - self.space.keys():
             raise ValueError("Unknown or operator-frozen gene in candidate")
         full = {}
         for name, g in self.space.items():

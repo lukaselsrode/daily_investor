@@ -17,7 +17,7 @@ Core scoring/exits (base slots 0-15):
 
 Selection / sizing / cadence (extended slots):
   active_candidate_filters — top_percentile, min_quality, min_momentum (40-42)
-  active_position_sizing   — max_single_position_pct, max_buys, max_candidates (43-45)
+  active_position_sizing   — max_single_position_pct, max_buys (43-44; 45 is frozen, D25)
   active_rebalance_cooldown— rebalance_frequency_days + post-sell/stopout cooldowns (57-59)
 
 Regime (scoring-only):
@@ -151,12 +151,11 @@ _PRESETS: dict[str, dict] = {
     "active_position_sizing": {
         "summary": "Position limits and number of buys",
         "description": "Breadth / sizing — does the active sleeve do better concentrated "
-        "or broader? Tunes max_single_position_pct, max_buys_per_rebalance, "
-        "and candidate-pool max_candidates. Everything else frozen.",
+        "or broader? Tunes max_single_position_pct and max_buys_per_rebalance. "
+        "Everything else frozen.",
         "unfreeze": [
             "risk.max_single_position_pct",
             "risk.max_buys_per_rebalance",
-            "candidate_selection.max_candidates",
         ],
     },
     "active_rebalance_cooldown": {
@@ -368,12 +367,11 @@ _PRESETS: dict[str, dict] = {
     "active_breadth_turnover": {
         "summary": "Portfolio breadth and trading frequency",
         "description": "Breadth/turnover cluster: position sizing (max_single_position, "
-        "max_buys, max_candidates) + candidate filters + rebalance cadence / "
+        "max_buys) + candidate filters + rebalance cadence / "
         "cooldowns + trailing_stop. Jointly set concentration and turnover.",
         "unfreeze": [
             "risk.max_single_position_pct",
             "risk.max_buys_per_rebalance",
-            "candidate_selection.max_candidates",
             "candidate_selection.top_percentile",
             "candidate_selection.min_quality_score",
             "candidate_selection.min_momentum_score",

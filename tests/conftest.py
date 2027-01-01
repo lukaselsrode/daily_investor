@@ -315,3 +315,15 @@ def isolate_data_writers(tmp_path, monkeypatch):
     monkeypatch.setattr(oreg, "_data_dir", lambda: tmp_path)
     monkeypatch.setattr(ma, "_data_dir", lambda: tmp_path)
     monkeypatch.setattr(ma, "_run_reports_dir", lambda: tmp_path / "run_reports")
+
+
+@pytest.fixture
+def recorded_domain(monkeypatch):
+    """The six fields the recorded V4/V5 campaigns searched, `max_candidates` included.
+
+    It is frozen today (D25), and it was the only whole-number field: the tests of typed
+    mutation and of ranges keep running on the recorded domain."""
+    import tuning.constants as tc
+
+    monkeypatch.setattr(
+        tc, "_NON_PROMOTABLE_SLOTS", tc._NON_PROMOTABLE_SLOTS - {tc._MAX_CANDIDATES_SLOT})

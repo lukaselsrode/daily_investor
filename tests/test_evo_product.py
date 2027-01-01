@@ -10,6 +10,7 @@ import yaml
 from core.paths import CONFIG_FILE
 from research.evolution import runner, service, worker
 from research.v4_worker import fixture
+from util import CANDIDATE_SELECTION_PARAMS
 
 
 def test_stock_return_handles_sweep_once():
@@ -41,9 +42,9 @@ def test_continuity(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "load", lambda _: None)
     monkeypatch.setattr(runner, "_backend", lambda: (dict, fixture))
     inputs = []
-    for name, cap in [("one", 7), ("two", 10)]:
+    for name, floor in [("one", 0.07), ("two", 0.1)]:
         f = tmp_path / f"{name}.yaml"
-        f.write_text(f"candidate_selection:\n  max_candidates: {cap}\n")
+        f.write_text(f"candidate_selection:\n  min_quality_score: {floor}\n")
         inputs.append(str(f))
     opts = dict(
         id="first",
@@ -83,7 +84,10 @@ def test_continuity(tmp_path, monkeypatch):
     )
     assert api("resume", id="first")["stats"] == test["stats"]
     survivors = api("archive", filters={"campaign": "first", "survivor": True})["items"]
-    parent = next(r for r in survivors if r["genes"]["candidate_selection.max_candidates"] != 12)
+    now = CANDIDATE_SELECTION_PARAMS["min_quality_score"]
+    parent = next(
+        r for r in survivors if r["genes"]["candidate_selection.min_quality_score"] != now
+    )
     warm = opts | dict(id="second", files=[], arms=["F"], seeds=[315], archive=[parent["uid"]])
     api("run", options=warm)
     child = next(

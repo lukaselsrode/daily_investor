@@ -433,6 +433,7 @@ class TestMultiSourcePool:
         MAN0 = 0.66
         vec = np.zeros(len(tc.PARAM_NAMES))
         vec[0] = MAN0
+        vec[tc._MAX_CANDIDATES_SLOT] = tc._current_params()[tc._MAX_CANDIDATES_SLOT]
 
         def metrics_for(params):
             sig = float(params[0])

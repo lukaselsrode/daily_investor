@@ -16,6 +16,7 @@ from research.v4_store import Journal
 from research.v4_worker import fixture
 from tuning.genetic.run import key
 
+pytestmark = pytest.mark.usefixtures("recorded_domain")
 CAP = "candidate_selection.max_candidates"
 MOM = "candidate_selection.min_momentum_score"
 VALUE = 0.1349831834102038

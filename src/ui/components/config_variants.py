@@ -105,7 +105,6 @@ def _cs_params_from_cfg(cfg: dict) -> dict:
     return {
         "mode": cs.get("mode", "percentile"),
         "top_percentile": float(cs.get("top_percentile", 0.15)),
-        "max_candidates": int(cs.get("max_candidates", 25)),
         "min_candidates": int(cs.get("min_candidates", 5)),
         "use_absolute_score_floor": bool(cs.get("use_absolute_score_floor", True)),
         "absolute_score_floor": float(cs.get("absolute_score_floor", 0.45)),
@@ -264,7 +263,10 @@ def _param_editor(cfg: dict, key_prefix: str = "cv") -> dict:
             key=f"{key_prefix}_cs_mode",
         )
         _f(c2, cs, "top_percentile", "Top percentile", 0.05, 0.50, 0.15, "cs_tp")
-        _n(c3, cs, "max_candidates", "Max candidates", 5, 50, 25, "cs_mc")
+        c3.caption(
+            "The pool size is `risk.max_sentiment_candidates` of the loaded config, the same for "
+            "every variant. `max_candidates` has no effect."
+        )
         c1, c2, c3 = st.columns(3)
         _f(c1, cs, "absolute_score_floor", "Absolute floor", 0.0, 0.8, 0.45, "cs_af")
         _f(c2, cs, "min_quality_score", "Min quality", 0.0, 0.6, 0.30, "cs_mq")

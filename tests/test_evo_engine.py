@@ -14,6 +14,7 @@ from research.v4_base import SEEDS, token
 from research.v4_campaign import survival
 from tuning.genetic.ladder import FIELDS
 
+pytestmark = pytest.mark.usefixtures("recorded_domain")
 SWITCH, FLOOR, QUALITY, MOMENTUM, EXIT, CAP = FIELDS
 MODE = "candidate_selection.mode"
 TOP = "candidate_selection.top_percentile"

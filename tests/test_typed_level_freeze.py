@@ -57,7 +57,7 @@ def test_dead_general_levels_are_frozen_loudly(typed, caplog, scope, preset):
 def test_general_levels_stay_searchable_without_types(untyped, caplog, scope, preset):
     wanted = {tc._CONFIG_PATH_TO_PARAM_IDX[p] for p in GENERAL & set(_PRESETS[preset]["unfreeze"])}
     assert wanted <= set(tc._get_active_indices(scope, preset=preset))
-    assert "FROZEN" not in caplog.text
+    assert not [m for m in caplog.messages if "FROZEN" in m and any(p in m for p in GENERAL)]
 
 
 def test_nothing_else_is_frozen(monkeypatch):
