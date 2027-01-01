@@ -52,6 +52,7 @@ An empty inventory is normal on first use. To rebuild a broken environment,
 | Choose a backtest or tuning job in the terminal | `make tui` |
 | Refresh data and attempt Telegram notifications via Hermes | `make fetch-data` |
 | Compare tuning candidates without applying changes | `make auto-tune RESEARCH_ONLY=1` |
+| Rebuild a training panel that Auto-Tune refuses as outdated | `PYTHONPATH=src .venv/bin/python scripts/evolution_dataset.py --rebuild corrected --name rebuilt` ([details](docs/evolution/README.md#rebuild-a-panel-from-an-older-version)) |
 | Run tests, lint and architecture checks | `make check` |
 | Reconcile trades placed by hand (dry run) | `make backfill-manual` or `.venv/bin/daily-investor backfill-manual` |
 | See the Make reference or the full CLI | `make help` or `.venv/bin/daily-investor --help` |

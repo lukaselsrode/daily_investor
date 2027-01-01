@@ -17,7 +17,6 @@ from tuning.genetic import scoring, snapshot
 from tuning.genetic.domains import overrides, resolve
 
 LAST = "2025-06-04"
-PREFIX = "57f240219836a7de4e6e7f297297d469e963fea860d44ea82bc1c3c3aa6c2fe5"
 ROUTING = "main-overall/live_resplit"
 
 
@@ -37,6 +36,7 @@ def describe(directory, start="", end=""):
         or f["universe_selection"]["data"] != "liquid_all"
     ):
         raise ValueError("Expected full liquid training-only SPY snapshot through " + LAST)
+    snapshot.check_fields(directory, f)
     for field in (
         "prices",
         "tradeable_mask_daily",
@@ -76,8 +76,6 @@ def load(meta):
         check_vix(p, required=True)
     except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
-    if p.level_multiplier_daily is None:
-        raise ValueError("Dataset has no price levels for the exit rules (D31); build it again")
     if p.real_print_mask_daily is None:
         p = p._replace(
             real_print_mask_daily=real_print_panel(

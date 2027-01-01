@@ -98,11 +98,14 @@ def interactions(root, uid, budget=0):
     if manifest.exists():
         m = _manifest(_path(root, row["campaign"]))
         panel = m["context"]["panel"]
+        worker.describe(Path(panel["path"]), panel["start"], panel["end"])  # still usable?
         cap = m["options"]["interaction_budget"]
         if cap and budget > cap:
             raise ValueError(f"Campaign interaction cap: {cap}")
     else:
-        panel = worker.describe(root / "datasets/corrected")
+        from .workspace import resolve
+
+        panel = worker.describe(root / "datasets" / resolve(root, "max"))
     space = Space({})
     baseline = space.effective({}, original=True)[0]
     genes = space.effective(row["genes"], original=True)[0]

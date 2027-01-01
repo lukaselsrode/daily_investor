@@ -19,6 +19,7 @@ import tuning.constants as tc
 from backtesting import data_loader
 from backtesting import simulator as sim
 from backtesting.regime_scope import slice_precomp
+from portfolio.exit_analysis import _thesis_intact_score
 from portfolio.sell_engine import evaluate_sell_candidate
 from tests import test_dollar_volume_level as volume_level
 from tests.test_active_sleeve_accounting import _make_precomp
@@ -227,15 +228,21 @@ def test_trim_and_weak_score_review(armed, monkeypatch):
         seen[on] = _sales(simulate(case, live_exit_basis=on)[1])[:1]
     assert seen == {True: [], False: [(5, "trim_exit")]}
 
-    gains = {}
+    gains, intact = {}, {}
     original = sim._dae_soft_exit_full_exit
 
     def spy(mask, **kw):
-        gains[on] = float(kw["pnl"][0])
+        gains[on], intact[on] = float(kw["pnl"][0]), float(kw["tis"][0])
         return original(mask, **kw)
 
+    seen_by_score, vector = {}, sim._thesis_intact_vec
+
+    def score(quality, momentum, gain, rank):
+        seen_by_score.update(momentum=float(momentum[0]), rank=float(rank[0]))
+        return vector(quality, momentum, gain, rank)
+
+    monkeypatch.setattr(sim, "_thesis_intact_vec", score)
     monkeypatch.setattr(sim, "_dae_soft_exit_full_exit", spy)
-    monkeypatch.setattr(sim, "_thesis_intact_vec", lambda q, m, pnl, r: np.ones_like(pnl))
     case = holding([100] * 5 + [90], {5: 20})
     monkeypatch.setattr(sim, "_MIN_DAYS_HELD_BEFORE_VALUE_EXIT", 0)
     for on in (True, False):
@@ -246,6 +253,12 @@ def test_trim_and_weak_score_review(armed, monkeypatch):
             cs_params=sim_loose(), rebalance_frequency_days=5, archetype_aware=False,
             live_exit_basis=on)
     assert gains[True] == pytest.approx(-0.10) and gains[False] == pytest.approx(0.125)
+    # The same gain sits inside the thesis score: one of its four parts, by live's formula.
+    quality, momentum = float(case["quality"][0]), seen_by_score["momentum"]
+    for on, gain in gains.items():
+        assert intact[on] == pytest.approx(
+            _thesis_intact_score(quality, momentum, gain, seen_by_score["rank"]), abs=0.0011)
+    assert intact[True] < intact[False]
 
 
 def volume_params():
@@ -450,7 +463,7 @@ def test_a_saved_panel_without_levels_is_refused(tmp_path, payer):
     manifest = json.loads((tmp_path / "new" / "panel.json").read_text())
     del manifest["fields"]["level_multiplier_daily"]
     (tmp_path / "new" / "panel.json").write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match=r"older build lacks.*level_multiplier_daily"):
+    with pytest.raises(ValueError, match=r"level_multiplier_daily.*--rebuild"):
         snapshot.load(tmp_path / "new")
 
 

@@ -64,13 +64,6 @@ def test_worker_rejects_missing_vix(panel):
         worker.load(meta)
 
 
-def test_worker_refuses_a_dataset_without_price_levels(panel, monkeypatch):
-    p, meta = panel
-    monkeypatch.setattr(worker.snapshot, "load", lambda *_: p._replace(level_multiplier_daily=None))
-    with pytest.raises(ValueError, match="no price levels"):
-        worker.load(meta)
-
-
 def test_offset_keeps_previous_print_for_v4_snapshot(panel):
     def prints(p):
         if p.real_print_mask_daily is not None:

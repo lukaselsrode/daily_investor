@@ -33,11 +33,26 @@ def save(panel: PrecomputedData, directory: Path) -> str:
     return digest
 
 
+def check_fields(directory: Path, fields: dict) -> None:
+    """Refuse a panel an older version saved. Cheap: reads the manifest only."""
+    missing = sorted(set(PrecomputedData._fields) - fields.keys())
+    if not missing and fields["level_multiplier_daily"]["kind"] != "array":
+        missing = ["level_multiplier_daily"]
+    if missing:
+        registered = directory.parent.name == "datasets"
+        raise ValueError(
+            f"Panel {directory.name} is from an older version (no {', '.join(missing)}) and cannot "
+            "be converted. Build a new one over the same dates: PYTHONPATH=src .venv/bin/python "
+            "scripts/evolution_dataset.py --rebuild "
+            f"{directory.name if registered else directory} --name rebuilt "
+            "(docs/evolution/README.md)"
+        )
+
+
 def load(directory: Path, digest: str | None = None) -> PrecomputedData:
     metadata = json.loads((directory / "panel.json").read_text())
     values = {}
-    if missing := sorted(set(PrecomputedData._fields) - metadata["fields"].keys()):
-        raise ValueError(f"Snapshot from an older build lacks {missing}; save it again")
+    check_fields(directory, metadata["fields"])
     for name in PrecomputedData._fields:
         record = metadata["fields"][name]
         kind = record["kind"]

@@ -41,6 +41,27 @@ make auto-tune ARGS="home"
 make auto-tune ARGS="fields"
 ```
 
+### Rebuild a panel from an older version
+
+When a new version needs a field that a saved panel lacks, `datasets`, `plan`, `run` and Standard refuse that panel before any work starts, and `max` passes over it. An old panel cannot be converted: the missing data was never in it. Build a new one, from the checkout root:
+
+```sh
+PYTHONPATH=src .venv/bin/python scripts/evolution_dataset.py --rebuild corrected --name rebuilt
+make auto-tune ARGS="plan --preset quick --dataset max"
+```
+
+- **Kept:** first and last session. The old folder is only read for its dates and never changed; delete it yourself when you no longer need it.
+- **Not kept:** everything else. Universe, prices and factors are computed again from the local cache in `data/fmp_cache_adj` with the current code and config, so scores on the two panels are not comparable. The VIX series may be topped up with one request; nothing else is downloaded.
+- **Cost:** about 8 minutes, 5 GB of memory and 1 GB of disk for 909 sessions and 7,544 symbols (one measured run). No simulations.
+- **Since D31** panels carry price levels for the exit rules. Some levels are read from ex-dates after the day, also after the panel's last session. Do not call such a panel free of later data.
+- **The recorded V4 training panel** cannot be converted or registered either. `--rebuild /path/to/training-prefix` gives a new panel over its dates, not the same panel. V4 scores stay readable as history and cannot be reproduced with this version.
+
+**An unfinished search on an old panel cannot be resumed here**, whatever its budget: `resume` needs the exact code, config and runtime that started it. To finish it, go back to that exact checkout, uncommitted edits included. Its results so far stay readable (`attach`, `replay`, `browser`, `archive`); `validation` and `interactions` on it are refused. To go on with this version, start a new search with the same settings on the new panel. It begins at zero calls:
+
+```sh
+make auto-tune ARGS="plan --clone OLD_ID --id NEW_ID --dataset rebuilt"
+```
+
 Registration does not download or turn today's universe into point-in-time history. Requires full liquid SPY training data, daily PIT masks and factors, VIX coverage, ordered sessions and the snapshot schema. Maximum date **2025-06-04**. Use `--dataset NAME --start YYYY-MM-DD --end YYYY-MM-DD` for a registered panel and actual session boundaries; allow at least 201 sessions including warm-up. `corrected` on the acceptance machine has 909 sessions, 2021-10-20 through 2025-06-04, 7,544 symbols. The first 200 sessions lack prior 200DMA history. Do not characterize the history as independent confirmation or as complete proof of point-in-time fundamentals. The inspected 2025-06-05 through 2026-12-23 interval is not an untouched holdout.
 
 ## Operator workflow
