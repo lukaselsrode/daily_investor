@@ -235,6 +235,11 @@ class PortfolioManager:
         # Dollars of iteration-1 ETF orders that did not go through this run. They
         # are still sitting in cash and must not be re-budgeted to stocks.
         self._etf_unfilled_this_run = 0.0
+        # Manual modes: a "no" to an ETF purchase holds for the run. The dollars stay
+        # cash (neither stocks nor the end-of-run sweep get them), the funds are not
+        # bought later in the run.
+        self._etf_declined_this_run = 0.0
+        self._etfs_declined: set[str] = set()
 
     # ------------------------------------------------------------------
     # Confirmation gate
@@ -245,6 +250,14 @@ class PortfolioManager:
             logger.info(f"AUTO-APPROVED: {prompt}")
             return True
         return _progress_read_input(f"{prompt} [y/n] ").strip().lower() in ("y", "yes")
+
+    def _route_harvest(self, amount: float) -> None:
+        """Buy harvest ETFs with sale proceeds; in the manual modes only after a question."""
+        if self._auto_approve:
+            self._harvest.route_proceeds(amount, self._broker)
+        else:
+            declined = self._harvest.route_proceeds(amount, self._broker, confirm=self._confirm)
+            self._etf_declined_this_run += declined or 0.0
 
     # ------------------------------------------------------------------
     # Holdings persistence
@@ -540,7 +553,7 @@ class PortfolioManager:
             # the allocation by up to max_ws_mult (the historical tolerance); more
             # than one share never exceeds it. The broker cash buffer applies to the
             # per-share cost so the order clears the collar hold.
-            available_cash = self._broker.get_cash()
+            available_cash = self._broker.get_cash() - self._etf_declined_this_run
             unit_cost = current_price * (1.0 + self._cash_buffer)
             budget = min(alloc, available_cash)
             quantity = int(budget // unit_cost)
@@ -1275,7 +1288,7 @@ class PortfolioManager:
 
             # Route harvest proceeds (take-profit full exits)
             if harvest_proceeds >= HARVEST_PARAMS["min_harvest_amount"]:
-                self._harvest.route_proceeds(harvest_proceeds, self._broker)
+                self._route_harvest(harvest_proceeds)
 
             # Route trim proceeds (partial exits)
             if trim_proceeds >= HARVEST_PARAMS["min_harvest_amount"]:
@@ -1287,7 +1300,7 @@ class PortfolioManager:
                     f"${trim_proceeds - etf_portion:.2f} retained as active reserve"
                 )
                 if etf_portion >= HARVEST_PARAMS["min_harvest_amount"]:
-                    self._harvest.route_proceeds(etf_portion, self._broker)
+                    self._route_harvest(etf_portion)
 
         # Peaks are NOT dropped here: `sold` means the order was accepted, not
         # filled. An unfilled sell used to lose its peak and come back with the
@@ -1438,6 +1451,9 @@ class PortfolioManager:
             logger.info(f"NEUTRAL regime: index_pct={effective_index_pct:.0%}")
 
         total_cash = self._broker.get_cash()
+        if self._etf_declined_this_run > 0:
+            total_cash = max(0.0, total_cash - self._etf_declined_this_run)
+            logger.info(f"${self._etf_declined_this_run:.2f} stay in cash (declined ETF purchase)")
 
         if is_first_iteration:
             # First pass: split cash between ETF sleeve and active sleeve.
@@ -1465,9 +1481,12 @@ class PortfolioManager:
                 stock_budget=stock_amount,
                 remaining_budget=stock_amount,
             )
-            if etf_amount > 0 and (
+            if etf_amount > 0 and not (
                 self._auto_approve or self._confirm(f"Buy ETFs (${etf_amount:,.2f})?")
             ):
+                self._etf_declined_this_run += etf_amount
+                self._etfs_declined.update(ETFS)
+            elif etf_amount > 0:
                 etf_alloc = self._etf_weighted_split(etf_amount, regime)
                 if not etf_alloc:
                     logger.info(
@@ -1487,7 +1506,8 @@ class PortfolioManager:
                                         f"ETF {etf}: ${amt:.2f} order failed — {result.detail}"
                                     )
                             else:
-                                self._etf_unfilled_this_run += amt
+                                self._etf_declined_this_run += amt
+                                self._etfs_declined.add(etf)
                         except Exception as e:
                             self._etf_unfilled_this_run += amt
                             logger.error(f"ETF buy failed for {etf}: {e}")
@@ -2575,6 +2595,8 @@ class PortfolioManager:
         self._sentiment_run_cache = {}
         self._weak_prev_run = None
         self._etf_unfilled_this_run = 0.0
+        self._etf_declined_this_run = 0.0
+        self._etfs_declined = set()
 
         # Snapshot portfolio state at run start for diagnostics.
         try:
@@ -2695,7 +2717,9 @@ class PortfolioManager:
             # Cash the first sell phase added, net of anything harvest routing
             # already sent to ETFs. Later iterations treat all cash as stock budget.
             _exit_proceeds = (
-                max(0.0, float(cash) - _cash_before_sells) if (iteration == 1 and sold) else 0.0
+                max(0.0, float(cash) - _cash_before_sells - self._etf_declined_this_run)
+                if (iteration == 1 and sold)
+                else 0.0
             )
             if cash < RISK_LIMITS["min_order_amount"]:
                 logger.info(
@@ -2754,7 +2778,10 @@ class PortfolioManager:
                 f"(ETF sweep skipped; active sleeve will be retried next run)"
             )
         elif remaining > 0 and ETFS:
-            sweep_amount = self._compute_etf_sweep_amount(remaining, effective_index_pct)
+            sweep_amount = self._compute_etf_sweep_amount(
+                max(0.0, remaining - self._etf_declined_this_run), effective_index_pct
+            )
+            _sweep_etfs = [e for e in ETFS if e not in self._etfs_declined]
             if self._cash_buffer > 0:
                 _spendable = math.floor(remaining / (1.0 + self._cash_buffer) * 100.0) / 100.0
                 if sweep_amount > _spendable:
@@ -2763,7 +2790,15 @@ class PortfolioManager:
                         f"(broker cash buffer {self._cash_buffer:.0%})"
                     )
                     sweep_amount = _spendable
-            if sweep_amount < RISK_LIMITS["min_order_amount"]:
+            if self._etfs_declined and not _sweep_etfs:
+                observe(
+                    "allocation",
+                    phase="update",
+                    retained=remaining,
+                    retained_reason="ETF purchase declined",
+                )
+                logger.info(f"ETF sweep skipped — declined; ${remaining:,.2f} stay in cash")
+            elif sweep_amount < RISK_LIMITS["min_order_amount"]:
                 observe(
                     "allocation",
                     phase="update",
@@ -2775,8 +2810,19 @@ class PortfolioManager:
                     f"min_order ${RISK_LIMITS['min_order_amount']:.2f} "
                     f"(ETFs at or near target)"
                 )
+            elif not (
+                self._auto_approve
+                or self._confirm(f"Buy ETFs with the cash left over (${sweep_amount:,.2f})?")
+            ):
+                observe(
+                    "allocation",
+                    phase="update",
+                    retained=remaining,
+                    retained_reason="ETF sweep declined",
+                )
+                logger.info(f"ETF sweep declined — ${remaining:,.2f} stay in cash")
             else:
-                etf_alloc = self._etf_weighted_split(sweep_amount, regime)
+                etf_alloc = self._etf_weighted_split(sweep_amount, regime, _sweep_etfs)
                 observe("allocation", phase="update", sweep_budget=sweep_amount)
                 logger.info(
                     f"=== CASH SWEEP: ${sweep_amount:,.2f} → ETFs "
@@ -2785,6 +2831,8 @@ class PortfolioManager:
                 _swept = 0.0
                 for etf, amt in etf_alloc.items():
                     try:
+                        if not (self._auto_approve or self._confirm(f"Buy ${amt:,.2f} of {etf}?")):
+                            continue
                         result = self._broker.buy_fractional(etf, amt)
                         if result.success:
                             _swept += amt

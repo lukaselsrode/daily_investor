@@ -7,6 +7,7 @@ Routes take-profit proceeds into harvest ETFs.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -28,19 +29,23 @@ class HarvestManager:
         amount: float,
         broker: BrokerAdapter,
         regime: str = "bullish",
-    ) -> None:
+        confirm: Callable[[str], bool] | None = None,
+    ) -> float:
         """Reinvest take-profit proceeds into harvest ETFs.
 
         Only `harvest_to_etfs_pct` of proceeds is deployed to ETFs; the remainder
         stays as cash available for the active sleeve (no extra ETF buy triggered).
         The ETF split honors etf_allocation weights (over the harvest-ETF subset);
         with allocation disabled this is the historical equal weight.
+
+        `confirm` (manual modes) is asked before the purchase and before each order.
+        Returns the dollars declined: they stay cash.
         """
         from portfolio.etf_allocation import etf_target_weights, split_budget
 
         harvest_etfs = HARVEST_PARAMS["harvest_etfs"]
         if not harvest_etfs:
-            return
+            return 0.0
         to_etfs_pct = float(HARVEST_PARAMS.get("harvest_to_etfs_pct", 1.0))
         etf_amount = amount * to_etfs_pct
         active_reserve = amount - etf_amount
@@ -52,15 +57,23 @@ class HarvestManager:
                 f"Harvest ETF allocations below min_order ${min_order:.2f} "
                 f"— skipping harvest reinvestment"
             )
-            return
+            return 0.0
+        if confirm and not confirm(f"Buy harvest ETFs (${sum(alloc.values()):,.2f})?"):
+            logger.info(f"Harvest purchase declined — ${etf_amount:.2f} stay in cash")
+            return etf_amount
         logger.info(
             f"=== HARVEST: ${amount:.2f} → ETFs ${etf_amount:.2f} "
             f"({to_etfs_pct:.0%}) + active reserve ${active_reserve:.2f} "
             f"({1 - to_etfs_pct:.0%}) ==="
         )
+        declined = 0.0
         for etf, amt in alloc.items():
             try:
+                if confirm and not confirm(f"Buy ${amt:,.2f} of {etf}?"):
+                    declined += amt
+                    continue
                 result = broker.buy_fractional(etf, amt)
                 logger.info(f"Harvest → {etf}: {result.state if result.success else result.detail}")
             except Exception as e:
                 logger.error(f"Harvest reinvestment failed for {etf}: {e}")
+        return declined
