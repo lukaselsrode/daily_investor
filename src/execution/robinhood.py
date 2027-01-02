@@ -906,8 +906,11 @@ class RobinhoodBroker(BrokerAdapter):
             return self._unknown_cash(f"the balance could not be read ({e})")
 
         try:
-            committed = 0.0
-            for order in self.get_open_orders():
+            committed, order = 0.0, None
+            open_orders = self.get_open_orders()
+            if self._orders_cache is None:
+                raise ValueError("the open orders could not be read")
+            for order in open_orders:
                 if order.get("side") != "buy":
                     continue
                 if order.get("state") not in ("confirmed", "queued", "unconfirmed"):
@@ -930,12 +933,13 @@ class RobinhoodBroker(BrokerAdapter):
                 "allocation", phase="update", cash=max(0.0, available), committed=committed
             )
         except Exception as e:
-            logger.warning(f"Could not subtract pending orders from cash: {e}")
-            progress.observe("allocation", phase="update", cash=cash, committed=None)
             progress.observe(
                 "health", source="Cash", status="degraded", detail="Pending commitments unavailable"
             )
-            available = cash
+            why = self._uncounted(order) if order else str(e)
+            return self._unknown_cash(
+                f"${cash:,.2f} in the account, but not how much of it waiting purchases take ({why})"
+            )
 
         if self._unanswered:
             held_back = sum(o.dollars for o in self._unanswered if o.side == "buy")
@@ -1019,12 +1023,36 @@ class RobinhoodBroker(BrokerAdapter):
     def get_open_orders(self) -> list[dict]:
         self._settle_unanswered()
         if getattr(self, "_orders_cache", None) is None:
+            self._orders_cache = self._read_open_orders()
+        return self._orders_cache or []
+
+    _ORDERS_TRIES: int = 3
+    _ORDERS_RETRY_S: float = 2.0
+    _orders_unread: bool = False
+
+    def _read_open_orders(self) -> list[dict] | None:
+        """None when the list cannot be read: that is not the same as no open order. After one
+        such failure a later look gets one try, so a long outage does not hold up the sales."""
+        for attempt in range(1 if self._orders_unread else self._ORDERS_TRIES):
+            if attempt:
+                time.sleep(self._ORDERS_RETRY_S * attempt)
             try:
-                self._orders_cache = list(self._rb.orders.get_all_open_stock_orders() or [])
+                orders = list(self._rb.orders.get_all_open_stock_orders() or [])
+                self._orders_unread = False
+                return orders
             except Exception as e:
                 logger.warning(f"Could not fetch open orders: {e}")
-                return []
-        return self._orders_cache  # type: ignore[return-value]
+        self._orders_unread = True
+        return None
+
+    def _uncounted(self, order: dict) -> str:
+        """Names the waiting purchase whose dollar amount cannot be told, and the way out."""
+        symbol = order.get("symbol") or self.resolve_instrument_symbol(str(order.get("instrument")))
+        return (
+            f"the waiting {order.get('type')} order to buy {symbol or 'an unknown name'}, placed "
+            f"{str(order.get('created_at') or 'at an unknown time')[:10]}, shows no usable price or "
+            "share count. By hand: cancel it in the app, or place it again with shares and a price"
+        )
 
     def clear_orders_cache(self) -> None:
         self._orders_cache = None
