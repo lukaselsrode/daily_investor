@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from core import progress
 
-from .base import BrokerAdapter, OrderResult
+from .base import BrokerAdapter, OrderResult, ShortHoldings
 from .fills import BrokerFill
 from .order_observer import OrderObserver
 from .order_registry import record_bot_order
@@ -643,12 +643,96 @@ class RobinhoodBroker(BrokerAdapter):
     # Account queries
     # ------------------------------------------------------------------
 
+    _HOLDINGS_TRIES: int = 3
+    _HOLDINGS_RETRY_S: float = 2.0
+    _short_before: tuple[str, ...] | None = ()  # what the last list still lacked after all tries
+
     def get_holdings(self) -> dict:
+        """All open positions, or `ShortHoldings` when the list stays incomplete.
+
+        build_holdings() silently leaves out a position when any request for it fails, so the
+        result is compared with the open-positions list. A name that was lacking after every try
+        gets one try per later call, so a position without a quote cannot multiply the requests.
+        """
+        holdings: dict = {}
+        missing: dict[str, dict] | None = None
+        for attempt in range(self._HOLDINGS_TRIES):
+            if attempt:
+                time.sleep(self._HOLDINGS_RETRY_S * attempt)
+            try:
+                fetched = self._rb.build_holdings() or {}
+            except Exception as e:
+                logger.warning(f"Could not fetch holdings: {e}")
+                fetched = {}
+            earlier, holdings = holdings, fetched
+            missing = self._missing_holdings(holdings)
+            if missing:  # two tries can each lack another name
+                holdings |= {s: earlier[s] for s in missing if s in earlier}
+                missing = {s: row for s, row in missing.items() if s not in earlier}
+            if missing == {}:
+                self._short_before = ()
+                return holdings
+            if (missing and tuple(missing)) == self._short_before:
+                break
+        self._short_before = tuple(missing) if missing else None
+        if missing is None:
+            logger.error(
+                "HOLDINGS NOT CHECKED: the list of open positions could not be read — "
+                f"{len(holdings)} holding(s) known, others may be missing"
+            )
+        else:
+            for symbol, row in missing.items():
+                row["reason"] = self._why_missing(symbol)
+            names = ", ".join(f"{s} ({row['reason']})" for s, row in missing.items())
+            logger.error(f"HOLDINGS INCOMPLETE: no data for {names}")
+        return ShortHoldings(holdings, missing or {})
+
+    def _why_missing(self, symbol: str) -> str:
+        """"no price" also covers a quote request that failed; weeks of it are another matter."""
+        if symbol.startswith("instrument "):
+            return "name unknown"
         try:
-            return self._rb.build_holdings() or {}
+            price = self._rb.get_latest_price(symbol)[0]
+            return "no price" if price is None else "a request failed"
+        except Exception:
+            return "no price"
+
+    def _open_positions(self) -> list[dict] | None:
+        """Every open position, or None when any page of the list could not be read.
+
+        get_open_stock_positions() answers [] both for an empty account and for a failed
+        request, and keeps quiet about a lost second page."""
+        from robin_stocks.robinhood.urls import positions_url
+
+        url, query, rows = positions_url(), {"nonzero": "true"}, []
+        while url:
+            page = self._rb.helper.request_get(url, "regular", query)
+            if not isinstance(page, dict) or not isinstance(page.get("results"), list):
+                return None
+            rows += page["results"]
+            url, query = page.get("next"), None
+        return rows
+
+    def _missing_holdings(self, holdings: dict) -> dict[str, dict] | None:
+        """Open positions absent from `holdings`; None when the positions list is unreadable."""
+        try:
+            positions = self._open_positions()
+            if positions is None:
+                return None
+            held_ids = {str(h.get("id")) for h in holdings.values()}
+            missing = {}
+            for row in sorted(positions, key=lambda p: str(p["instrument"])):
+                url = str(row["instrument"])
+                instrument_id = url.rstrip("/").rsplit("/", 1)[-1]
+                if float(row.get("quantity") or 0) <= 0 or instrument_id in held_ids:
+                    continue
+                symbol = self.resolve_instrument_symbol(url) or f"instrument {instrument_id}"
+                if symbol not in holdings:
+                    missing[symbol] = {k: row.get(k) for k in ("quantity", "average_buy_price")}
+            return missing
         except Exception as e:
-            logger.warning(f"Could not fetch holdings: {e}")
-            return {}
+            logger.warning(f"Could not read the open positions: {e}")
+            return None
 
     def get_cash(self) -> float:
         """Return cash minus committed-but-not-settled buy orders."""

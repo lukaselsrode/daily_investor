@@ -161,6 +161,7 @@ def isolate_portfolio_state(tmp_path, monkeypatch):
 
     for mod_name, attr, value in (
         ("portfolio.progress_tracker", "_LAST_PROGRESS_CSV", str(state / "last_progress.csv")),
+        ("portfolio.unpriced", "_STORE", str(state / "unpriced_positions.json")),
         ("portfolio.thesis_confirm_tracker", "_WEAK_STREAK_CSV", str(state / "weak_streak.csv")),
         # These modules resolve their files through a path FUNCTION (they import
         # DATA_DIR lazily, so there is no module attribute to repoint). The earlier

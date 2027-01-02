@@ -190,6 +190,49 @@ _HOLDINGS_SCHEMA = [
 ]
 
 
+def _read_holdings(manager) -> dict:
+    """The broker's holdings; the manager remembers whether the list is known to be whole."""
+    from execution.base import ShortHoldings
+
+    holdings = manager._broker.get_holdings()
+    manager._holdings_short = isinstance(holdings, ShortHoldings)
+    unpriced = getattr(manager, "_unpriced", {})
+    if manager._holdings_short and holdings.missing and holdings.missing.keys() <= unpriced.keys():
+        manager._holdings_short = False
+        return {**holdings, **{s: dict(unpriced[s]) for s in holdings.missing}}
+    return holdings
+
+
+def _last_prices() -> dict[str, float]:
+    """{symbol: price} of the holdings file as last saved."""
+    table = _read_data_or_none("holdings")
+    if table is None or not {"symbol", "equity", "quantity"} <= set(table.columns):
+        return {}
+    numbers = table[["equity", "quantity"]].apply(pd.to_numeric, errors="coerce")
+    return dict(zip(table["symbol"], numbers["equity"] / numbers["quantity"]))
+
+
+def _sector_room(portfolio_value: float, active_sleeve_value: float) -> float:
+    """Dollars that fit into one sector when it is empty."""
+    from util import CONCENTRATION_LIMIT_PARAMS as limits
+
+    room = RISK_LIMITS["max_sector_pct"] * portfolio_value
+    if limits["enabled"] and not limits["warn_only"] and limits["apply_to"]["active_sleeve"]:
+        room = min(room, float(limits["max_sector_weight"]) * active_sleeve_value)
+    return room
+
+
+def _unplaced_value(holdings: dict, agg_df: pd.DataFrame | None) -> float:
+    """Dollars in unpriced positions whose sector and cluster the table does not know. They count
+    towards every one of them: too little room under a cap, never too much."""
+    known = set() if agg_df is None or "symbol" not in agg_df.columns else set(agg_df["symbol"])
+    return sum(
+        safe_float(d.get("equity")) or 0.0
+        for s, d in holdings.items()
+        if d.get("unpriced") and s not in known
+    )
+
+
 class PortfolioManager:
     """
     Orchestrates the sell → buy → sweep rebalance cycle.
@@ -214,6 +257,11 @@ class PortfolioManager:
         # The last holdings list lacked a position, or could not be checked for that.
         self._holdings_short = False
 
+        # Holdings rows of positions without a price for weeks; they stop no purchases.
+        self._unpriced: dict[str, dict] = {}
+        # The first purchase phase (ETF/stock split) fell on such a list and is still to come.
+        self._split_put_off = False
+        self._put_off_proceeds = 0.0
         self._risk = risk
         self._harvest = harvest
         # Cash a buy must leave free for the broker to accept it (see
@@ -841,6 +889,43 @@ class PortfolioManager:
                 "cash: the deposit is smaller by that amount, and the usual ETF/stock split applies."
             )
 
+    def _first_look_at_holdings(self) -> dict:
+        """The list at the start of a run. Counts the run for positions without a price."""
+        from execution.base import ShortHoldings
+        from portfolio import unpriced
+
+        self._unpriced = {}
+        holdings = _read_holdings(self)
+        short = isinstance(holdings, ShortHoldings)
+        if short and not holdings.missing:  # the check failed: nothing was learned
+            return holdings
+        try:
+            self._unpriced = unpriced.note(
+                holdings.missing if short else {}, _last_prices, ETFS, datetime.date.today()
+            )
+        except Exception as exc:
+            logger.warning(f"Could not count positions without a price: {exc}")
+        return holdings
+
+    def _peak_file(self) -> pd.DataFrame | None:
+        try:
+            return pd.read_csv(self._PEAK_PRICES_CSV)
+        except Exception:
+            return None
+
+    def _put_back_peaks(self, before: pd.DataFrame | None) -> None:
+        """Undo the purge of peaks for names a short holdings list does not show.
+
+        Works on whole rows of the file, so it does not depend on what else a row holds."""
+        if before is None or "symbol" not in before.columns:
+            return
+        after = self._peak_file()
+        if after is None or "symbol" not in after.columns:  # no held name was shown
+            after = before.iloc[:0]
+        gone = before[~before["symbol"].isin(after["symbol"])]
+        if len(gone):
+            pd.concat([after, gone]).to_csv(self._PEAK_PRICES_CSV, index=False)
+
     def _etf_ma_sell_check(self, holdings: dict, sold: list[str]) -> None:
         etf_risk = ETF_RISK_PARAMS
         if not etf_risk.get("enabled") or not etf_risk.get("use_ma_filter"):
@@ -903,7 +988,8 @@ class PortfolioManager:
             _sell_regime = None
 
         try:
-            holdings = self._broker.get_holdings()
+            holdings = _read_holdings(self)
+            peaks_before = self._peak_file() if self._holdings_short else None
             self._broker.enrich_holdings_created_at(holdings)
             self._apply_local_open_dates(holdings)
             if getattr(self._broker, "is_live", True):
@@ -938,6 +1024,7 @@ class PortfolioManager:
         # Only active when the feature is enabled — otherwise no store is touched
         # (behavior-preserving). First-seen symbols are seeded to today below, so the
         # feature never retroactively culls a long-standing holding on its first run.
+        self._put_back_peaks(peaks_before)
         _oc_cfg = EXIT_DECISION_PARAMS.get("opportunity_cost", {}) or {}
         _oc_enabled = bool(_oc_cfg.get("enabled", False))
         _oc_today = datetime.date.today()
@@ -994,6 +1081,10 @@ class PortfolioManager:
             if float(data.get("quantity", 0)) <= 0:
                 continue
             if symbol in pending_sells:
+                continue
+            if data.get("unpriced"):  # nothing to judge, and no order would find a price
+                if symbol in _weak_prev:
+                    _weak_next[symbol] = _weak_prev[symbol]
                 continue
 
             scanned += 1
@@ -1080,6 +1171,8 @@ class PortfolioManager:
         if _arch_on:
             from portfolio.thesis_confirm_tracker import save_weak_streak
 
+            if self._holdings_short:  # a name that could not be checked keeps its count
+                _weak_next |= {s: n for s, n in _weak_prev.items() if s not in holdings}
             save_weak_streak(_weak_next)
 
         logger.info(
@@ -1353,7 +1446,7 @@ class PortfolioManager:
 
         drift_tol = float(rb.get("drift_tolerance_pct", 0.03))
         try:
-            holdings = self._broker.get_holdings()
+            holdings = _read_holdings(self)
             portfolio_equity = self._broker.get_portfolio_value()
             if portfolio_equity > 0:
                 current_etf = _etf_equity(holdings)
@@ -1442,6 +1535,8 @@ class PortfolioManager:
             effective_index_pct = _eff_idx
         # Kept fund money is no stock money. Before the split nothing else is unfilled.
         exit_proceeds = max(0.0, float(exit_proceeds or 0.0) - self._etf_unfilled_this_run)
+        if self._split_put_off:
+            exit_proceeds = self._put_off_proceeds
 
         if regime == "defensive":
             logger.info(
@@ -1463,6 +1558,10 @@ class PortfolioManager:
             etf_amount, stock_amount = self._compute_contribution_split(
                 total_cash - _recycled - _kept, effective_index_pct
             )
+            if self._purchases_blocked():  # read for the split
+                self._split_put_off, self._put_off_proceeds = True, exit_proceeds
+                return [], [], []
+            self._split_put_off = False
             stock_amount += _recycled
             if _recycled > 0:
                 logger.info(
@@ -1685,11 +1784,13 @@ class PortfolioManager:
         held_symbols: set = set()
         if cooldown_days > 0 and (add_above is not None or exempt_underweight):
             try:
-                _early_holdings = self._broker.get_holdings()
+                _early_holdings = _read_holdings(self)
                 held_symbols = set(_early_holdings.keys())
             except Exception:
                 pass
 
+        if self._purchases_blocked():
+            return [], [], []
         active_is_underweight = False
         if exempt_underweight and held_symbols:
             try:
@@ -1866,7 +1967,9 @@ class PortfolioManager:
                 f"cooldown={cooldown_days}d)"
             )
 
-        holdings = _early_holdings if _early_holdings else self._broker.get_holdings()
+        holdings = _early_holdings if _early_holdings else _read_holdings(self)
+        if self._purchases_blocked():
+            return [], [], []
         self._save_holdings_csv(holdings)
         portfolio_value = self._broker.get_portfolio_value()
         agg_df = _read_data_or_none("agg_data")
@@ -2060,12 +2163,22 @@ class PortfolioManager:
         sector_exposure = (
             self._risk.get_sector_exposure(holdings, agg_df) if portfolio_value > 0 else {}
         )
+        _unplaced = _unplaced_value(holdings, agg_df)
+        if _unplaced and portfolio_value > 0 and agg_df is not None and "sector" in agg_df.columns:
+            for _s in {str(s) for s in agg_df["sector"].dropna()}:
+                sector_exposure[_s] = sector_exposure.get(_s, 0.0) + _unplaced
         # Active-sleeve target value. Concentration caps must bind the ACTIVE SLEEVE,
         # not total PV: a 60%/40% cluster/sector cap measured against total PV is
         # ~12×/8× too loose on a ~5%-of-PV sleeve and never binds (and is inert at
         # cold start). Denominating against (1-index_pct)*PV makes them constrain the
         # stock book itself. Mirrored in backtesting/simulator._do_buy.
         active_sleeve_value = max((1.0 - effective_index_pct) * portfolio_value, 0.0)
+        if _unplaced and _unplaced >= _sector_room(portfolio_value, active_sleeve_value):
+            logger.error(
+                f"NO STOCK PURCHASES: positions without a price count as ${_unplaced:,.2f} in every "
+                "sector and leave no room. By hand: sell them in the app, or ask Robinhood support "
+                "to remove them. Purchases start again once they are gone."
+            )
 
         purchased: list[str] = []
         skipped: list[str] = []
@@ -2175,6 +2288,7 @@ class PortfolioManager:
                         active_sleeve_value,
                         _cluster_id_for_log,
                     )
+                    _cluster_cw += _unplaced / active_sleeve_value
                     _cluster_limit = float(_CLP["max_cluster_weight"])
                     _cluster_decision, _new_alloc, _cluster_block_reason = cluster_buy_decision(
                         symbol=symbol,
@@ -2555,7 +2669,10 @@ class PortfolioManager:
         if not ETFS or remaining_cash <= 0:
             return 0.0
         try:
-            holdings = self._broker.get_holdings()
+            holdings = _read_holdings(self)
+            if self._holdings_short:
+                self._purchases_blocked()
+                return 0.0
             portfolio_equity = self._broker.get_portfolio_value()
             if portfolio_equity <= 0:
                 return remaining_cash * effective_index_pct
@@ -2586,6 +2703,7 @@ class PortfolioManager:
         it never over-allocates to ETFs.
         """
         effective_index_pct, _ = self._resolve_regime_params(regime)
+        self._split_put_off = False
         observe("instruments", etfs=tuple(ETFS))
 
         # Reset per-run sentiment-failure flag. When sentiment is enabled but the
@@ -2602,10 +2720,7 @@ class PortfolioManager:
         try:
             _start_pv = self._broker.get_portfolio_value()
             _start_cash = self._broker.get_cash()
-            _start_etf = sum(
-                safe_float(self._broker.get_holdings().get(etf, {}).get("equity")) or 0.0
-                for etf in ETFS
-            )
+            _start_etf = _etf_equity(self._first_look_at_holdings())
             _start_active = _start_pv - _start_cash - _start_etf
             observe(
                 "allocation",
@@ -2671,7 +2786,7 @@ class PortfolioManager:
         except Exception as _ce:
             logger.debug("Concentration check skipped: %s", _ce)
 
-        permanently_skipped: set[str] = set()
+        permanently_skipped: set[str] = set(self._unpriced)
 
         for iteration in range(1, MAX_ITERATIONS + 1):
             self._report_pass = iteration
@@ -2736,7 +2851,7 @@ class PortfolioManager:
                 _progress_stage(f"Buy phase · pass {iteration}", f"${float(cash):,.2f} cash")
                 purchased, skipped, failed = self.buy_cycle(
                     df,
-                    is_first_iteration=(iteration == 1),
+                    is_first_iteration=(iteration == 1 or self._split_put_off),
                     regime=regime,
                     effective_index_pct=effective_index_pct,
                     exit_proceeds=_exit_proceeds,
@@ -2848,10 +2963,7 @@ class PortfolioManager:
         try:
             _end_pv = self._broker.get_portfolio_value()
             _end_cash = self._broker.get_cash()
-            _end_etf = sum(
-                safe_float(self._broker.get_holdings().get(etf, {}).get("equity")) or 0.0
-                for etf in ETFS
-            )
+            _end_etf = _etf_equity(_read_holdings(self))
             _end_active = _end_pv - _end_cash - _end_etf
             observe(
                 "allocation",

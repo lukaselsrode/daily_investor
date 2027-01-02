@@ -28,6 +28,17 @@ class OrderResult:
     detail: str = ""
 
 
+class ShortHoldings(dict):
+    """Holdings that lack at least one open position, or could not be checked for that.
+
+    `missing` maps each lacking symbol to its quantity, average_buy_price and the reason; it is
+    empty when the check itself failed."""
+
+    def __init__(self, holdings: dict, missing: dict[str, dict]) -> None:
+        super().__init__(holdings)
+        self.missing = missing
+
+
 class BrokerAdapter(ABC):
     """Minimal broker interface needed by PortfolioManager."""
 
@@ -54,7 +65,9 @@ class BrokerAdapter(ABC):
 
     @abstractmethod
     def get_holdings(self) -> dict:
-        """Return {symbol: holding_data} for all open positions."""
+        """Return {symbol: holding_data} for all open positions.
+
+        A broker that cannot vouch for the list returns `ShortHoldings`."""
 
     @abstractmethod
     def get_cash(self) -> float:
