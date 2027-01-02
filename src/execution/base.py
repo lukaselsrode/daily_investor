@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 @dataclass
 class OrderResult:
+    """`success` means placed. It is also True for state "unknown": the broker's answer was lost
+    and the order could not be found. Callers then treat it as placed (money spent, name sold),
+    because a second order is the worse mistake."""
+
     symbol: str
     side: Literal["buy", "sell"]
     amount: float

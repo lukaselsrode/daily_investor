@@ -1,7 +1,7 @@
 """
 execution/robinhood.py — RobinhoodBroker: live robin_stocks execution adapter.
 
-All rb.* calls go through _retry() for rate-limit / 429 handling.
+Reads go through _retry() for rate-limit / 429 handling, orders through _submit().
 Confirmation prompts (AUTO_APPROVE) are NOT here — that is a CLI / portfolio-manager concern.
 """
 
@@ -11,8 +11,9 @@ import logging
 import math
 import os
 import time
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Literal, NamedTuple
+from uuid import uuid4
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -158,6 +159,16 @@ class _PaginationFilter:
 
     def flush(self) -> None:
         self._inner.flush()
+
+
+class _Unanswered(NamedTuple):
+    """An order that was sent, got no answer and was not found at the broker."""
+
+    symbol: str
+    side: str
+    dollars: float  # held back from cash
+    sent_at: datetime
+    ref_id: str | None  # ours; None if the library did not take it
 
 
 class RobinhoodBroker(BrokerAdapter):
@@ -385,6 +396,157 @@ class RobinhoodBroker(BrokerAdapter):
         return fn(*args, **kwargs)  # final attempt — let it raise
 
     # ------------------------------------------------------------------
+    # Placing an order
+    # ------------------------------------------------------------------
+
+    _unanswered: tuple[_Unanswered, ...] = ()
+    _LOOK_FOR_ORDER_S: tuple[float, ...] = (2.0, 4.0, 8.0)  # pauses before each look
+
+    def _submit(self, fn, symbol: str, side: str, size, dollars: float | None = None, **kw):
+        """Send one order: the broker's answer, or None when nobody knows what became of it.
+
+        A refusal that is clearly one (429 and most other 4xx) is tried again. A time-out, a broken
+        connection or a 5xx is not: the order may exist. We look for it at the broker by our own
+        ref_id, and never send it again if it is not there either.
+        """
+        import random
+
+        self._settle_unanswered()
+        if any((o.symbol, o.side) == (symbol, side) for o in self._unanswered):
+            logger.error(f"{symbol}: an earlier {side} order has no answer yet, sending no other")
+            return {"detail": "an earlier order has no answer yet"}
+
+        refused: dict = {}
+        for attempt in range(3):
+            if attempt:
+                time.sleep((2 ** (attempt - 1)) * (1.0 + random.random()))
+            sent_at = datetime.now(timezone.utc)
+            try:
+                # jsonify=False hands back the HTTP response; otherwise a time-out, a 5xx and
+                # a 429 would all be None.
+                answer, ref_id = self._with_own_ref_id(fn, symbol, size, jsonify=False, **kw)
+            except Exception as exc:  # raised while preparing; request_post itself never raises
+                text = str(exc).lower()
+                if attempt < 2 and ("429" in text or "too many" in text or "throttle" in text):
+                    logger.warning(f"{symbol}: rate-limited before the {side} order was sent")
+                    continue
+                raise
+            status = getattr(answer, "status_code", None)
+            if status is not None and 404 <= status < 500 and status != 408:
+                refused = {"detail": f"refused with HTTP {status}"}
+                logger.warning(
+                    f"{symbol}: {side} order {refused['detail']}, try {attempt + 1} of 3"
+                )
+                continue
+            info = self._order_info(answer)
+            if info is None:
+                if dollars is None:
+                    dollars = self._cost(symbol, size) if side == "buy" else 0.0
+                lost = _Unanswered(symbol, side, dollars, sent_at, ref_id)
+                logger.warning(f"{symbol}: no answer to the {side} order, looking for it")
+                info = self._look_for(lost)
+                if info is None:
+                    self._unanswered += (lost,)
+                    logger.error(
+                        f"{symbol}: {side.upper()} ORDER UNKNOWN. The answer was lost and the order "
+                        "was not found. It counts as placed and is not sent again. Check the app."
+                    )
+                    return None
+            return info
+        return refused
+
+    def _with_own_ref_id(self, fn, *args, **kw):
+        """(answer, the ref_id the order carried). robin_stocks calls uuid4() for it while it puts
+        the order together, and has no argument for one of ours, so for this one call its `uuid4`
+        gives our value. If the library stops asking for it, the order still goes out, but an
+        error says so, and a lost order of that kind is then never matched to anything."""
+        orders, ref_id, asked = self._rb.orders, str(uuid4()), []
+        theirs = getattr(orders, "uuid4", None)
+        if theirs is not None:
+            orders.uuid4 = lambda: asked.append(1) or ref_id
+        try:
+            answer = fn(*args, **kw)
+        finally:
+            if theirs is not None:
+                orders.uuid4 = theirs
+        if len(asked) == 1:
+            return answer, ref_id
+        logger.error(
+            "robin_stocks no longer takes our ref_id. Orders still work, but one without an "
+            "answer cannot be recognised at the broker. Check the installed version."
+        )
+        return answer, None
+
+    @staticmethod
+    def _order_info(answer) -> dict | None:
+        """The JSON of an answer; None when it does not tell whether an order exists."""
+        if isinstance(answer, dict):
+            return answer
+        status = getattr(answer, "status_code", 500)
+        if status >= 500 or status == 408:
+            return None
+        try:
+            info = answer.json()
+        except ValueError:
+            info = None
+        if isinstance(info, dict):
+            return info
+        return {"detail": f"refused with HTTP {status}"} if status >= 400 else None
+
+    def _find_order(self, lost: _Unanswered) -> dict | None:
+        """The order if the broker lists it. None proves nothing: the list may lag or fail.
+
+        Only our ref_id counts. Name, side, time and even the share count can be those of an
+        order the owner placed by hand."""
+        from robin_stocks.robinhood.urls import orders_url
+
+        if lost.ref_id is None:
+            return None
+        day_before = lost.sent_at - timedelta(days=1)  # the filter takes dates, their clock
+        url = orders_url(start_date=day_before.strftime("%Y-%m-%d"))
+        try:
+            while url:
+                page = self._rb.helper.request_get(url, "regular")
+                for order in page["results"]:
+                    if order.get("ref_id") == lost.ref_id:
+                        return order
+                url = page.get("next")
+        except Exception as exc:
+            logger.warning(f"Could not read the order list: {exc}")
+        return None
+
+    def _cost(self, symbol: str, quantity: float) -> float:
+        """What a whole-share purchase costs at the latest price; unlimited if that is unknown."""
+        try:
+            return float(self._rb.get_latest_price(symbol)[0]) * quantity
+        except Exception:
+            return math.inf
+
+    def _look_for(self, lost: _Unanswered) -> dict | None:
+        for pause in self._LOOK_FOR_ORDER_S:
+            time.sleep(pause)
+            order = self._find_order(lost)
+            if order is not None:
+                logger.warning(f"{lost.symbol}: the {lost.side} order exists, id={order['id']}")
+                return order
+        return None
+
+    def _settle_unanswered(self) -> None:
+        """Look again for orders without an answer; one that is found needs no reserve."""
+        for lost in self._unanswered:
+            order = self._find_order(lost)
+            if order is not None:
+                logger.warning(f"{lost.symbol}: the {lost.side} order exists, id={order['id']}")
+                self._register_bot_order(order, lost.symbol, lost.side)
+                self._unanswered = tuple(o for o in self._unanswered if o is not lost)
+                self._orders_cache = None  # the cash figure must see it
+
+    @staticmethod
+    def _unknown_order(symbol: str, side: Literal["buy", "sell"], amount: float, quantity: float):
+        detail = "answer lost, order not found at the broker"
+        return OrderResult(symbol, side, amount, quantity, True, None, "unknown", detail)
+
+    # ------------------------------------------------------------------
     # Buy orders
     # ------------------------------------------------------------------
 
@@ -416,6 +578,13 @@ class RobinhoodBroker(BrokerAdapter):
     def reconcile_run_orders(self):
         poll = getattr(getattr(self._rb, "orders", None), "get_stock_order_info", None)
         self._report_order("reconcile", poll)
+        self._settle_unanswered()
+        for lost in self._unanswered:
+            logger.error(
+                f"{lost.symbol}: {lost.side} order of {lost.sent_at:%H:%M} UTC is still UNKNOWN. "
+                "Check in the app whether it exists."
+            )
+        self._unanswered = ()
         self._order_observer = None
 
     def _await_order_state(self, order_id: str, initial_state: str) -> tuple[str, str]:
@@ -450,12 +619,12 @@ class RobinhoodBroker(BrokerAdapter):
     def buy_fractional(self, symbol: str, amount: float) -> OrderResult:
         res = None
         try:
-            res = self._retry(
-                self._rb.orders.order_buy_fractional_by_price,
-                symbol,
-                amount,
-                retry_on_none=True,
-            )
+            if amount < 1:  # robin_stocks would answer None without sending anything
+                res = {"detail": "below the $1 minimum"}
+            else:
+                res = self._submit(
+                    self._rb.orders.order_buy_fractional_by_price, symbol, "buy", amount, amount
+                )
         except Exception as e:
             logger.error(f"{symbol}: fractional buy exception: {e}")
             return OrderResult(symbol, "buy", amount, 0.0, False, None, "error", str(e))
@@ -463,6 +632,8 @@ class RobinhoodBroker(BrokerAdapter):
             self._register_bot_order(res, symbol, "buy")
             self._report_order("submitted", symbol, "buy", res, amount=amount)
             time.sleep(1.5)
+        if res is None:
+            return self._unknown_order(symbol, "buy", amount, 0.0)
 
         if res and res.get("id"):
             state, reject = self._await_order_state(res["id"], res.get("state", "confirmed"))
@@ -489,12 +660,7 @@ class RobinhoodBroker(BrokerAdapter):
     def buy_whole(self, symbol: str, quantity: int) -> OrderResult:
         res = None
         try:
-            res = self._retry(
-                self._rb.orders.order_buy_market,
-                symbol,
-                quantity,
-                retry_on_none=True,
-            )
+            res = self._submit(self._rb.orders.order_buy_market, symbol, "buy", quantity)
         except Exception as e:
             logger.error(f"{symbol}: whole-share market order failed: {e}")
             return OrderResult(symbol, "buy", 0.0, float(quantity), False, None, "error", str(e))
@@ -502,6 +668,8 @@ class RobinhoodBroker(BrokerAdapter):
             self._register_bot_order(res, symbol, "buy")
             self._report_order("submitted", symbol, "buy", res, quantity=quantity)
             time.sleep(1.5)
+        if res is None:
+            return self._unknown_order(symbol, "buy", 0.0, float(quantity))
 
         if res and res.get("id"):
             state, reject = self._await_order_state(res["id"], res.get("state", "confirmed"))
@@ -587,19 +755,12 @@ class RobinhoodBroker(BrokerAdapter):
         res = None
         try:
             if is_fractional:
-                res = self._retry(
-                    self._rb.orders.order_sell_fractional_by_quantity,
-                    symbol,
-                    quantity,
-                    retry_on_none=True,
+                res = self._submit(
+                    self._rb.orders.order_sell_fractional_by_quantity, symbol, "sell", quantity
                 )
             else:
-                res = self._retry(
-                    self._rb.order_sell_market,
-                    symbol,
-                    int(quantity),
-                    timeInForce="gfd",
-                    retry_on_none=True,
+                res = self._submit(
+                    self._rb.order_sell_market, symbol, "sell", int(quantity), timeInForce="gfd"
                 )
         except Exception as e:
             logger.error(f"Sell order exception for {symbol}: {e}")
@@ -608,6 +769,8 @@ class RobinhoodBroker(BrokerAdapter):
             self._register_bot_order(res, symbol, "sell")
             self._report_order("submitted", symbol, "sell", res, quantity=quantity)
             time.sleep(1.5)
+        if res is None:
+            return self._unknown_order(symbol, "sell", 0.0, quantity)
 
         if not res:
             logger.warning(f"Sell order returned None for {symbol}")
@@ -774,6 +937,10 @@ class RobinhoodBroker(BrokerAdapter):
             )
             available = cash
 
+        if self._unanswered:
+            held_back = sum(o.dollars for o in self._unanswered if o.side == "buy")
+            logger.warning(f"${held_back:,.2f} held back for purchases without an answer")
+            available = max(0.0, available - held_back)
         logger.info(
             f"Cash: ${available:,.2f} available "
             f"(total=${cash:,.2f}, pending=${cash - available:,.2f})"
@@ -821,6 +988,7 @@ class RobinhoodBroker(BrokerAdapter):
         return fills
 
     def get_open_orders(self) -> list[dict]:
+        self._settle_unanswered()
         if getattr(self, "_orders_cache", None) is None:
             try:
                 self._orders_cache = list(self._rb.orders.get_all_open_stock_orders() or [])

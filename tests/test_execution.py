@@ -162,13 +162,13 @@ def _make_rb_mock(
     rb = types.SimpleNamespace()
 
     # orders namespace
-    def order_buy_fractional_by_price(symbol, amount):
+    def order_buy_fractional_by_price(symbol, amount, **_):
         return fractional_response
 
-    def order_buy_market(symbol, quantity):
+    def order_buy_market(symbol, quantity, **_):
         return market_response
 
-    def order_sell_fractional_by_quantity(symbol, quantity):
+    def order_sell_fractional_by_quantity(symbol, quantity, **_):
         return sell_fractional_response
 
     def get_all_open_stock_orders():
@@ -182,7 +182,7 @@ def _make_rb_mock(
     )
 
     # sell market at top level
-    def order_sell_market(symbol, quantity, timeInForce="gfd"):
+    def order_sell_market(symbol, quantity, timeInForce="gfd", **_):
         return sell_market_response
 
     rb.order_sell_market = order_sell_market
@@ -226,11 +226,12 @@ class TestRobinhoodBrokerBuyFractional:
         assert res.state == "confirmed"
         assert res.side == "buy"
 
-    def test_none_response_returns_failure(self):
+    def test_no_answer_is_unknown_and_counts_as_placed(self, monkeypatch):
+        monkeypatch.setattr("execution.robinhood.time.sleep", lambda _s: None)
         rb = _make_rb_mock(fractional_response=None)
         b = _make_broker(rb)
         res = b.buy_fractional("AAPL", 100.0)
-        assert not res.success
+        assert res.success and res.state == "unknown" and res.order_id is None
 
     def test_missing_id_returns_failure(self):
         rb = _make_rb_mock(fractional_response={"detail": "insufficient funds"})
@@ -241,7 +242,7 @@ class TestRobinhoodBrokerBuyFractional:
 
     def test_exception_returns_error_result(self):
 
-        def boom(symbol, amount):
+        def boom(symbol, amount, **_):
             raise ConnectionError("network error")
 
         rb = _make_rb_mock()
@@ -261,11 +262,12 @@ class TestRobinhoodBrokerBuyWhole:
         assert res.success
         assert res.quantity == pytest.approx(2.0)
 
-    def test_none_response_returns_failure(self):
+    def test_no_answer_is_unknown_and_counts_as_placed(self, monkeypatch):
+        monkeypatch.setattr("execution.robinhood.time.sleep", lambda _s: None)
         rb = _make_rb_mock(market_response=None)
         b = _make_broker(rb)
         res = b.buy_whole("AAPL", 1)
-        assert not res.success
+        assert res.success and res.state == "unknown" and res.order_id is None
 
     def test_detail_on_rejection(self):
         rb = _make_rb_mock(market_response={"detail": "not enough shares available"})
@@ -308,7 +310,7 @@ class TestRobinhoodBrokerSell:
         assert "already closed" in res.detail
 
     def test_no_position_found_skips(self):
-        rb = _make_rb_mock(positions=[])
+        rb = _make_rb_mock(positions=[], sell_market_response={"detail": "no position"})
         b = _make_broker(rb)
         res = b.sell("AAPL", 1.0)
         assert not res.success

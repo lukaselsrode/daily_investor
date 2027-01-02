@@ -47,11 +47,11 @@ def _make_rb_mock(live_qty: float):
         rb.calls["get_all_positions"] += 1
         return get_open_stock_positions()
 
-    def order_sell_fractional_by_quantity(symbol, quantity):
+    def order_sell_fractional_by_quantity(symbol, quantity, **_):
         rb.calls["sells"].append((symbol, float(quantity)))
         return {"id": "sell-order-id-123", "state": "confirmed"}
 
-    def order_sell_market(symbol, quantity, timeInForce="gfd"):
+    def order_sell_market(symbol, quantity, timeInForce="gfd", **_):
         rb.calls["sells"].append((symbol, float(quantity)))
         return {"id": "sell-order-id-456", "state": "confirmed"}
 
