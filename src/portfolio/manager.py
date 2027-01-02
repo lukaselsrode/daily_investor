@@ -282,6 +282,8 @@ class PortfolioManager:
         # Thesis-weak streaks as they stood BEFORE this run. Loaded once per run so
         # the streak advances once per run, not once per sell_cycle() iteration.
         self._weak_prev_run: dict[str, int] | None = None
+        # Sales the operator declined this run: ("Sell" or "Trim", symbol).
+        self._sales_declined: set[tuple[str, str]] = set()
         # Dollars of iteration-1 ETF orders that did not go through this run. They
         # are still sitting in cash and must not be re-budgeted to stocks.
         self._etf_unfilled_this_run = 0.0
@@ -294,6 +296,17 @@ class PortfolioManager:
     # ------------------------------------------------------------------
     # Confirmation gate
     # ------------------------------------------------------------------
+
+    def _confirm_sale(self, symbol: str, prompt: str) -> bool:
+        """A "no" holds for the rest of the run. A declined trim does not silence a full sale."""
+        question = (prompt.split()[0], symbol)
+        if question in self._sales_declined:
+            logger.info(f"{symbol}: sale declined earlier in this run — not asked again")
+            return False
+        if self._confirm(prompt):
+            return True
+        self._sales_declined.add(question)
+        return False
 
     def _confirm(self, prompt: str) -> bool:
         if self._auto_approve:
@@ -956,7 +969,7 @@ class PortfolioManager:
                         f"(defensive regime) — selling"
                     )
                     if (
-                        self._confirm(f"Sell {qty} shares of {symbol}?")
+                        self._confirm_sale(symbol, f"Sell {qty} shares of {symbol}?")
                         and self._broker.sell(symbol, qty).success
                     ):
                         sold.append(symbol)
@@ -1231,7 +1244,7 @@ class PortfolioManager:
             logger.info(f"HARD SELL {symbol} | {decision['reason']}{pct_str}")
             quantity = float(holdings[symbol].get("quantity", 0))
             if (
-                self._confirm(f"Sell {quantity} shares of {symbol}?")
+                self._confirm_sale(symbol, f"Sell {quantity} shares of {symbol}?")
                 and self._broker.sell(symbol, quantity).success
             ):
                 sold.append(symbol)
@@ -1346,9 +1359,10 @@ class PortfolioManager:
                     )
                     if (
                         sell_qty > 0
-                        and self._confirm(
+                        and self._confirm_sale(
+                            symbol,
                             f"Trim {sell_qty:.4f} shares of {symbol} "
-                            f"({frac:.0%}, keeping {remain:.4f})?"
+                            f"({frac:.0%}, keeping {remain:.4f})?",
                         )
                         and self._broker.sell(symbol, sell_qty).success
                     ):
@@ -1369,7 +1383,7 @@ class PortfolioManager:
                     # --- Full exit ---
                     logger.info(f"SOFT SELL {symbol} | {decision['reason']}{pct_str}")
                     if (
-                        self._confirm(f"Sell {quantity} shares of {symbol}?")
+                        self._confirm_sale(symbol, f"Sell {quantity} shares of {symbol}?")
                         and self._broker.sell(symbol, quantity).success
                     ):
                         sold.append(symbol)
@@ -2612,6 +2626,7 @@ class PortfolioManager:
                         failed.append(symbol)
                 else:
                     _log_skip("confirmation_declined", risk_ok=True)
+                    skipped.append(symbol)  # no later pass asks again
             except Exception as e:
                 logger.error(f"Order failed for {symbol}: {e}")
                 _log_skip(f"order_exception: {e}", risk_ok=True)
