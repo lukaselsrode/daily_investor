@@ -16,6 +16,7 @@ import time
 from dotenv import load_dotenv
 
 from core import progress as _progress
+from core.run_lock import Refused, one_live_run
 from data.market import get_data as generate_daily_undervalued_stocks
 from execution.base import UnknownCash
 from execution.robinhood import RobinhoodBroker
@@ -286,7 +287,8 @@ def _maybe_fill_outcomes() -> None:
         logger.warning("Outcome backfill failed (non-fatal): %s", exc)
 
 
-def run_daily_strat() -> None:
+@one_live_run
+def run_daily_strat() -> str | None:
     logger.info(f"=== Daily Investment Strategy {datetime.datetime.now():%Y-%m-%d %H:%M} ===")
     if USE_SENTIMENT_ANALYSIS:
         logger.info(
@@ -426,7 +428,13 @@ OTHER
         _apply_op_mode(args[oi + 1])
 
     login()
-    run_daily_strat()
+    refused = run_daily_strat()
+    if isinstance(refused, Refused):
+        # Leave a FAILED report and exit code 1, as the CLI does: a missed week must be noticed.
+        from cli.run_dashboard import capture_run
+
+        with capture_run("run", "automated" if AUTO_APPROVE else "safe"):
+            _progress.observe("outcome", status="FAILED", reason=str(refused))
 
 
 _OP_MODES = {

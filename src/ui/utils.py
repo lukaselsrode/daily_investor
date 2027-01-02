@@ -96,6 +96,7 @@ def stream_subprocess(
     proc = subprocess.Popen(
         cmd,
         cwd=str(_SRC_DIR),
+        stdin=subprocess.DEVNULL,  # a question nobody can answer ends the run instead of hanging
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

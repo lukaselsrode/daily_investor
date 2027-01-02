@@ -151,6 +151,8 @@ def isolate_portfolio_state(tmp_path, monkeypatch):
     ):
         monkeypatch.setattr(PortfolioManager, attr, str(state / name), raising=False)
 
+    monkeypatch.setattr("core.run_lock._LOCK_FILE", str(state / "live_run.lock"))
+
     # Regime: no label cached from another test, no write to data/regime_last.json.
     try:
         _det = importlib.import_module("strategy.regimes.detector")

@@ -59,7 +59,16 @@ def _cmd_str(cmd: list[str]) -> str:
     return " ".join(parts)
 
 
+def _start(command: str, phrase: str | None) -> None:
+    """One typed phrase starts one run: it is cleared before the page is drawn again."""
+    typed = st.session_state.get("run_control_confirm") or ""
+    st.session_state["run_control_confirm"] = ""
+    if phrase is None or typed.strip() == phrase:
+        st.session_state["run_control_start"] = command
+
+
 def render() -> None:
+    to_start = st.session_state.pop("run_control_start", None)
     st.title("🚀 Run Control")
     st.caption(
         "Build and execute CLI commands. The equivalent shell command is shown before every run."
@@ -177,7 +186,16 @@ def render() -> None:
         st.info("Live execution is OFF. Enable it in the sidebar to place real orders.")
     else:
         confirmed = True
+        busy, phrase = False, None
         if run_type == "Full Strategy Run":
+            from core.run_lock import holder, live_run_active
+
+            busy = live_run_active()
+            if busy:
+                st.error(
+                    f"A live run is in progress ({holder()}). Wait until it has ended, then "
+                    "reload the page."
+                )
             st.warning(
                 "⚠️ This is a real run. It can place orders and request a bank deposit. With "
                 "auto-approve on (Automated, or Default if the config says so) it does not ask. "
@@ -187,8 +205,14 @@ def render() -> None:
                 phrase = ui_cfg.get("confirmation_phrase") or "EXECUTE"
                 typed = st.text_input(f'Type "{phrase}" to confirm:', key="run_control_confirm")
                 confirmed = typed.strip() == phrase
-        clicked = st.button(f"▶ Run: {_cmd_str(cmd)}", type="primary", disabled=not confirmed)
-        if clicked and confirmed:
+        st.button(
+            f"▶ Run: {_cmd_str(cmd)}",
+            type="primary",
+            disabled=busy or not confirmed,
+            on_click=_start,
+            args=(_cmd_str(cmd), phrase),
+        )
+        if to_start == _cmd_str(cmd) and not busy:
             st.session_state["last_cmd"] = _cmd_str(cmd)
             out = st.empty()
             with st.spinner(f"Running: {_cmd_str(cmd)}"):
