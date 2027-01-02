@@ -1,6 +1,12 @@
 """D33: a panel an older version saved is refused before any work, and can be rebuilt."""
 
 import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -15,7 +21,7 @@ from tuning.genetic import snapshot
 
 OLD = ("level_multiplier_daily",)
 V4 = ("level_multiplier_daily", "real_print_mask_daily")
-REFUSED = r"corrected .*cannot be converted.*--rebuild corrected --name rebuilt"
+REFUSED = r"corrected .*cannot be converted.*--rebuild \S+/corrected \("
 
 
 def panel(n=260, first="2023-01-02"):
@@ -69,7 +75,7 @@ def test_every_way_in_refuses_an_old_panel_with_the_command_that_rebuilds_it(sto
     with pytest.raises(ValueError, match=REFUSED):
         evolution_dataset.register(folder, "again")
     listed = api("datasets")
-    assert listed["items"] == [] and "--rebuild corrected" in listed["excluded"][0]
+    assert listed["items"] == [] and "/datasets/corrected (docs" in listed["excluded"][0]
     assert sorted(p.name for p in store.iterdir()) == ["datasets"]  # nothing was started or saved
 
 
@@ -137,3 +143,86 @@ def test_rebuild_keeps_the_dates_and_leaves_the_old_panel_alone(store, monkeypat
     with pytest.raises(ValueError, match="no SPY session"):
         evolution_dataset.rebuild(str(folder), "other")
     assert len(asked) == 1  # refused before the long load
+
+
+@pytest.fixture
+def cache(monkeypatch):
+    """The local price cache, with one panel in it."""
+    full = panel(n=330)
+    sessions = pd.DataFrame({"close": 1.0}, full.dates)
+    monkeypatch.setattr(survivorship, "_load_series", lambda s: sessions)
+    monkeypatch.setattr(data_loader, "load_and_precompute", lambda n_days, **kw: full)
+
+
+def printed(folder):
+    """The arguments of the command in the refusal, split as a shell splits them."""
+    with pytest.raises(ValueError, match="older version") as refused:
+        worker.describe(folder)
+    command = re.search(r"PYTHONPATH=src .*(?= \(docs)", str(refused.value)).group()
+    words = shlex.split(command)
+    assert words[:3] == ["PYTHONPATH=src", ".venv/bin/python", "scripts/evolution_dataset.py"]
+    return words[3:]
+
+
+@pytest.mark.parametrize("place", ["datasets/rebuilt", "old panels/it's one", "elsewhere/datasets/p"])
+def test_the_printed_command_works_as_printed(store, cache, tmp_path, monkeypatch, capsys, place):
+    """Under a name that is taken, in a folder with spaces, and in a foreign folder `datasets`."""
+    add(store, "rebuilt", OLD)
+    folder = (store if place == "datasets/rebuilt" else tmp_path) / place
+    if not folder.exists():
+        (store / "datasets/rebuilt").rename(tmp_path / "panel")
+        folder.parent.mkdir(parents=True)
+        (tmp_path / "panel").rename(folder)
+        add(store, "rebuilt")
+    evolution_dataset.main(printed(folder))
+    made = json.loads(capsys.readouterr().out)
+    assert made["sessions"] == 260 and Path(made["path"]) == store / "datasets/rebuilt-2"
+    evolution_dataset.main(printed(folder))
+    assert (store / "datasets/rebuilt-3/panel.json").exists()
+
+
+def test_a_relative_folder_is_printed_in_full(store, tmp_path, monkeypatch):
+    snapshot.save(panel()._replace(level_multiplier_daily=None), tmp_path / "old")
+    monkeypatch.chdir(tmp_path)
+    assert printed(Path("old")) == ["--rebuild", str(tmp_path / "old")]
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), KeyboardInterrupt()])
+def test_a_broken_save_leaves_the_name_free(store, cache, monkeypatch, error):
+    add(store, "corrected", OLD)
+    real, calls = np.save, []
+
+    def stops(*args, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise error
+        return real(*args, **kw)
+
+    monkeypatch.setattr(np, "save", stops)
+    with pytest.raises(type(error)):
+        evolution_dataset.rebuild("corrected", "rebuilt")
+    assert [p.name for p in store.iterdir()] == ["datasets"]
+    assert [p.name for p in (store / "datasets").iterdir()] == ["corrected"]
+    monkeypatch.setattr(np, "save", real)
+    assert evolution_dataset.rebuild("corrected", "rebuilt")["sessions"] == 260
+    assert not list(store.glob(".partial-*"))
+
+
+def test_an_unfinished_folder_of_an_older_version_is_named_and_kept(store, cache):
+    add(store, "corrected", OLD)
+    half = store / "datasets/rebuilt"
+    half.mkdir()
+    (half / "prices.npy").write_bytes(b"x")
+    with pytest.raises(ValueError, match="datasets/rebuilt is an unfinished save"):
+        evolution_dataset.rebuild("corrected", "rebuilt")
+    assert evolution_dataset.rebuild("corrected")["path"].endswith("rebuilt-2")
+    assert files(half) == {"prices.npy": b"x"}
+
+
+def test_registering_still_needs_a_name(store):
+    root = Path(evolution_dataset.__file__).parents[1]
+    run = subprocess.run(
+        [sys.executable, "scripts/evolution_dataset.py", "/nowhere"], cwd=root, text=True,
+        capture_output=True, env=os.environ | {"PYTHONPATH": "src"},
+    )
+    assert run.returncode == 2 and "--name is needed" in run.stderr

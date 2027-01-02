@@ -1,6 +1,7 @@
 """Immutable full-panel snapshots. Spawn workers map the same arrays, never reload data."""
 
 import json
+import shlex
 from pathlib import Path
 
 import numpy as np
@@ -39,12 +40,11 @@ def check_fields(directory: Path, fields: dict) -> None:
     if not missing and fields["level_multiplier_daily"]["kind"] != "array":
         missing = ["level_multiplier_daily"]
     if missing:
-        registered = directory.parent.name == "datasets"
         raise ValueError(
             f"Panel {directory.name} is from an older version (no {', '.join(missing)}) and cannot "
             "be converted. Build a new one over the same dates: PYTHONPATH=src .venv/bin/python "
             "scripts/evolution_dataset.py --rebuild "
-            f"{directory.name if registered else directory} --name rebuilt "
+            f"{shlex.quote(str(Path(directory).absolute()))} "
             "(docs/evolution/README.md)"
         )
 
