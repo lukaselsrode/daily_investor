@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 
 from core import progress as _progress
 from data.market import get_data as generate_daily_undervalued_stocks
+from execution.base import UnknownCash
 from execution.robinhood import RobinhoodBroker
 from portfolio.funding import (
     deposit_marker_path,
@@ -143,6 +144,9 @@ def add_funds_to_account(target_amount: float | None = None) -> None:
     """
     target = WEEKLY_INVESTMENT if target_amount is None else float(target_amount)
     available = _broker.get_cash()
+    if isinstance(available, UnknownCash):
+        logger.error("No deposit: the cash balance is unknown, the money may already be there")
+        return
     today = datetime.date.today()
     plan = plan_deposit(
         available,
@@ -310,29 +314,29 @@ def run_daily_strat() -> None:
             logger.info("--skip-data: using existing CSVs")
             refresh = False
         df = generate_daily_undervalued_stocks(refresh=refresh)
+        setup_failed = False
     except Exception as e:
+        # No table means no purchases, but a due stop-loss needs only the broker's price.
+        df, setup_failed = None, True
         _progress.observe(
             "outcome", status="FAILED", reason=f"Strategy setup failed ({type(e).__name__})"
         )
-        logger.error(f"Strategy setup failed: {e}")
-        if not AUTO_APPROVE:
-            _progress.read_input("Press Enter to exit...")
-        return
+        logger.error(f"Strategy setup failed: {e} — price-based sell checks only, no purchases")
 
     cash = _broker.get_cash()
-    if cash <= 0:
+    if isinstance(cash, UnknownCash):
+        _progress.observe("outcome", status="BLOCKED", reason="Cash unknown; sell checks only")
+    elif cash <= 0:
         _progress.observe("outcome", status="BLOCKED", reason="No available cash")
-        logger.error("No funds available — aborting strategy")
-        if not AUTO_APPROVE:
-            _progress.read_input("Press Enter to exit...")
-        return
-    if cash < WEEKLY_INVESTMENT:
+        logger.error("No funds available — sell checks only, unless a sale brings in money")
+    elif cash < WEEKLY_INVESTMENT:
         logger.info(
             f"Proceeding with ${cash:,.2f} available (below ${WEEKLY_INVESTMENT:,.2f} weekly target)"
         )
 
     regime = get_current_regime()
-    _progress.metric("Cash", f"${float(cash):,.2f}")
+    _unknown = isinstance(cash, UnknownCash)
+    _progress.metric("Cash", "unknown" if _unknown else f"${float(cash):,.2f}")
     _progress.metric("Regime", str(getattr(regime, "label", regime)))
     # --op-mode rebinds this module's AUTO_APPROVE / USE_SENTIMENT_ANALYSIS; the
     # manager must be handed them or it falls back to the config values and
@@ -357,6 +361,8 @@ def run_daily_strat() -> None:
 
     _progress.stage("Wrap-up", "outcome backfill")
     _maybe_fill_outcomes()
+    if setup_failed and not AUTO_APPROVE:
+        _progress.read_input("Press Enter to exit...")
 
 
 # ---------------------------------------------------------------------------

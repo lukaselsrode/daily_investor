@@ -66,6 +66,7 @@ def test_sweep_is_a_real_order_not_a_decision(monkeypatch):
     pm = _manager(broker)
     monkeypatch.setattr(pm, "_compute_etf_sweep_amount", lambda *a: 80)
     monkeypatch.setattr(pm, "_etf_weighted_split", lambda *a: {"ETF": 80})
+    monkeypatch.setattr(manager, "MAX_ITERATIONS", 0)  # the sweep alone
     state = RunState()
     with progress.reporting_to(state):
         pm.rebalance(pd.DataFrame(), regime="bullish")

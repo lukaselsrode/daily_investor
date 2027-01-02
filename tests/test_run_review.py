@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,8 +179,15 @@ def test_no_trade_vs_failed_login_and_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "login", lambda: None)
     monkeypatch.setattr(main, "AUTO_APPROVE", True)
     monkeypatch.setattr(main, "_contribution_timing_recommendation", fail)
+    ran = []  # the sell checks follow a failed setup
+    monkeypatch.setattr(main, "_broker", SimpleNamespace(get_cash=lambda: 100.0))
+    monkeypatch.setattr(main, "get_current_regime", lambda: "bullish")
+    monkeypatch.setattr(main, "PortfolioManager", lambda *a, **k: SimpleNamespace(
+        rebalance=lambda df, regime: ran.append(df)))
+    monkeypatch.setattr(main, "_maybe_fill_outcomes", lambda: None)
     with pytest.raises(SystemExit):
         commands.cmd_run()
+    assert ran == [None]
     with rd.capture_run("run", "automated"):
         progress.stage("Sell phase")
         progress.decision(dict(symbol="AAA", record_type="holding", final_action="HOLD"))

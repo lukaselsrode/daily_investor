@@ -38,7 +38,7 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from core.instruments import is_fund_asset_value, is_fund_instrument_type
 
@@ -254,6 +254,17 @@ _DEFAULT_POLICIES: dict[str, dict] = {
         "allow_deeper_drawdown": True,
     },
 }
+
+
+def most_patient_policy(cfg: dict | None = None) -> ArchetypePolicy:
+    """Widest loss stop and trail of all types, for a holding whose type cannot be known:
+    it sells only what every type would sell."""
+    policies = [get_archetype_policy(a, cfg) for a in _DEFAULT_POLICIES]
+    return replace(
+        policies[0],
+        allow_deeper_drawdown=any(p.allow_deeper_drawdown for p in policies),
+        trailing_stop_pct=min(p.trailing_stop_pct for p in policies),
+    )
 
 
 def get_archetype_policy(archetype: str, cfg: dict | None = None) -> ArchetypePolicy:

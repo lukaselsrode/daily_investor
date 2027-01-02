@@ -213,7 +213,7 @@ class TestCashSweep:
         assert sweep == pytest.approx(expected, abs=1.0)
         assert sweep < remaining_cash + 0.01  # never sweeps more than available
 
-    def test_no_double_etf_buy_on_second_iteration(self):
+    def test_no_double_etf_buy_on_second_iteration(self, monkeypatch):
         """
         Full rebalance with two iterations: ETFs must not be bought again
         in the cash sweep if they are already at target after iteration 1.
@@ -222,6 +222,7 @@ class TestCashSweep:
         broker = _broker(cash=cash)
         pm = _pm(broker)
 
+        monkeypatch.setattr("portfolio.manager.get_current_regime", lambda: "bullish")
         # Run the full rebalance with an empty candidate frame (no stock buys).
         pm.rebalance(_df([]), regime="bullish")
 
@@ -322,6 +323,7 @@ def test_rebalance_records_sleeve_capital_events(tmp_path, monkeypatch):
 
     events_file = tmp_path / "sleeve_events.parquet"
     monkeypatch.setattr(sleeve_tracker, "_events_path", lambda: events_file)
+    monkeypatch.setattr("portfolio.manager.get_current_regime", lambda: "bullish")
 
     broker = _broker(cash=1000.0)
     _pm(broker).rebalance(_df([]), regime="bullish")

@@ -899,11 +899,11 @@ class RobinhoodBroker(BrokerAdapter):
 
     def get_cash(self) -> float:
         """Return cash minus committed-but-not-settled buy orders."""
+        self.cash_unknown = False
         try:
-            cash = float(self._rb.account.build_user_profile().get("cash", 0))
+            cash = self._read_cash()
         except Exception as e:
-            logger.warning(f"Could not fetch cash: {e}")
-            return 0.0
+            return self._unknown_cash(f"the balance could not be read ({e})")
 
         try:
             committed = 0.0
@@ -946,6 +946,35 @@ class RobinhoodBroker(BrokerAdapter):
             f"(total=${cash:,.2f}, pending=${cash - available:,.2f})"
         )
         return max(0.0, available)
+
+    _CASH_TRIES: int = 3
+    _CASH_RETRY_S: float = 2.0
+    cash_read_failures: int = 0  # balances that stayed unreadable after all tries
+    cash_unknown: bool = False  # the last answer of get_cash(); the manager then buys nothing
+
+    def _unknown_cash(self, why: str) -> float:
+        from .base import UnknownCash
+
+        self.cash_unknown = True
+        self.cash_read_failures += 1
+        logger.error(f"CASH UNKNOWN: {why}. Nothing is spent.")
+        unknown = UnknownCash()
+        progress.observe("allocation", phase="update", cash=unknown)
+        return unknown
+
+    def _read_cash(self) -> float:
+        """The account's cash; raises when it stays unreadable. build_user_profile() leaves the key
+        out when the account request failed, which is not the same as no money."""
+        for attempt in range(self._CASH_TRIES):
+            if attempt:
+                time.sleep(self._CASH_RETRY_S * attempt)
+            try:
+                cash = float(self._rb.account.build_user_profile()["cash"])
+                if math.isfinite(cash):
+                    return cash
+            except Exception as e:
+                logger.warning(f"Could not fetch cash ({type(e).__name__}: {e})")
+        raise ValueError(f"no balance after {self._CASH_TRIES} tries")
 
     def get_portfolio_value(self) -> float:
         try:

@@ -98,3 +98,11 @@ class BrokerAdapter(ABC):
 
     def clear_orders_cache(self) -> None:  # noqa: B027
         """Clear any cached order data (no-op for non-live brokers)."""
+
+
+class UnknownCash(float):
+    """The cash balance could not be read. Counts as 0 in sums, so nothing is spent on it, but it
+    is not an empty account: make no deposit because of it."""
+
+    def __format__(self, spec: str) -> str:
+        return "unknown"

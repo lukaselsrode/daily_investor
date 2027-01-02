@@ -15,6 +15,7 @@ from pathlib import Path
 
 from core.display import elapsed, format_age, source_name
 from core.paths import DATA_DIR, atomic_write_text
+from execution.base import UnknownCash
 
 # Standard synchronous Messages rates in USD/MTok, 2026-12-23, not an invoice.
 # https://platform.claude.com/docs/en/models/opus-5-6/overview
@@ -23,6 +24,8 @@ _DECISION_KEYS = "symbol record_type raw_signal final_action candidate_rank curr
 
 
 def clean(value):
+    if isinstance(value, UnknownCash):
+        return UNKNOWN
     if isinstance(value, str):
         text = " ".join(value.split())
         if re.search(
@@ -86,7 +89,12 @@ def reason(row):
     )
 
 
+UNKNOWN = "unknown"  # stored instead of a number that could not be read
+
+
 def money(value):
+    if isinstance(value, UnknownCash) or value == UNKNOWN:
+        return UNKNOWN
     return "—" if value is None else f"${value:,.2f}"
 
 
@@ -212,6 +220,8 @@ class RunBook:
                 return
             self.orders[key] = {**prev, **{k: v for k, v in item.items() if v is not None}}
         elif topic == "allocation":
+            if item.get("cash") == UNKNOWN and "active" in item:
+                item["active"] = UNKNOWN  # worked out from the cash
             self.allocation.update(item)
             if item.get("phase") == "start" and not self.opening:
                 self.opening = dict(self.allocation)
@@ -400,7 +410,7 @@ def allocation_lines(a):
         value = a.get(field)
         equity = a.get("equity")
         target = a.get("target_index_pct")
-        share = f"{value / equity:.1%}" if equity and value is not None else "—"
+        share = f"{value / equity:.1%}" if equity and value not in (None, UNKNOWN) else "—"
         if target is not None and field == "active":
             target = 1 - target
         goal = f"{target:.1%}" if target is not None else "—"

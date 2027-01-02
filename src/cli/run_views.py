@@ -145,7 +145,7 @@ def headline(data):
     parts = []
     if eq:
         for field, name in [("etf", "ETF"), ("active", "Active")]:
-            if a.get(field) is not None:
+            if a.get(field) not in (None, review.UNKNOWN):
                 target = a.get("target_index_pct")
                 if target is not None and field == "active":
                     target = 1 - target

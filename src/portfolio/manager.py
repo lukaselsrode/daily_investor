@@ -276,6 +276,8 @@ class PortfolioManager:
         # within one run previously re-queried Claude for the same candidates a
         # minute apart — duplicate spend AND nondeterministic flips (a BUY 80%
         # became HOLD 65% between iterations on identical data).
+        # This run has no data table: the sell phase applies the price rules only, and no buys.
+        self._price_rules_only = False
         self._sentiment_run_cache: dict[tuple[str, str], dict] = {}
         # Thesis-weak streaks as they stood BEFORE this run. Loaded once per run so
         # the streak advances once per run, not once per sell_cycle() iteration.
@@ -1049,6 +1051,8 @@ class PortfolioManager:
             if self._weak_prev_run is None:
                 self._weak_prev_run = load_weak_streak()
             _weak_prev = self._weak_prev_run
+            if self._price_rules_only:  # no score was checked: the counts stay as they are
+                _weak_next = dict(_weak_prev)
 
         pending_sells = self._get_pending_sell_symbols()
         if pending_sells:
@@ -1131,6 +1135,16 @@ class PortfolioManager:
                     _last_progress[symbol] = _oc_today
                 _stall_days = (_oc_today - _last_progress[symbol]).days
 
+            if self._price_rules_only:
+                # The last saved table gives the type and nothing else. Without a row there the
+                # type is unknown, and a narrower stop than its own must not sell the name.
+                if metrics_row is None or _arch_policy is None:
+                    from portfolio.position_archetypes import most_patient_policy
+
+                    _arch_policy = most_patient_policy(ARCHETYPE_PARAMS)
+                    logger.warning(f"{symbol}: type unknown, checked against the widest stop")
+                metrics_row = None
+
             decision = evaluate_sell_candidate(
                 symbol,
                 data,
@@ -1160,7 +1174,7 @@ class PortfolioManager:
 
             if decision["severity"] == "hard":
                 hard_sells[symbol] = decision
-            else:
+            elif not self._price_rules_only:
                 soft_sells[symbol] = decision
 
         if _oc_enabled:
@@ -1181,7 +1195,8 @@ class PortfolioManager:
             f"{scanned - len(hard_sells) - len(soft_sells)} no-action"
         )
 
-        self._etf_ma_sell_check(holdings, sold)
+        if not self._price_rules_only:
+            self._etf_ma_sell_check(holdings, sold)
 
         # Weak-score (thesis) exits go through the Decision Adjustment Engine before
         # anything is sold. The simulator has always gated them this way, so the exit
@@ -2692,7 +2707,7 @@ class PortfolioManager:
             logger.warning(f"ETF sweep computation failed ({exc}) — using proportional fallback")
             return remaining_cash * effective_index_pct
 
-    def rebalance(self, df: pd.DataFrame, regime: str = "bullish") -> None:
+    def rebalance(self, df: pd.DataFrame | None, regime: str = "bullish") -> None:
         """
         Run the full iteration loop: sell → buy → repeat until cash exhausted,
         then sweep any ETF-sleeve deficit into ETFs.
@@ -2750,6 +2765,19 @@ class PortfolioManager:
         except Exception:
             _start_pv = 0.0
 
+        from execution.base import UnknownCash
+
+        # df empty: price-based sells and the sweep. df None, the setup failed: no purchase at all.
+        _no_data = df is None
+        self._price_rules_only = _no_data or df.empty or "symbol" not in df.columns
+        if self._price_rules_only:
+            df = pd.DataFrame(columns=["symbol"])
+            logger.error(
+                "NO DATA TABLE: stop-loss and trailing stop only. No score-based sales, no "
+                "take-profit, no stock purchases."
+            )
+            observe("outcome", status="BLOCKED", reason="No data table; price-based sells only")
+
         # ── Concentration diagnostic (logs warnings; enforcement happens in buy_cycle) ──
         self._cluster_report = None  # populated below; consumed by buy_cycle
         try:
@@ -2800,7 +2828,7 @@ class PortfolioManager:
             if permanently_skipped:
                 df = df[~df["symbol"].isin(permanently_skipped)].copy()
 
-            if df.empty:
+            if df.empty and iteration > 1:
                 logger.info("No remaining candidates — exiting")
                 break
 
@@ -2811,7 +2839,9 @@ class PortfolioManager:
             _cash_before_sells = 0.0
             if iteration == 1:
                 try:
-                    _cash_before_sells = float(self._broker.get_cash())
+                    _cash_before_sells = self._broker.get_cash()
+                    if isinstance(_cash_before_sells, UnknownCash):
+                        _cash_before_sells = math.inf  # what a sale added cannot be told
                 except Exception:
                     _cash_before_sells = 0.0
 
@@ -2827,7 +2857,15 @@ class PortfolioManager:
                 observe("outcome", status="FAILED", reason=f"Sell phase failed on pass {iteration}")
                 sold, trimmed = [], []
 
+            if self._price_rules_only:
+                break
+
             cash = self._broker.get_cash()
+            if isinstance(cash, UnknownCash):
+                logger.error("Cash unknown — no purchases in this run")
+                observe("outcome", status="BLOCKED", reason="Cash unknown; no purchases")
+                break
+            _unread_before = getattr(self._broker, "cash_read_failures", 0)
             _progress_metric("Cash", f"${float(cash):,.2f}")
             # Cash the first sell phase added, net of anything harvest routing
             # already sent to ETFs. Later iterations treat all cash as stock budget.
@@ -2869,6 +2907,11 @@ class PortfolioManager:
                 logger.error(f"Buy phase error (iter {iteration}): {e}")
                 observe("outcome", status="FAILED", reason=f"Buy phase failed on pass {iteration}")
 
+            if getattr(self._broker, "cash_read_failures", 0) != _unread_before:
+                # Money that could not be seen now would all go to stocks in the next pass.
+                logger.error("Cash became unreadable during the buy phase — no further pass")
+                break
+
             if not made_buys and not made_sells:
                 logger.info("No activity this iteration — exiting loop")
                 break
@@ -2878,7 +2921,7 @@ class PortfolioManager:
         # in the final iteration (the cache is otherwise only cleared at the start
         # of each iteration, so the sweep would double-count committed cash).
         self._broker.clear_orders_cache()
-        remaining = self._broker.get_cash()
+        remaining = 0.0 if _no_data else self._broker.get_cash()
         if self._sentiment_failed:
             observe("outcome", status="BLOCKED", reason="Sentiment unavailable; ETF sweep skipped")
             observe(
