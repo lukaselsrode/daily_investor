@@ -211,6 +211,9 @@ class PortfolioManager:
         use_sentiment: bool | None = None,
     ) -> None:
         self._broker = broker
+        # The last holdings list lacked a position, or could not be checked for that.
+        self._holdings_short = False
+
         self._risk = risk
         self._harvest = harvest
         # Cash a buy must leave free for the broker to accept it (see
@@ -794,6 +797,37 @@ class PortfolioManager:
             logger.warning(f"Could not fetch open sell orders: {exc}")
             return set()
 
+    def _purchases_off(self) -> str | None:
+        """Why nothing may be bought right now, or None. The one place that knows the reasons."""
+        if self._holdings_short:
+            return "Holdings list incomplete"
+        if getattr(self._broker, "cash_unknown", False) is True:
+            return "Cash unknown"
+        return None
+
+    def _purchases_blocked(self) -> bool:
+        """The same as a yes or no, and loud."""
+        if not (why := self._purchases_off()):
+            return False
+        logger.error(f"{why}; no purchases made on it. Sell checks still run.")
+        observe("outcome", status="BLOCKED", reason=f"{why}; no purchases made on it")
+        return True
+
+    def _keep_fund_money(self, harvest_proceeds: float, trim_proceeds: float) -> None:
+        """Sale money meant for funds while purchases are off: nothing is bought with it now, and
+        stocks do not get it either. The sweep may use it if purchases are possible by then."""
+        least = HARVEST_PARAMS["min_harvest_amount"]
+        to_funds = float(HARVEST_PARAMS.get("harvest_to_etfs_pct", 1.0))
+        trim_part = trim_proceeds * EXIT_DECISION_PARAMS["trim_to_etfs_pct"]
+        kept = sum(p for p in (harvest_proceeds, trim_part) if p >= least) * to_funds
+        if kept > 0:
+            self._etf_unfilled_this_run += kept
+            logger.error(
+                f"{self._purchases_off()}: ${kept:,.2f} of sale money meant for ETFs stay in cash. "
+                "If they are not used by the end of this run, the next run treats them as ordinary "
+                "cash: the deposit is smaller by that amount, and the usual ETF/stock split applies."
+            )
+
     def _etf_ma_sell_check(self, holdings: dict, sold: list[str]) -> None:
         etf_risk = ETF_RISK_PARAMS
         if not etf_risk.get("enabled") or not etf_risk.get("use_ma_filter"):
@@ -1235,6 +1269,9 @@ class PortfolioManager:
                                 etf_pct=0.0,
                                 notes=decision.get("reason"),
                             )
+            if self._purchases_off():
+                self._keep_fund_money(harvest_proceeds, trim_proceeds)
+                harvest_proceeds = trim_proceeds = 0.0
 
             # Route harvest proceeds (take-profit full exits)
             if harvest_proceeds >= HARVEST_PARAMS["min_harvest_amount"]:
@@ -1390,6 +1427,8 @@ class PortfolioManager:
         _eff_idx, effective_max_buys = self._resolve_regime_params(regime)
         if effective_index_pct is None:
             effective_index_pct = _eff_idx
+        # Kept fund money is no stock money. Before the split nothing else is unfilled.
+        exit_proceeds = max(0.0, float(exit_proceeds or 0.0) - self._etf_unfilled_this_run)
 
         if regime == "defensive":
             logger.info(
@@ -1404,8 +1443,9 @@ class PortfolioManager:
             # First pass: split cash between ETF sleeve and active sleeve.
             # Uses deficit-aware routing when proportional_deficit_routing is enabled.
             _recycled = min(max(0.0, float(exit_proceeds or 0.0)), total_cash)
+            _kept = min(total_cash - _recycled, self._etf_unfilled_this_run)  # for the sweep
             etf_amount, stock_amount = self._compute_contribution_split(
-                total_cash - _recycled, effective_index_pct
+                total_cash - _recycled - _kept, effective_index_pct
             )
             stock_amount += _recycled
             if _recycled > 0:
